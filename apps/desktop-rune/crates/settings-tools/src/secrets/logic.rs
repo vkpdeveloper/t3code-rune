@@ -136,6 +136,7 @@ pub fn uses(settings: &ServerSettings, provider: &str) -> Vec<String> {
         ("xai", "Grok Voice Transcribe"),
         ("openrouter", "OpenRouter"),
         ("elevenlabs", "ElevenLabs"),
+        ("gemini", "Gemini"),
     ];
     for (key, label) in speakers {
         if reference(&speech[key]).is_some_and(|(from, _)| from == provider) {

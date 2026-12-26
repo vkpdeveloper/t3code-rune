@@ -64,6 +64,7 @@ pub fn provider_name(provider: &str) -> &'static str {
         "xai" => "xAI",
         "openrouter" => "OpenRouter",
         "elevenlabs" => "ElevenLabs",
+        "gemini" => "Gemini",
         _ => "Local model",
     }
 }
@@ -217,6 +218,7 @@ mod tests {
 
     #[test]
     fn typed_failures_read_as_the_app_words_them() {
+        assert_eq!(provider_name("gemini"), "Gemini");
         let key = json!({"_tag": "CloudSpeechError", "provider": "xai", "reason": "missing-key"});
         assert_eq!(
             Failure::from_reply(422, &key).message,

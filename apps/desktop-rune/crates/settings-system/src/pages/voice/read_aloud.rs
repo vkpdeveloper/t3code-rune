@@ -25,7 +25,7 @@ use crate::pages::on_open;
 use crate::pages::scoped::{device_locked, device_row};
 use crate::read_aloud::{self as reader};
 
-const PROVIDERS: [&str; 3] = ["xai", "openrouter", "elevenlabs"];
+const PROVIDERS: [&str; 4] = ["xai", "openrouter", "elevenlabs", "gemini"];
 
 #[derive(Default)]
 pub struct Speech {

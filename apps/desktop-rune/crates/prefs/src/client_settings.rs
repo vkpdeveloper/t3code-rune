@@ -84,6 +84,7 @@ choice! { ReadAloudProvider {
     Xai = "xai",
     OpenRouter = "openrouter",
     ElevenLabs = "elevenlabs",
+    Gemini = "gemini",
 } }
 choice! { ShortcutModifier {
     #[default] Shift = "shift",
