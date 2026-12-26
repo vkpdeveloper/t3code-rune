@@ -179,7 +179,7 @@ pub fn for_sending(
     capabilities: Option<&ModelCapabilities>,
     saved: &[ModelOption],
 ) -> Vec<ModelOption> {
-    let Some(capabilities) = capabilities.filter(|_| driver != "antigravity") else {
+    let Some(capabilities) = capabilities else {
         return Vec::new();
     };
     let has_switch = capabilities.option_descriptors.iter().any(|it| id(it) == "ultracode");

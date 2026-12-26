@@ -256,6 +256,49 @@ fn options_a_model_does_not_know_are_not_sent() {
 }
 
 #[test]
+fn antigravity_keeps_model_options_when_sending() {
+    let thought = json!({
+        "type": "select",
+        "id": "thought_level",
+        "label": "Effort",
+        "role": "reasoning",
+        "options": [
+            { "id": "low", "label": "Low" },
+            { "id": "medium", "label": "Medium" },
+            { "id": "high", "label": "High", "isDefault": true }
+        ]
+    });
+    let neon =
+        with(model("gemini-4-neon"), json!({ "capabilities": { "optionDescriptors": [thought] } }));
+    let server = Server::new(json!([provider("antigravity", "antigravity", json!([neon]))]));
+    let catalog = server.catalog();
+    let medium = json!([{ "id": "thought_level", "value": "medium" }]);
+    let with_extra = json!([
+        { "id": "thought_level", "value": "medium" },
+        { "id": "unknown", "value": true }
+    ]);
+    assert_eq!(
+        serde_json::to_value(
+            catalog.sendable(&chosen("antigravity", "gemini-4-neon", with_extra)).options
+        )
+        .unwrap(),
+        medium
+    );
+    assert_eq!(
+        serde_json::to_value(
+            catalog.sendable(&chosen("antigravity", "gone", medium.clone())).options
+        )
+        .unwrap(),
+        medium
+    );
+    assert_eq!(
+        catalog.sendable(&chosen("antigravity", "antigravity-default", medium.clone())).options,
+        None
+    );
+    assert_eq!(catalog.sendable(&chosen("antigravity", "", medium)).options, None);
+}
+
+#[test]
 fn old_ways_to_say_ultracode_and_fast_still_work() {
     let descriptors =
         |list: Value| serde_json::from_value(json!({ "optionDescriptors": list })).unwrap();

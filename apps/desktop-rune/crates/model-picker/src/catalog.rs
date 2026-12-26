@@ -239,7 +239,7 @@ impl<'a> Catalog<'a> {
 
 /// Whether options of a model missing from the agent's list are kept as they were.
 pub fn keeps_options(driver: &str, model: &str) -> bool {
-    lists_at_runtime(driver) && driver != "antigravity" && !is_default_alias(driver, model)
+    lists_at_runtime(driver) && !model.trim().is_empty() && !is_default_alias(driver, model)
 }
 
 fn is_default_alias(driver: &str, slug: &str) -> bool {

@@ -8,8 +8,16 @@ use t3_store::ModelSelection;
 use t3_ui::agent_icon;
 
 /// Options that set how hard a model thinks, for a provider that does not mark one.
-const EFFORT_IDS: [&str; 6] =
-    ["reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort", "thinking_level"];
+const EFFORT_IDS: [&str; 8] = [
+    "reasoningEffort",
+    "effort",
+    "reasoning",
+    "variant",
+    "reasoning_effort",
+    "thinking_level",
+    "thought_level",
+    "thinking",
+];
 const DEFAULT_VARIANT: &str = "t3:default";
 
 /// A model's short name, or its id made readable when the provider does not list it.
@@ -134,4 +142,22 @@ pub(crate) fn switch(
         name.into_iter().chain(effort).collect::<Vec<_>>().join(" ")
     };
     Some(format!("{} \u{2192} {}", side(from, before), side(to, after)))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn picked_effort_reads_antigravity_thought_level() {
+        let app = App::default();
+        let selection = ModelSelection {
+            instance_id: "antigravity".into(),
+            model: "gemini-4-neon".into(),
+            options: json!([{ "id": "thought_level", "value": "medium" }]),
+        };
+        assert_eq!(picked_effort(&app, "local", &selection).as_deref(), Some("medium"));
+    }
 }
