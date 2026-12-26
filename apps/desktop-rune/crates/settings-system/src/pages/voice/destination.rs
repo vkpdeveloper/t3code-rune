@@ -19,7 +19,7 @@ use crate::voice::cloud_label;
 use crate::voice::consent::{self, Destination};
 
 pub const DEFAULT_ROUTER_MODEL: &str = "openai/whisper-large-v3-turbo";
-const PROVIDERS: [&str; 4] = ["openai", "xai", "openrouter", "elevenlabs"];
+const PROVIDERS: [&str; 5] = ["openai", "xai", "openrouter", "elevenlabs", "gemini"];
 
 #[derive(Default)]
 pub enum Listed {
@@ -40,6 +40,7 @@ pub fn brand_of(provider: &str) -> Brand {
         "openai" => Brand::OpenAi,
         "xai" => Brand::Xai,
         "openrouter" => Brand::OpenRouter,
+        "gemini" => Brand::Google,
         _ => Brand::ElevenLabs,
     }
 }

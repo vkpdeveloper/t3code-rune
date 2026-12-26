@@ -122,7 +122,8 @@ pub fn open(
         "openai" => &keys.openai,
         "xai" => &keys.xai,
         "openrouter" => &keys.openrouter,
-        _ => &keys.elevenlabs,
+        "elevenlabs" => &keys.elevenlabs,
+        _ => &keys.gemini,
     };
     let secret = Secret::new(stored);
     let turn = state(app).key.as_ref().map_or(0, |dialog| dialog.turn) + 1;
@@ -186,7 +187,8 @@ fn enable(app: &mut App, tx: &mut Tx) {
             let provider = match provider {
                 "xai" => ReadAloudProvider::Xai,
                 "openrouter" => ReadAloudProvider::OpenRouter,
-                _ => ReadAloudProvider::ElevenLabs,
+                "elevenlabs" => ReadAloudProvider::ElevenLabs,
+                _ => ReadAloudProvider::Gemini,
             };
             read_aloud::choose(app, tx, provider, Some(environment));
         }
