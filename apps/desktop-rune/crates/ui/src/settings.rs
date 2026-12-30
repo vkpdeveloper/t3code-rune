@@ -243,11 +243,14 @@ impl SettingsRow {
         });
         let lock = self.locked.as_ref().filter(|_| self.control.is_none()).map(|reason| {
             el().key(format!("{}-lock", self.key))
-                .role("img")
-                .label(reason.clone())
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .role("group")
+                .label(self.title.clone())
                 .help(reason.clone())
                 .focusable(true)
-                .focus_ring(1.5, 2.0, c.focus)
+                .focus_ring(1.5, 0.0, c.focus)
                 .child(icon(Icon::Lock, 14.0).color(c.text_muted))
         });
         let title = row()

@@ -125,12 +125,16 @@ mod tests {
         let mut rt = scene.headless_runtime(size, Env::default());
         register(&mut rt.state);
         let _ = rt.frame(1.0 / 60.0);
-        assert!(
-            rt.accessibility_tree()
-                .nodes
-                .iter()
-                .any(|(_, node)| { node.label() == Some("Managed by your organization.") })
-        );
+        let tree = rt.accessibility_tree();
+        let (_, lock) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("dictionary-lock"))
+            .unwrap();
+        assert_eq!(lock.label(), Some("Dictionary"));
+        assert_eq!(lock.description(), Some("Managed by your organization."));
+        let bounds = lock.bounds().unwrap();
+        assert!(bounds.width() >= 24.0 && bounds.height() >= 24.0);
         for expected in ["add", "enabled", "secret", "model-trigger", "dictionary-lock"] {
             for key in [Key::Tab, Key::Enter] {
                 for _ in 0..3 {
