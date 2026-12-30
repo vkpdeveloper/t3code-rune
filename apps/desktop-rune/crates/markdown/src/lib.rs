@@ -252,6 +252,12 @@ pub fn revision(app: &App, key: &str) -> u64 {
     choices + state.media.arrived.get() + state.formulas
 }
 
+/// Counts completed async math formula renders, for callers that memoize Markdown outside this
+/// crate without depending on unrelated media arrivals.
+pub fn formulas_revision(app: &App) -> u64 {
+    app.try_get::<State>().map_or(0, |state| state.formulas)
+}
+
 /// Supplied by the pull request panel, which knows how to read each forge's URLs.
 pub struct PullRequestMenuItem(pub fn(&App, &ThreadRef, &str, &str) -> Option<t3_ui::MenuItem>);
 

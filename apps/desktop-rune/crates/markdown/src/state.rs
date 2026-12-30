@@ -12,7 +12,7 @@ use t3_core::{App, ThreadRef};
 use crate::document::{Doc, Part, Piece};
 use crate::media::Media;
 use crate::picture::Shot;
-use crate::view::Look;
+use crate::view::{Look, Words};
 
 /// Messages kept before the ones not drawn for longest are dropped.
 const KEPT: usize = 256;
@@ -58,6 +58,8 @@ pub struct State {
     // Remember a fold or wrap setting without pinning the entire parsed message.
     choices: HashMap<String, Rc<Choices>>,
     defaults: Rc<Choices>,
+    /// Cached translated button/tooltip labels keyed by active locale code.
+    words: RefCell<Option<(&'static str, Rc<Words>)>>,
     next: Cell<u64>,
     turn: Cell<u64>,
     pub media: Rc<Media>,
@@ -116,6 +118,7 @@ impl State {
             messages: RefCell::default(),
             choices: HashMap::new(),
             defaults: Rc::default(),
+            words: RefCell::default(),
             next: Cell::new(1),
             turn: Cell::new(0),
             media: Rc::new(Media::new(app)),
@@ -127,6 +130,19 @@ impl State {
             picture: None,
             spare: ImageZoom::new(),
         }
+    }
+
+    pub fn words(&self, app: &App) -> (&'static str, Rc<Words>) {
+        let code = t3_prefs::tr(app).code();
+        let mut cached = self.words.borrow_mut();
+        if let Some((cached_code, words)) = &*cached
+            && *cached_code == code
+        {
+            return (*cached_code, Rc::clone(words));
+        }
+        let words = Rc::new(Words::new(app));
+        *cached = Some((code, Rc::clone(&words)));
+        (code, words)
     }
 
     pub fn message(&self, key: &str) -> Rc<Message> {
@@ -242,5 +258,65 @@ mod tests {
         assert!(state.find("first").is_none());
         assert_ne!(first.id, state.message("first").id);
         assert!(state.choices("first").folded.contains(&(Mark::Code, (0, 0))));
+    }
+
+    fn test_rules(math: bool) -> Rules<'static> {
+        static NO_THREADS: fn(&crate::links::ThreadLink) -> Option<(ThreadRef, String)> = |_| None;
+        Rules {
+            math,
+            files: false,
+            root: None,
+            folder: None,
+            threads: &NO_THREADS,
+            page: None,
+            ahead: "",
+        }
+    }
+
+    #[test]
+    fn words_cache_reuses_rc_and_invalidates_on_locale_change() {
+        let mut app = App::default();
+        let state = State::new(&app);
+        let (code_a, words_a) = state.words(&app);
+        let (code_b, words_b) = state.words(&app);
+        assert_eq!(code_a, "en");
+        assert_eq!(code_b, "en");
+        assert!(Rc::ptr_eq(&words_a, &words_b));
+
+        app.insert(t3_prefs::Translator::load("de", Default::default()));
+        let (code_de, words_de) = state.words(&app);
+        assert_eq!(code_de, "de");
+        assert!(!Rc::ptr_eq(&words_a, &words_de));
+        let (_, words_de2) = state.words(&app);
+        assert!(Rc::ptr_eq(&words_de, &words_de2));
+    }
+
+    #[test]
+    fn doc_tracks_has_mermaid_and_has_math_accurately() {
+        let rules_math = test_rules(true);
+        let rules_no_math = test_rules(false);
+
+        let mut prose = Doc::default();
+        prose.update("We discussed mermaid diagrams and prices.", false, &rules_math, 1);
+        assert!(!prose.found.has_mermaid);
+        assert!(!prose.found.has_math);
+
+        let mut mermaid = Doc::default();
+        mermaid.update("```mermaid\ngraph TD\nA-->B\n```", false, &rules_math, 1);
+        assert!(mermaid.found.has_mermaid);
+        assert!(!mermaid.found.has_math);
+
+        let mut inline_math = Doc::default();
+        inline_math.update("Value is $x^2 + 1$.", false, &rules_math, 1);
+        assert!(inline_math.found.has_math);
+
+        let mut math_off = Doc::default();
+        math_off.update("Value is $x^2 + 1$.", false, &rules_no_math, 2);
+        assert!(!math_off.found.has_math);
+
+        let mut math_fence = Doc::default();
+        math_fence.update("```latex\n\\frac{1}{2}\n```", false, &rules_math, 1);
+        assert!(math_fence.found.has_math);
+        assert!(!math_fence.found.has_mermaid);
     }
 }

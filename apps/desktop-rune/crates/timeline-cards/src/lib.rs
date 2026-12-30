@@ -115,14 +115,55 @@ pub fn is_page(item: &Item) -> bool {
 
 /// About how tall [`row`] is, for a list that has not drawn it yet.
 pub fn estimate(app: &App, thread: &ThreadRef, item: &str) -> f32 {
-    const LINE: f32 = 60.0;
     let detail = app.get::<Store>().detail(thread);
-    let Some(item) = detail.and_then(|detail| detail.item(item)) else { return LINE };
-    if let Some(page) = t3_chat_pages::html_page(item) {
-        return t3_chat_pages::html_estimate(app, &page);
+    let Some(item) = detail.and_then(|detail| detail.item(item)) else { return line::LINE };
+    if !is_shown(item) {
+        return 0.0;
     }
-    let shown = t3_chat_pages::tool_app(thread, item);
-    LINE + shown.map_or(0.0, |shown| t3_chat_pages::tool_app_estimate(app, &shown))
+    match &item.body {
+        ItemBody::DynamicTool(tool) => {
+            if let Some(page) = t3_chat_pages::html_page(item) {
+                return t3_chat_pages::html_estimate(app, &page);
+            }
+            if media::has_images(tool) {
+                return 220.0;
+            }
+            if app_card::reference(tool).is_some() {
+                return 140.0;
+            }
+            if answered::sent(item, tool).is_some() {
+                return 72.0;
+            }
+            let shown = t3_chat_pages::tool_app(thread, item);
+            line::LINE + shown.map_or(0.0, |shown| t3_chat_pages::tool_app_estimate(app, &shown))
+        }
+        ItemBody::ProposedPlan(plan) => {
+            let key = format!("plan-{}", item.id);
+            let open = app
+                .try_get::<state::Cards>()
+                .and_then(|cards| cards.open.get(&key).copied())
+                .unwrap_or(false);
+            let folded = plan_text::is_long(&plan.markdown) && !open;
+            let lines = plan.markdown.lines().count().max(1) as f32;
+            let body = if folded { (lines * 24.0).min(416.0) } else { (lines * 24.0).min(1200.0) };
+            body + 108.0
+        }
+        ItemBody::FeedbackRequest(request)
+            if &*request.feedback_status == "pending" && item.thread_id == thread.thread =>
+        {
+            260.0
+        }
+        ItemBody::HandoffRequest(request)
+            if &*request.handoff_status == "pending" && item.thread_id == thread.thread =>
+        {
+            220.0
+        }
+        ItemBody::Error(error) => {
+            let has_detail = !error.failure.message.trim().is_empty();
+            line::LINE + if has_detail { 44.0 } else { 0.0 }
+        }
+        _ => line::LINE,
+    }
 }
 
 /// [`row`] for a caller that has the item at hand.

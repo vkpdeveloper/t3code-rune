@@ -130,7 +130,11 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
     seek(app, tx, &thread, &after);
     if pane.get::<Timeline>(app).near_top {
         // A short page can leave the top in sight, which the list does not report again.
-        t3_ui::after(app, Duration::from_millis(80), move |app, _| load_older_if_near(app, pane));
+        t3_ui::after(app, Duration::from_millis(80), move |app, tx| {
+            if !load_older_if_near(app, pane) {
+                tx.live_only();
+            }
+        });
     }
 }
 
@@ -183,15 +187,19 @@ pub fn toggle(app: &mut App, tx: &mut Tx, pane: ChatPane, fold: &Key, row: &Key)
     rise(app, tx, pane, new);
 }
 
-pub fn load_older_if_near(app: &mut App, pane: ChatPane) {
-    let Some(thread) = pane.get::<Timeline>(app).open.as_ref().cloned() else { return };
+/// Starts fetching older history when near the top and returns whether a new fetch began.
+pub fn load_older_if_near(app: &mut App, pane: ChatPane) -> bool {
+    let Some(thread) = pane.get::<Timeline>(app).open.as_ref().cloned() else { return false };
     let store = app.get::<Store>();
     let detail = store.detail(&thread);
     // After a failure the person asks again.
-    let waits = detail.is_some_and(|it| it.has_older() && it.older_error().is_none());
+    let waits = detail
+        .is_some_and(|it| it.has_older() && !it.is_loading_older() && it.older_error().is_none());
     if waits && pane.get::<Timeline>(app).near_top && !store.has_preview(&thread) {
         t3_store::load_older(app, &thread);
+        return app.get::<Store>().detail(&thread).is_some_and(|it| it.is_loading_older());
     }
+    false
 }
 
 pub fn jump_to_end(app: &mut App, tx: &mut Tx, pane: ChatPane) {

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rune::{Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use t3_core::intent::Navigate;
 use t3_core::{App, ChatPane, Route, ThreadRef};
+use t3_prefs::client::{self, ChatWidth};
 use t3_prefs::{now_ms, t, tr};
 use t3_settings_system::read_aloud;
 use t3_store::{Id, Item, ItemBody, Status, Store, Timestamp};
@@ -116,27 +117,212 @@ fn gap(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
 
 /// About how tall a row is, for the scroll bar and jumps to rows never drawn.
 pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
+    let prefs = client::settings(app);
+    let (prose_width, user_width) = match prefs.chat_width {
+        ChatWidth::Comfortable => (92, 74),
+        ChatWidth::Wide | ChatWidth::Full => (106, 100),
+    };
     let lines = |text: &str, width: usize| {
         let wrapped = text.lines().map(|line| 1 + line.len() / width);
         wrapped.sum::<usize>().max(1) as f32
     };
-    let length = |id: &Id, width| {
-        item(app, thread, id).and_then(|item| item.text()).map_or(1.0, |text| lines(text, width))
-    };
     let content = match &row.kind {
-        RowKind::User { item, .. } => (length(item, 78) * LINE).min(260.0) + 46.0,
+        RowKind::User { item: id, grouped } => {
+            let found = item(app, thread, id);
+            let text_lines =
+                found.and_then(|it| it.text()).map_or(1.0, |text| lines(text, user_width));
+            let bubble = if text_lines * 22.0 >= t3_timeline_user::TALL {
+                // Folded user bubble: FOLDED (176) + padding (20) + fold button (28).
+                224.0
+            } else {
+                text_lines * 22.0 + 20.0
+            };
+            let attachments = match found.map(|it| &it.body) {
+                Some(ItemBody::UserMessage(msg)) if !msg.attachments.is_empty() => 120.0,
+                _ => 0.0,
+            };
+            bubble + attachments + if *grouped { 0.0 } else { 28.0 }
+        }
         RowKind::Sending { .. } => 68.0,
-        RowKind::Assistant { item, footer } => {
-            length(item, 100) * (LINE + 4.0) + if *footer { 32.0 } else { 0.0 }
+        RowKind::Assistant { item: id, footer } => {
+            let found = item(app, thread, id);
+            let body = found
+                .and_then(|it| it.text())
+                .filter(|text| !text.trim().is_empty())
+                .map_or(LINE, |text| estimate_markdown(text, prose_width, prefs.word_wrap));
+            let below = if *footer {
+                30.0
+            } else if found.is_some_and(|it| it.status == Status::Interrupted) {
+                24.0
+            } else {
+                0.0
+            };
+            body + below
         }
         RowKind::Footer { .. } => 24.0,
-        RowKind::Subagents { items, .. } => items.len() as f32 * WORK,
+        RowKind::Work { item: id } => match item(app, thread, id) {
+            Some(found) if t3_timeline_work::is_work(found) && !t3_timeline_cards::owns(found) => {
+                t3_timeline_work::estimate(app, thread, id)
+            }
+            Some(_) => t3_timeline_cards::estimate(app, thread, id),
+            None => WORK,
+        },
+        RowKind::Group { items, .. } => t3_timeline_work::group_estimate(app, thread, items),
+        RowKind::Subagents { items, more } => {
+            items.len() as f32 * WORK + if more.is_some() { WORK } else { 0.0 }
+        }
         RowKind::Card { item } => t3_timeline_cards::estimate(app, thread, item),
         RowKind::Setup { embedded: false } => 6.0 * WORK,
         RowKind::BotNote(note) => lines(&note.text, 80) * LINE + 46.0,
         _ => WORK,
     };
     content + gap(app, thread, row, next)
+}
+
+/// Fast single-pass height estimate for Markdown prose, fenced code blocks, headings, lists and
+/// tables so virtualized scrolling avoids multi-frame re-anchor passes on unmeasured rows.
+fn estimate_markdown(text: &str, chars_per_line: usize, word_wrap: bool) -> f32 {
+    const GAP: f32 = 12.0;
+    const CODE_LINE: f32 = 19.0;
+    const CODE_CHROME: f32 = 52.0;
+    const MERMAID_BODY: f32 = 220.0;
+
+    let chars_per_line = chars_per_line.max(20);
+    let code_width = (chars_per_line * 9 / 10).max(20);
+    let mut height = 0.0f32;
+    let mut fence: Option<(u8, usize, bool)> = None;
+    let mut in_table = false;
+    let mut table_rows = 0usize;
+    let mut prev_blank = false;
+    let mut has_content = false;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if let Some((mark, len, is_mermaid)) = fence {
+            let run = trimmed.bytes().take_while(|&b| b == mark).count();
+            if run >= len && trimmed[run..].trim().is_empty() {
+                fence = None;
+                prev_blank = false;
+            } else if !is_mermaid {
+                let wrapped = if word_wrap { 1 + raw.len() / code_width } else { 1 };
+                height += wrapped as f32 * CODE_LINE;
+            }
+            continue;
+        }
+
+        if in_table && !trimmed.starts_with('|') {
+            height += 12.0 + GAP;
+            in_table = false;
+            table_rows = 0;
+        }
+
+        if trimmed.is_empty() {
+            if has_content && !prev_blank {
+                height += GAP;
+                prev_blank = true;
+            }
+            continue;
+        }
+
+        // Fenced code block opener (``` or ~~~).
+        let first = trimmed.as_bytes()[0];
+        if first == b'`' || first == b'~' {
+            let run = trimmed.bytes().take_while(|&b| b == first).count();
+            let info = trimmed[run..].trim();
+            if run >= 3 && !(first == b'`' && info.contains('`')) {
+                let lang = info.split_whitespace().next().unwrap_or_default();
+                let is_mermaid = lang.eq_ignore_ascii_case("mermaid");
+                height += CODE_CHROME + if is_mermaid { MERMAID_BODY } else { 0.0 };
+                fence = Some((first, run, is_mermaid));
+                has_content = true;
+                prev_blank = false;
+                continue;
+            }
+        }
+
+        // Table row.
+        if first == b'|' {
+            if !in_table {
+                in_table = true;
+                table_rows = 0;
+            }
+            let is_rule = trimmed.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'));
+            if is_rule {
+                height += 1.0;
+            } else {
+                height += if table_rows == 0 { 36.0 } else { 34.0 };
+                table_rows += 1;
+            }
+            has_content = true;
+            prev_blank = false;
+            continue;
+        }
+
+        // ATX heading (`# `..`###### `).
+        if first == b'#' {
+            let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&level)
+                && trimmed.as_bytes().get(level).is_some_and(|&b| b == b' ' || b == b'\t')
+            {
+                let lh = match level {
+                    1 => 26.0,
+                    2 => 22.0,
+                    3 => 20.0,
+                    _ => 18.0,
+                };
+                let text_len = trimmed.len().saturating_sub(level + 1);
+                let heading_width = (chars_per_line * 4 / 5).max(20);
+                let wrapped = 1 + text_len / heading_width;
+                if has_content {
+                    // Replace a prior paragraph GAP with HEADING_ROOM (24.0).
+                    height += if prev_blank { 24.0 - GAP } else { 24.0 };
+                }
+                height += wrapped as f32 * lh + 8.0;
+                has_content = true;
+                prev_blank = false;
+                continue;
+            }
+        }
+
+        // Unordered or ordered list item.
+        let is_bullet = matches!(first, b'-' | b'*' | b'+')
+            && trimmed.as_bytes().get(1).is_some_and(|&b| b == b' ' || b == b'\t');
+        let is_ordered = !is_bullet && first.is_ascii_digit() && {
+            let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            digits <= 4
+                && trimmed.as_bytes().get(digits).is_some_and(|&b| b == b'.' || b == b')')
+                && trimmed.as_bytes().get(digits + 1).is_some_and(|&b| b == b' ' || b == b'\t')
+        };
+        if is_bullet || is_ordered {
+            let list_width = chars_per_line.saturating_sub(4).max(20);
+            let wrapped = 1 + trimmed.len() / list_width;
+            height += wrapped as f32 * LINE + 6.0;
+            has_content = true;
+            prev_blank = false;
+            continue;
+        }
+
+        // Horizontal rule.
+        if matches!(first, b'-' | b'*' | b'_')
+            && trimmed.len() >= 3
+            && trimmed.bytes().all(|b| b == first || b == b' ')
+        {
+            height += 33.0;
+            has_content = true;
+            prev_blank = false;
+            continue;
+        }
+
+        let wrapped = 1 + trimmed.len() / chars_per_line;
+        height += wrapped as f32 * LINE;
+        has_content = true;
+        prev_blank = false;
+    }
+
+    if in_table {
+        height += 12.0;
+    }
+    height.max(LINE)
 }
 
 fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
@@ -524,4 +710,38 @@ fn parent(app: &App, thread: &ThreadRef, side_chat: bool) -> El {
             app.emit(tx, Navigate(Route::Thread(thread.clone())));
         });
     row().w_full().gap(10.0).center_y().child(rule()).child(link).child(rule())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_markdown_accounts_for_code_blocks_tables_headings_and_lists() {
+        let short = estimate_markdown("Hello world.", 92, false);
+        assert!((short - LINE).abs() < 0.01);
+
+        // Code block includes header/padding chrome and code line height, without wrapping when
+        // word_wrap is false.
+        let code = "```rust\nlet x = \"a very long line that would wrap if word wrap were enabled in the editor view\";\nlet y = 2;\n```";
+        let unwrapped = estimate_markdown(code, 40, false);
+        let wrapped = estimate_markdown(code, 40, true);
+        assert!((unwrapped - (52.0 + 2.0 * 19.0)).abs() < 0.01, "got {unwrapped}");
+        assert!(wrapped > unwrapped, "word wrap should increase code block height estimate");
+
+        // Mermaid diagram reserves diagram height rather than counting diagram source lines.
+        let mermaid = "```mermaid\ngraph TD\nA-->B\n```";
+        let mermaid_h = estimate_markdown(mermaid, 92, false);
+        assert!(mermaid_h >= 250.0, "got {mermaid_h}");
+
+        // Table separator row does not inflate height as a full prose line.
+        let table = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+        let table_h = estimate_markdown(table, 92, false);
+        assert!((table_h - (36.0 + 1.0 + 34.0 + 34.0 + 12.0)).abs() < 0.01, "got {table_h}");
+
+        // Headings and list items reflect their margins and spacing.
+        let structured = "# Title\n\n- one\n- two\n\n## Next\n\nParagraph";
+        let structured_h = estimate_markdown(structured, 92, false);
+        assert!(structured_h > 150.0 && structured_h < 240.0, "got {structured_h}");
+    }
 }

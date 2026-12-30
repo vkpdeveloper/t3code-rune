@@ -73,6 +73,44 @@ pub fn is_shown(item: &Item) -> bool {
     entry::Entry::is_visible(item)
 }
 
+/// Estimated height of a single work row for virtual list layout before measurement.
+pub fn estimate(app: &App, thread: &ThreadRef, item: &str) -> f32 {
+    let key = state::row_key(thread, item);
+    if app.try_get::<state::Work>().is_some_and(|work| work.is_open(&key)) {
+        look::LINE + 180.0
+    } else {
+        look::LINE
+    }
+}
+
+/// Estimated height of a grouped work row for virtual list layout before measurement.
+pub fn group_estimate(app: &App, thread: &ThreadRef, items: &[Arc<str>]) -> f32 {
+    let Some(first) = items.first() else { return 0.0 };
+    if items.len() == 1 {
+        return estimate(app, thread, first);
+    }
+    let key = format!("{}-group", state::row_key(thread, first));
+    let Some(work) = app.try_get::<state::Work>() else {
+        return look::LINE;
+    };
+    if !work.group(&key).0 {
+        return look::LINE;
+    }
+    let any_open = items.iter().any(|item| work.is_open(&state::row_key(thread, item)));
+    let cap = if any_open { 560.0 } else { 288.0 };
+    let inner = items
+        .iter()
+        .map(|item| {
+            if work.is_open(&state::row_key(thread, item)) {
+                look::LINE + 180.0
+            } else {
+                look::LINE
+            }
+        })
+        .sum::<f32>();
+    look::LINE + inner.min(cap)
+}
+
 /// Reuse the live tool label for speech. Reasoning gets the word "Thinking", never its text.
 pub fn spoken_step(app: &App, thread: &ThreadRef, item: &Item) -> Option<String> {
     let entry = entry::Entry::new(item);

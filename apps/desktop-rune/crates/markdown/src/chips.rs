@@ -50,7 +50,7 @@ pub fn decorate(look: &Look, ctx: &InlineTextCtx<'_>, text: &str) -> InlineDecor
             let thread = thread.clone();
             icon = icon.drag_preview_label(file.name()).drag_out(move |app: &App| {
                 let root = open::root(app, Some(&thread))?;
-                let path = crate::paths::join(&root, &file.path);
+                let path = crate::paths::join(root, &file.path);
                 t3_files::drag_file(app, &thread, &path)
             });
         }

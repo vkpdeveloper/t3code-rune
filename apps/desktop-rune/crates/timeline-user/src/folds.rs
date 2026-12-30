@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 /// A message at least this tall is folded.
-pub(crate) const TALL: f32 = 352.0;
+pub const TALL: f32 = 352.0;
 
 #[derive(Default)]
 pub(crate) struct Folds {

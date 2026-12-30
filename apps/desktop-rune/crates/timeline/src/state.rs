@@ -87,6 +87,9 @@ pub struct Timeline {
     pub arrivals: u64,
     /// Which mark of the minimap the pointer is on.
     pub pointed: Option<usize>,
+    /// Live fill colors for the minimap's marks, updated in place during scroll without view
+    /// rebuilds. Kept when the thread changes, as the marks already drawn are bound to them.
+    pub minimap_marks: RefCell<Vec<rune::Live<rune::Color>>>,
     toggles: u64,
     laid: RefCell<Option<(Seen, Rc<Laid>)>>,
 }

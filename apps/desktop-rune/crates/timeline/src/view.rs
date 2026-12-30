@@ -11,7 +11,7 @@ use t3_prefs::client::{self, ChatWidth, HtmlPreviewWidth};
 use t3_prefs::t;
 use t3_settings_appearance::library::themed;
 use t3_settings_system::read_aloud;
-use t3_store::{DetailState, Store};
+use t3_store::{DetailState, Item, ItemBody, Store};
 use t3_ui::{Button, ButtonKind, ButtonSize, Empty, Icon, motion};
 
 use crate::agent_notice;
@@ -205,12 +205,22 @@ fn list(
             if let Some(first) = first {
                 t3_thread_find::set_viewport(app, &thread, first);
             }
-            let rail = |app: &App| minimap::shown(app, pane, &laid, size, lane + 2.0 * SIDE);
-            let before = rail(app);
+            let rail_lane = lane + 2.0 * SIDE;
+            let before_steps = minimap::steps(app, pane, &laid, size, rail_lane);
+            let prev_visible = pane.get::<Timeline>(app).visible.clone();
+            let had_working = has_working_row(&laid, &prev_visible);
+            let entered_sized = seen.overlapping.clone().any(|index| {
+                !prev_visible.contains(&index) && reads_own_size(app, &thread, &laid, index)
+            });
             let timeline = pane.get_mut::<Timeline>(app);
             timeline.visible = seen.overlapping;
             timeline.whole = seen.fully_visible;
-            before != rail(app)
+            let has_working = has_working_row(&laid, &timeline.visible);
+            let sync = minimap::sync_visible(app, pane, &laid, size, rail_lane);
+            matches!(sync, minimap::SyncState::NeedsRebuild)
+                || before_steps != sync.steps()
+                || (!had_working && has_working)
+                || entered_sized
         }
     };
     let rows = col()
@@ -257,11 +267,7 @@ fn list(
         .on_scroll_tail_gap_if(64.0, move |app: &mut App, far| {
             std::mem::replace(&mut pane.get_mut::<Timeline>(app).far, far) != far
         })
-        .on_near_top_if(600.0, move |app: &mut App, near| {
-            pane.get_mut::<Timeline>(app).near_top = near;
-            place::load_older_if_near(app, pane);
-            near
-        })
+        .on_near_top_if(600.0, move |app: &mut App, near| on_near_top(app, pane, near))
         .child(page)
         .on_unmount({
             let thread = thread.clone();
@@ -269,6 +275,47 @@ fn list(
         })
         .scroll_bar(&app.kit);
     read_aloud::watch_scroll(app, thread, viewport)
+}
+
+/// Updates top-proximity state and requests older history only on a `false -> true` transition.
+/// Returns `true` only if a new history fetch started and changed visible state.
+fn on_near_top(app: &mut App, pane: ChatPane, near: bool) -> bool {
+    let prev = std::mem::replace(&mut pane.get_mut::<Timeline>(app).near_top, near);
+    if prev == near {
+        return false;
+    }
+    near && place::load_older_if_near(app, pane)
+}
+
+fn has_working_row(laid: &Laid, visible: &std::ops::Range<usize>) -> bool {
+    visible
+        .clone()
+        .filter_map(|index| laid.row(index))
+        .any(|row| matches!(row.kind, RowKind::Working { since: Some(_), .. }))
+}
+
+/// Whether `index` can read its own layout size through `cx` (pages, tool apps, Mermaid diagrams)
+/// and therefore needs one view pass on the window's `cx` when it enters the viewport.
+fn reads_own_size(app: &App, thread: &ThreadRef, laid: &Laid, index: usize) -> bool {
+    let Some(row) = laid.row(index) else { return false };
+    let Some(detail) = app.get::<Store>().timeline(thread) else { return false };
+    match &row.kind {
+        RowKind::Card { item } | RowKind::Work { item } | RowKind::Assistant { item, .. } => {
+            detail.item(item).is_some_and(|item| item_reads_own_size(item))
+        }
+        _ => false,
+    }
+}
+
+fn item_reads_own_size(item: &Item) -> bool {
+    let text = match &item.body {
+        ItemBody::AssistantMessage(message) => &message.text,
+        ItemBody::ProposedPlan(plan) => &plan.markdown,
+        _ => return t3_timeline_cards::is_page(item),
+    };
+    let has =
+        |word: &[u8]| text.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
+    (text.contains("```") || text.contains("~~~") || has(b"<pre")) && has(b"mermaid")
 }
 
 /// Draws again when the running time reads differently, while it is on screen.
@@ -300,4 +347,49 @@ fn jump_button(app: &App, thread: &ThreadRef) -> Option<El> {
     });
     let line = row().pin(Some(0.0), None, Some(0.0), Some(12.0)).justify_center();
     Some(line.children(button))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3_core::intent::Navigate;
+    use t3_store::fixtures;
+
+    use super::*;
+
+    #[test]
+    fn on_near_top_only_rebuilds_when_a_history_load_actually_starts() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        t3_ui::register(&mut app);
+        t3_timeline_cards::register(&mut app);
+        crate::register(&mut app);
+        let thread = fixtures::fill(&mut app).long;
+        app.emit(&mut Tx::default(), Navigate(Route::Thread(thread)));
+
+        // No older history to fetch: entering near-top updates state without a root rebuild.
+        assert!(!on_near_top(&mut app, ChatPane::Main, true));
+        assert!(ChatPane::Main.get::<Timeline>(&app).near_top);
+        // Staying near top is a no-op.
+        assert!(!on_near_top(&mut app, ChatPane::Main, true));
+        // Leaving near top updates state without a root rebuild.
+        assert!(!on_near_top(&mut app, ChatPane::Main, false));
+        assert!(!ChatPane::Main.get::<Timeline>(&app).near_top);
+    }
+
+    #[test]
+    fn replies_and_plans_with_a_diagram_read_their_own_size() {
+        let reads = |kind: &str, field: &str, words: &str| {
+            let mut item = serde_json::json!({
+                "id": "item", "threadId": "thread", "status": "completed", "type": kind,
+                "messageId": "message", "planId": "plan",
+            });
+            item[field] = words.into();
+            item_reads_own_size(&Item::from_wire(item).unwrap())
+        };
+        for (kind, field) in [("assistant_message", "text"), ("proposed_plan", "markdown")] {
+            assert!(reads(kind, field, "```mermaid\ngraph TD\n```"), "{kind}");
+            assert!(reads(kind, field, "<PRE><CODE class=\"language-mermaid\">"), "{kind}");
+            assert!(!reads(kind, field, "Draw it with mermaid"), "{kind}");
+        }
+    }
 }

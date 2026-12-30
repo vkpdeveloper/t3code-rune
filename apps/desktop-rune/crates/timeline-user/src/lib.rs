@@ -41,6 +41,7 @@ use t3_store::{DetailChanged, EnvironmentForgotten};
 
 pub use actions::fork_from_run;
 use folds::Folds;
+pub use folds::TALL;
 pub use media::{Picture, Source, fetch, image, natural_size, retry};
 pub use preview::fetch_html;
 pub use row::{revision, sending_row, words};

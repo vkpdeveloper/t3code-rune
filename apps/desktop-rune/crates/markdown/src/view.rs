@@ -1,8 +1,9 @@
 //! Draws a message.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -25,7 +26,7 @@ use crate::attached::{self, Attached, Video, VideoPlayer};
 use crate::document::{self, Alert, AlertKind, Details, Doc, Part, Piece};
 use crate::inline::{Rules, escape};
 use crate::links::{self, Target, ThreadLink};
-use crate::media::{Media, want};
+use crate::media::{Media, icon_key, want};
 use crate::page::Page;
 use crate::state::{Choices, Message, State, TableMenu, choose};
 use crate::style::{BODY, GAP, HEADING_ROOM, NOTE, style};
@@ -51,8 +52,8 @@ pub struct Look {
     pub media: Rc<Media>,
     picture_prefix: String,
     /// Links that show without an icon.
-    pub references: HashSet<String>,
-    pub words: Words,
+    pub references: Rc<HashSet<String>>,
+    pub words: Rc<Words>,
     /// Changes with anything here that shows.
     version: u64,
 }
@@ -74,7 +75,7 @@ pub struct Words {
 }
 
 impl Words {
-    fn new(app: &App) -> Self {
+    pub(crate) fn new(app: &App) -> Self {
         Self {
             run: t!(app, "Run in terminal"),
             wrap: t!(app, "Wrap lines"),
@@ -99,10 +100,25 @@ impl Look {
 }
 
 pub(crate) fn hash(value: impl Hash) -> u64 {
-    use std::hash::{DefaultHasher, Hasher};
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
+}
+
+fn picture_prefix(page: Option<Page<'_>>, thread: Option<&ThreadRef>) -> String {
+    // A signed picture is private to its page, even if a chat uses the same URL.
+    match (page, thread) {
+        (Some(page), _) => page.picture_prefix(),
+        (_, Some(thread)) => format!("{} {} ", thread.environment, thread.thread),
+        _ => String::new(),
+    }
+}
+
+fn format_memo_id(buf: &mut [u8; 48], id: u64, number: usize) -> &str {
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cur, "{id}-{number}");
+    let len = cur.position() as usize;
+    std::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 /// Finds a thread for a link: where the link says, else beside this one, else wherever only one
@@ -130,6 +146,40 @@ fn find_thread(
     let mut found = app.environments.keys().filter_map(|environment| title(at(environment)));
     let first = found.next()?;
     found.next().is_none().then_some(first)
+}
+
+fn media_state(
+    app: &App,
+    state: &State,
+    doc: &Doc,
+    root: Option<&str>,
+    thread: Option<&ThreadRef>,
+    page: Option<Page<'_>>,
+) -> (u64, Option<String>) {
+    let mut media_hash = DefaultHasher::new();
+    let mut has_media = false;
+    for host in &doc.found.hosts {
+        if links::code_host(host).is_none() {
+            has_media = true;
+            state.media.want_icon(host);
+            state.media.key_state(&icon_key(host)).hash(&mut media_hash);
+        }
+    }
+    let prefix = (!doc.found.images.is_empty()).then(|| picture_prefix(page, thread));
+    if let Some(prefix) = &prefix {
+        has_media = true;
+        for source in &doc.found.images {
+            let picture_key = format!("{prefix}{source}");
+            want(app, picture_key.clone(), source, root, thread, page.as_ref());
+            state.media.key_state(&picture_key).hash(&mut media_hash);
+        }
+    }
+    (if has_media { media_hash.finish() } else { 0 }, prefix)
+}
+
+fn around_key(version: u64, doc: &Doc, state: &State, width: Option<f32>) -> u64 {
+    let formulas = if doc.found.has_math { state.formulas } else { 0 };
+    hash((version, formulas, width.map(f32::to_bits)))
 }
 
 pub enum Source<'a> {
@@ -167,86 +217,55 @@ pub fn draw(
         let threads = |link: &ThreadLink| find_thread(app, thread, link);
         // A path in a pull request is about its code, not about a file in this thread's folder.
         let files = thread.is_some() && page.is_none();
-        let rules = Rules {
-            math,
-            files,
-            root: root.as_deref(),
-            folder,
-            threads: &threads,
-            page,
-            ahead: "",
-        };
+        let rules = Rules { math, files, root, folder, threads: &threads, page, ahead: "" };
         message.doc.borrow_mut().update(
             source,
             streaming,
             &rules,
-            hash((math, files, &root, folder, page)),
+            hash((math, files, root, folder, page)),
         );
     }
     let doc = message.doc.borrow();
-    // A signed picture is private to its page, even if a chat uses the same URL.
-    let picture_prefix = match (page, thread) {
-        (Some(page), _) => page.picture_prefix(),
-        (_, Some(thread)) => format!("{} {} ", thread.environment, thread.thread),
-        _ => String::new(),
-    };
-    for host in &doc.found.hosts {
-        if links::code_host(host).is_none() {
-            state.media.want_icon(host);
-        }
-    }
+    let (media_state, prefix) = media_state(app, state, &doc, root, thread, page);
     let choices = Rc::clone(state.choices(key));
-    let arrived = state.media.arrived.get();
-    let words = Words::new(app);
+    let (locale, words) = state.words(app);
     let can_run = matches!(origin, Source::Reply | Source::Reading { .. }) && !streaming;
     let version = hash((
         message.id,
         choices.revision,
         prefs.word_wrap,
-        arrived,
-        &words,
+        media_state,
+        locale,
         page,
         can_run,
         thread,
     ));
-    let look = Look {
-        key: key.into(),
-        colors: app.colors,
-        thread: thread.cloned(),
+    // Only the width, or every scrolled pixel would build the view again.
+    let width =
+        if doc.found.has_mermaid { cx.layout_with(key, |[_, _, width, _]| width) } else { None };
+    let around = around_key(version, &doc, state, width);
+    let painter = Painter {
+        app,
+        state,
+        key,
+        thread,
+        choices,
+        words,
+        picture_prefix: prefix,
         can_run,
-        message: matches!(
+        in_message: matches!(
             origin,
             Source::Message
                 | Source::Reply
                 | Source::Reading { .. }
                 | Source::File { dialog: true, .. }
         ),
-        choices,
-        media: state.media.clone(),
-        picture_prefix,
-        references: doc.found.references.clone(),
-        words,
         version,
-    };
-    for source in &doc.found.images {
-        want(app, look.picture_key(source), source, root.as_deref(), thread, page.as_ref());
-    }
-    let mut prose = style(app, BODY, app.colors.text_prose);
-    // Only the width, or every scrolled pixel would build the view again.
-    let width = if source.contains("mermaid") {
-        cx.layout_with(key, |[_, _, width, _]| width)
-    } else {
-        None
-    };
-    if let Some(width) = width {
-        prose = prose.diagram_max_width(width - 26.0);
-    }
-    let painter = Painter {
-        app,
+        width,
         message: &message,
         doc: &doc,
-        look: Rc::new(look),
-        prose,
+        look: OnceCell::new(),
+        prose: OnceCell::new(),
         marks,
         reading: match origin {
             Source::Reading { paragraph, word } => {
@@ -263,7 +282,7 @@ pub fn draw(
         },
         dialect: Dialect::new().hard_breaks(page.is_some_and(|page| page.breaks)),
         wrap: prefs.word_wrap,
-        around: hash((version, state.formulas, width.map(f32::to_bits))),
+        around,
         next: Cell::new(0),
     };
     painter.message().key(key)
@@ -350,10 +369,20 @@ fn reading_marks_the_right_occurrence_across_parts() {
 
 struct Painter<'a> {
     app: &'a App,
+    state: &'a State,
+    key: &'a str,
+    thread: Option<&'a ThreadRef>,
+    choices: Rc<Choices>,
+    words: Rc<Words>,
+    picture_prefix: Option<String>,
+    can_run: bool,
+    in_message: bool,
+    version: u64,
+    width: Option<f32>,
     message: &'a Message,
     doc: &'a Doc,
-    look: Rc<Look>,
-    prose: MarkdownStyle,
+    look: OnceCell<Rc<Look>>,
+    prose: OnceCell<MarkdownStyle>,
     marks: Option<&'a Marks>,
     reading: Option<Reading<'a>>,
     page: Option<Page<'a>>,
@@ -368,6 +397,37 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    fn look(&self) -> &Rc<Look> {
+        self.look.get_or_init(|| {
+            Rc::new(Look {
+                key: self.key.into(),
+                colors: self.app.colors,
+                thread: self.thread.cloned(),
+                can_run: self.can_run,
+                message: self.in_message,
+                choices: Rc::clone(&self.choices),
+                media: self.state.media.clone(),
+                picture_prefix: self
+                    .picture_prefix
+                    .clone()
+                    .unwrap_or_else(|| picture_prefix(self.page, self.thread)),
+                references: Rc::clone(&self.doc.found.references),
+                words: Rc::clone(&self.words),
+                version: self.version,
+            })
+        })
+    }
+
+    fn prose(&self) -> &MarkdownStyle {
+        self.prose.get_or_init(|| {
+            let mut prose = style(self.app, BODY, self.app.colors.text_prose);
+            if let Some(width) = self.width {
+                prose = prose.diagram_max_width(width - 26.0);
+            }
+            prose
+        })
+    }
+
     fn message(&self) -> El {
         let body = self.parts(&self.doc.parts, self.streaming);
         let written = |note| self.doc.notes.iter().any(|(name, _)| name == note);
@@ -405,7 +465,8 @@ impl Painter<'_> {
                     } else {
                         let found = self.found(&piece.text);
                         let version = (self.around, piece.epoch, piece.text.len(), hash(&found));
-                        let id = format!("{}-{number}", self.message.id);
+                        let mut id_buf = [0u8; 48];
+                        let id = format_memo_id(&mut id_buf, self.message.id, number);
                         rune::memo(id, version, || self.piece(piece, number, false, found))
                     };
                     el().w_full().pt(room).child(shown)
@@ -449,7 +510,7 @@ impl Painter<'_> {
     fn piece(&self, piece: &Piece, number: usize, growing: bool, found: Found) -> El {
         let words = if growing { document::drawable(&piece.text) } else { &piece.text };
         let source = StreamSourceKey::new(self.source(number), piece.epoch, words.len());
-        let look = self.look.clone();
+        let look = self.look().clone();
         let fences = piece.fences.clone();
         let shells = piece.shells.clone();
         let markdown = Markdown::for_stream(source).code_frame(move |card, frame| {
@@ -471,7 +532,7 @@ impl Painter<'_> {
         };
         self.wire(markdown.streaming(growing), number)
             .highlights(found)
-            .style(self.prose.clone())
+            .style(self.prose().clone())
             .build_str(&self.app.kit, words)
     }
 
@@ -482,7 +543,7 @@ impl Painter<'_> {
 
     /// Everything but the text: frames, links, chips and pictures.
     fn wire(&self, markdown: Markdown, number: usize) -> Markdown {
-        let look = &self.look;
+        let look = self.look();
         let version = hash((look.version, number));
         let (wrap, choices) = (self.wrap, look.choices.clone());
         let (diagrams, diffs, tables) = (look.clone(), look.clone(), look.clone());
@@ -589,10 +650,11 @@ impl Painter<'_> {
 
     fn details(&self, details: &Details, growing: bool) -> El {
         let c = &self.app.colors;
-        let open = self.look.choices.details.get(&details.id).copied().unwrap_or(details.open)
+        let look = self.look();
+        let open = look.choices.details.get(&details.id).copied().unwrap_or(details.open)
             || self.marks.is_some()
             || self.reading.is_some();
-        let (key, id) = (self.look.key.clone(), details.id);
+        let (key, id) = (look.key.clone(), details.id);
         let summary = match details.summary.trim() {
             "" => t!(self.app, "Details"),
             summary => summary.to_owned(),
@@ -624,9 +686,10 @@ impl Painter<'_> {
     /// A picture or a video, or a link to it while nobody knows which it is.
     fn attached(&self, attached: &Attached) -> El {
         let Attached { url, label, is_video } = attached;
-        let (app, key) = (self.app, self.look.picture_key(url));
+        let look = self.look();
+        let (app, key) = (self.app, look.picture_key(url));
         if let Some(player) = app.try_get::<VideoPlayer>()
-            && (*is_video || self.look.media.is_video(&key))
+            && (*is_video || look.media.is_video(&key))
         {
             let signed = self.page.as_ref().and_then(|page| {
                 let (resource, _) = attached::asked(page, url)?;
@@ -634,11 +697,11 @@ impl Painter<'_> {
             });
             return (player.0)(app, &Video { name: label, url, signed });
         }
-        if self.look.media.get(&key).is_some() {
+        if look.media.get(&key).is_some() {
             let picture = format!("![{}](<{url}>)", escape(label));
             return self
                 .wire(Markdown::new(picture), PICTURE)
-                .style(self.prose.clone())
+                .style(self.prose().clone())
                 .build(&app.kit);
         }
         let c = &app.colors;
@@ -648,7 +711,7 @@ impl Painter<'_> {
             "" => format!("{} {host}", t!(app, "Open attachment on")),
             label => label.to_owned(),
         };
-        let (url, thread) = (url.clone(), self.look.thread.clone());
+        let (url, thread) = (url.clone(), look.thread.clone());
         row()
             .w_full()
             .gap(8.0)
@@ -711,7 +774,7 @@ impl Painter<'_> {
             let Some(place_of) = place_of else { continue };
             let words = &self.doc.notes[place_of].1;
             let number = NOTES + place_of;
-            let look = self.look.clone();
+            let look = self.look().clone();
             let markdown = Markdown::new(words.as_str())
                 .highlights(self.found(words))
                 .streaming(self.streaming)
@@ -720,12 +783,84 @@ impl Painter<'_> {
             let mark = text(format!("{}.", index + 1)).font(NOTE).color(c.text_muted);
             section = section.child(
                 row()
-                    .key(open::place(&self.look.key, &format!("fn-{}", index + 1)))
+                    .key(open::place(&self.look().key, &format!("fn-{}", index + 1)))
                     .w_full()
                     .child(mark.w(20.0))
                     .child(col().grow(1.0).min_w(0.0).child(body)),
             );
         }
         section.transition(motion::rise())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message_memo_around(app: &App, key: &str, source: &str, math: bool) -> u64 {
+        let state = app.get::<State>();
+        let message = state.message(key);
+        let prefs = settings(app);
+        let threads = |_: &ThreadLink| None;
+        let rules = Rules {
+            math,
+            files: false,
+            root: None,
+            folder: None,
+            threads: &threads,
+            page: None,
+            ahead: "",
+        };
+        message.doc.borrow_mut().update(source, false, &rules, hash((math, false)));
+        let doc = message.doc.borrow();
+        let (media_state, _) = media_state(app, state, &doc, None, None, None);
+        let choices = Rc::clone(state.choices(key));
+        let (locale, _) = state.words(app);
+        let version = hash((
+            message.id,
+            choices.revision,
+            prefs.word_wrap,
+            media_state,
+            locale,
+            None::<Page<'_>>,
+        ));
+        around_key(version, &doc, state, None)
+    }
+
+    #[test]
+    fn formulas_and_unrelated_media_do_not_bust_plain_message_memos() {
+        let mut app = App::default();
+        crate::register(&mut app);
+
+        let plain_before = message_memo_around(&app, "plain", "Hello world", true);
+        let math_before = message_memo_around(&app, "math", "Inline $a + b$", true);
+        let math_off_before = message_memo_around(&app, "math-off", "Inline $a + b$", false);
+
+        // Formula arrival bumps only messages containing enabled math.
+        assert_eq!(crate::formulas_revision(&app), 0);
+        app.get_mut::<State>().formulas += 1;
+        assert_eq!(crate::formulas_revision(&app), 1);
+        assert_eq!(message_memo_around(&app, "plain", "Hello world", true), plain_before);
+        assert_ne!(message_memo_around(&app, "math", "Inline $a + b$", true), math_before);
+        assert_eq!(message_memo_around(&app, "math-off", "Inline $a + b$", false), math_off_before);
+
+        // Unrelated media arrival bumps neither plain messages nor other icons.
+        let plain_before = message_memo_around(&app, "plain", "Hello world", true);
+        let linked_before =
+            message_memo_around(&app, "linked", "See https://example.com/docs", true);
+        app.get::<State>().media.arrived.set(app.get::<State>().media.arrived.get() + 1);
+        assert_eq!(message_memo_around(&app, "plain", "Hello world", true), plain_before);
+        assert_eq!(
+            message_memo_around(&app, "linked", "See https://example.com/docs", true),
+            linked_before
+        );
+
+        // Transitioning the linked host's own icon state invalidates only that message.
+        app.get::<State>().media.mark_failed(icon_key("example.com"));
+        assert_eq!(message_memo_around(&app, "plain", "Hello world", true), plain_before);
+        assert_ne!(
+            message_memo_around(&app, "linked", "See https://example.com/docs", true),
+            linked_before
+        );
     }
 }

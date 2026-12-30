@@ -1,9 +1,11 @@
 //! A rail in the left margin with a mark for each of the person's messages: shows which are on
 //! screen, previews the one under the pointer and jumps to it.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Range, RangeInclusive};
 
-use rune::{Cx, El, PointerEvent, Tx, col, el, text};
+use rune::{Color, Cx, El, Live, PointerEvent, Tx, col, el, text};
+use t3_core::theme::Colors;
 use t3_core::{App, ChatPane, ThreadRef};
 use t3_prefs::t;
 use t3_store::Store;
@@ -73,19 +75,88 @@ fn seen(laid: &Laid, visible: &Range<usize>, marks: usize) -> RangeInclusive<usi
     mark_of(seen.start, turns, marks)..=mark_of(seen.end.max(1) - 1, turns, marks)
 }
 
-/// What the rail shows of the rows on screen: the marks lit, and which of its two buttons work.
-/// None while it is hidden. Scrolling draws the page again only when this changes.
-pub fn shown(
+fn mark_color(
+    c: &Colors,
+    pointed_mark: Option<usize>,
+    seen: &RangeInclusive<usize>,
+    at: usize,
+) -> Color {
+    if pointed_mark == Some(at) {
+        c.text
+    } else if seen.contains(&at) {
+        c.text_muted
+    } else {
+        c.text_faint.alpha(0.45)
+    }
+}
+
+/// Which of the persistent rail's Previous/Next buttons are enabled, or `None` while hidden.
+pub fn steps(
     app: &App,
     pane: ChatPane,
     laid: &Laid,
     size: [f32; 2],
     lane: f32,
-) -> Option<(RangeInclusive<usize>, [bool; 2])> {
-    let rail = Rail::new(laid.turns.len(), size, lane).filter(Rail::persistent)?;
-    let marks = seen(laid, &pane.get::<Timeline>(app).visible, rail.marks);
+) -> Option<[bool; 2]> {
+    let _rail = Rail::new(laid.turns.len(), size, lane).filter(Rail::persistent)?;
     let works = |step| place::neighbour(app, pane, laid, step).is_some();
-    Some((marks, [works(Step::Previous), works(Step::Next)]))
+    Some([works(Step::Previous), works(Step::Next)])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncState {
+    Hidden,
+    Synced([bool; 2]),
+    NeedsRebuild,
+}
+
+impl SyncState {
+    pub fn steps(self) -> Option<[bool; 2]> {
+        match self {
+            Self::Synced(steps) => Some(steps),
+            Self::Hidden | Self::NeedsRebuild => None,
+        }
+    }
+}
+
+/// Updates the minimap marks' live fills in place for the current visible range, returning whether
+/// a full view rebuild is still required (for example when the mark count has not been built yet,
+/// or when the caller detects that the Previous/Next button state changed).
+pub fn sync_visible(
+    app: &App,
+    pane: ChatPane,
+    laid: &Laid,
+    size: [f32; 2],
+    lane: f32,
+) -> SyncState {
+    let turns = laid.turns.len();
+    let Some(rail) = Rail::new(turns, size, lane) else {
+        return SyncState::Hidden;
+    };
+    let timeline = pane.get::<Timeline>(app);
+    let persistent = rail.persistent();
+    let pointed = timeline.pointed.filter(|turn| *turn < turns);
+    let shown = persistent || pointed.is_some();
+    if shown {
+        let marks_live = timeline.minimap_marks.borrow();
+        if marks_live.len() != rail.marks {
+            return if persistent { SyncState::NeedsRebuild } else { SyncState::Hidden };
+        }
+        let pointed_mark = pointed.map(|turn| mark_of(turn, turns, rail.marks));
+        let seen = seen(laid, &timeline.visible, rail.marks);
+        for (at, live) in marks_live.iter().enumerate() {
+            let color = mark_color(&app.colors, pointed_mark, &seen, at);
+            if live.get() != color {
+                live.set(color);
+            }
+        }
+    }
+    if persistent {
+        let works = |step| place::neighbour(app, pane, laid, step).is_some();
+        SyncState::Synced([works(Step::Previous), works(Step::Next)])
+    } else {
+        SyncState::Hidden
+    }
 }
 
 /// `size` is the timeline's, and `lane` how wide the conversation is.
@@ -112,22 +183,26 @@ pub fn minimap(
     let pointed = timeline.pointed.filter(|turn| *turn < turns);
     let pointed_mark = pointed.map(|turn| mark_of(turn, turns, marks));
     let seen = seen(laid, &timeline.visible, marks);
-    let mark = |at: usize| {
-        let distance = pointed_mark.map_or(3, |pointed| pointed.abs_diff(at));
-        let scale = [1.0, 0.667, 0.417, 0.333][distance.min(3)];
-        let color = match (distance == 0, seen.contains(&at)) {
-            (true, _) => c.text,
-            (_, true) => c.text_muted,
-            _ => c.text_faint.alpha(0.45),
-        };
-        let y = at as f32 / (marks - 1) as f32 * height - 1.0;
-        el().key(format!("mark-{at}"))
-            .absolute(0.0, y)
-            .size(MARK * scale, 2.0)
-            .radius(1.0)
-            .fill(color)
-            .animate_layout()
-    };
+    // A narrow window has no room beside the conversation, so the marks show under the pointer.
+    let shown = persistent || pointed.is_some();
+    if shown {
+        let mut live_marks = timeline.minimap_marks.borrow_mut();
+        if live_marks.len() > marks {
+            live_marks.truncate(marks);
+        }
+        while live_marks.len() < marks {
+            let at = live_marks.len();
+            live_marks.push(Live::new(mark_color(c, pointed_mark, &seen, at)));
+        }
+        for (at, live) in live_marks.iter().enumerate() {
+            let color = mark_color(c, pointed_mark, &seen, at);
+            if live.get() != color {
+                live.set(color);
+            }
+        }
+    } else {
+        timeline.minimap_marks.borrow_mut().clear();
+    }
     let rail = el()
         .key(RAIL)
         .role("button")
@@ -151,13 +226,36 @@ pub fn minimap(
                 place::jump_to_turn(app, tx, pane, turn);
             }
         });
-    // A narrow window has no room beside the conversation, so the marks show under the pointer.
-    let shown = persistent || pointed.is_some();
-    let paint = el()
-        .absolute(if persistent { left } else { 8.0 }, top)
-        .size(MARK, height)
-        .inert()
-        .children(shown.then(|| (0..marks).map(mark)).into_iter().flatten());
+    let paint_left = if persistent { left } else { 8.0 };
+    let mut paint_hasher = DefaultHasher::new();
+    (shown, marks, pointed_mark, paint_left.to_bits(), top.to_bits(), height.to_bits())
+        .hash(&mut paint_hasher);
+    let paint_version = paint_hasher.finish();
+    let paint_id = match pane {
+        ChatPane::Main => "minimap-marks-main",
+        ChatPane::Side => "minimap-marks-side",
+    };
+    let paint = rune::memo(paint_id, paint_version, || {
+        let mut mark_els = Vec::new();
+        if shown {
+            let live_marks = timeline.minimap_marks.borrow();
+            mark_els.reserve(marks);
+            for (at, live) in live_marks.iter().enumerate() {
+                let distance = pointed_mark.map_or(3, |pointed| pointed.abs_diff(at));
+                let scale = [1.0, 0.667, 0.417, 0.333][distance.min(3)];
+                let y = at as f32 / (marks - 1) as f32 * height - 1.0;
+                mark_els.push(
+                    el().key(format!("mark-{at}"))
+                        .absolute(0.0, y)
+                        .size(MARK * scale, 2.0)
+                        .radius(1.0)
+                        .live_fill(live)
+                        .animate_layout(),
+                );
+            }
+        }
+        el().absolute(paint_left, top).size(MARK, height).inert().children(mark_els)
+    });
     let button = |step, icon, label: &str, y: f32| {
         let button = Button::icon(icon, t(app, label, &[]))
             .key(label)
@@ -237,5 +335,83 @@ mod tests {
         let reached: std::collections::HashSet<_> =
             (0..=4000).map(|y| turn_at(y as f32 / 10.0, 400.0, 400)).collect();
         assert_eq!(reached.len(), 400);
+    }
+
+    #[test]
+    fn sync_visible_updates_live_mark_colors_without_rebuild() {
+        use crate::state::Turn;
+
+        let mut app = App::default();
+        app.insert_per_window::<t3_core::Panes<Timeline>>();
+        let turns = (0..5)
+            .map(|i| Turn { row: i * 2, item: format!("u{i}").into(), answer: None })
+            .collect();
+        let laid = Laid { version: 1, lead: None, rows: Vec::new(), turns };
+        let size = [1000.0, 860.0];
+        let lane = 776.0;
+
+        // Before minimap() creates live handles, sync_visible requests one rebuild.
+        assert_eq!(sync_visible(&app, ChatPane::Main, &laid, size, lane), SyncState::NeedsRebuild);
+
+        let faint = app.colors.text_faint.alpha(0.45);
+        let lit = app.colors.text_muted;
+        {
+            let timeline = ChatPane::Main.get_mut::<Timeline>(&mut app);
+            timeline.far = true;
+            timeline.visible = 2..4;
+            timeline.whole = 2..4;
+            *timeline.minimap_marks.borrow_mut() = (0..5).map(|_| Live::new(faint)).collect();
+        }
+
+        let before = steps(&app, ChatPane::Main, &laid, size, lane);
+        assert_eq!(before, Some([true, true]));
+        assert_eq!(
+            sync_visible(&app, ChatPane::Main, &laid, size, lane),
+            SyncState::Synced([true, true])
+        );
+        {
+            let marks = ChatPane::Main.get::<Timeline>(&app).minimap_marks.borrow();
+            assert_eq!(marks[0].get(), faint);
+            assert_eq!(marks[1].get(), lit);
+            assert_eq!(marks[2].get(), faint);
+        }
+
+        // Crossing into turn 2 keeps Prev/Next enabled ([true, true]) and updates live fills in place.
+        {
+            let timeline = ChatPane::Main.get_mut::<Timeline>(&mut app);
+            timeline.visible = 4..6;
+            timeline.whole = 4..6;
+        }
+        let after = sync_visible(&app, ChatPane::Main, &laid, size, lane);
+        assert_eq!(after, SyncState::Synced([true, true]));
+        assert_eq!(before, after.steps());
+        {
+            let marks = ChatPane::Main.get::<Timeline>(&app).minimap_marks.borrow();
+            assert_eq!(marks[1].get(), faint);
+            assert_eq!(marks[2].get(), lit);
+        }
+
+        // Reaching turn 0 disables Step::Previous so steps changes and triggers a button update.
+        {
+            let timeline = ChatPane::Main.get_mut::<Timeline>(&mut app);
+            timeline.visible = 0..2;
+            timeline.whole = 0..2;
+        }
+        assert_eq!(
+            sync_visible(&app, ChatPane::Main, &laid, size, lane),
+            SyncState::Synced([false, true])
+        );
+    }
+
+    #[test]
+    fn marks_already_drawn_still_follow_the_next_thread() {
+        let faint = App::default().colors.text_faint;
+        let lit = App::default().colors.text_muted;
+        let drawn = Live::new(faint);
+        let mut timeline = Timeline::default();
+        timeline.minimap_marks.borrow_mut().push(drawn.clone());
+        timeline.forget_rows();
+        timeline.minimap_marks.borrow()[0].set(lit);
+        assert_eq!(drawn.get(), lit);
     }
 }

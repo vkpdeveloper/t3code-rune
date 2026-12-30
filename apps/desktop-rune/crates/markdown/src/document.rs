@@ -556,6 +556,7 @@ impl Doc {
         if rules.math {
             for (open, end) in [("$$", "$$"), ("\\[", "\\]")] {
                 if content.starts_with(open) && !content[2..].contains(end) {
+                    self.found.has_math = true;
                     if !partial {
                         self.mode = Mode::Math(end);
                     }
@@ -662,8 +663,15 @@ impl Doc {
     ) {
         let (mut language, title) = fence_info(info);
         // The renderer draws these as formulas whether or not math is on.
-        if !rules.math && ["math", "latex"].iter().any(|math| language.eq_ignore_ascii_case(math)) {
-            language = "tex".to_owned();
+        let is_math = ["math", "latex"].iter().any(|math| language.eq_ignore_ascii_case(math));
+        if is_math {
+            if rules.math {
+                self.found.has_math = true;
+            } else {
+                language = "tex".to_owned();
+            }
+        } else if language.eq_ignore_ascii_case("mermaid") {
+            self.found.has_mermaid = true;
         }
         let is_diff = ["diff", "patch"].iter().any(|diff| language.eq_ignore_ascii_case(diff));
         let titled = title.is_some();
@@ -795,6 +803,13 @@ impl Doc {
                 self.part_paragraph();
                 let code = html::unescape(code.trim_matches('\n'));
                 let marks = "`".repeat(longest_run(&code).max(2) + 1);
+                if language.eq_ignore_ascii_case("mermaid") {
+                    self.found.has_mermaid = true;
+                } else if language.eq_ignore_ascii_case("math")
+                    || language.eq_ignore_ascii_case("latex")
+                {
+                    self.found.has_math = true;
+                }
                 self.piece().fence_count += 1;
                 self.emit(&format!("{marks}{language}\n{code}\n{marks}\n"), false);
             }

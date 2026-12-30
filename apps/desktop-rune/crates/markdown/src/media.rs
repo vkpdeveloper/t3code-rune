@@ -50,7 +50,7 @@ pub enum ImagePreview {
 
 enum Picture {
     Loading,
-    Ready(Image, Option<Upload>, Instant),
+    Ready(Image, Option<Upload>, Instant, u64),
     /// It turned out to be a video, which is played rather than decoded here.
     Video(Instant),
     Failed(Instant),
@@ -86,6 +86,23 @@ impl Media {
         }
     }
 
+    /// Readiness tag for a single media key so unrelated arrivals do not bust other messages' memos.
+    pub fn key_state(&self, key: &str) -> (u8, u64) {
+        match self.pictures.borrow().get(key) {
+            None => (0, 0),
+            Some(Picture::Loading) => (1, 0),
+            Some(Picture::Ready(image, _, _, generation)) => {
+                if image.is_ready() {
+                    if image.error().is_none() { (2, *generation) } else { (3, *generation) }
+                } else {
+                    (4, *generation)
+                }
+            }
+            Some(Picture::Video(_)) => (5, 0),
+            Some(Picture::Failed(_)) => (6, 0),
+        }
+    }
+
     pub fn preview(&self, key: &str) -> ImagePreview {
         match self.pictures.borrow().get(key) {
             Some(Picture::Loading) => ImagePreview::Loading,
@@ -102,7 +119,7 @@ impl Media {
 
     pub fn upload(&self, key: &str) -> Option<Upload> {
         match self.pictures.borrow().get(key) {
-            Some(Picture::Ready(_, upload, _)) => upload.clone(),
+            Some(Picture::Ready(_, upload, ..)) => upload.clone(),
             _ => None,
         }
     }
@@ -115,7 +132,8 @@ impl Media {
     fn begin(&self, key: &str) -> bool {
         let mut pictures = self.pictures.borrow_mut();
         if let Some(known) = pictures.get_mut(key) {
-            if let Picture::Ready(_, _, used) | Picture::Video(used) | Picture::Failed(used) = known
+            if let Picture::Ready(_, _, used, _) | Picture::Video(used) | Picture::Failed(used) =
+                known
             {
                 *used = Instant::now();
             }
@@ -132,6 +150,7 @@ impl Media {
 
     fn finish(&self, key: String, file: Option<File>, upload: Option<Upload>) {
         let now = Instant::now();
+        let generation = self.arrived.get() + 1;
         let picture = match file {
             Some(File::Picture(bytes)) => {
                 let image = if key.starts_with("icon ") {
@@ -139,13 +158,13 @@ impl Media {
                 } else {
                     self.cache.load(bytes)
                 };
-                Picture::Ready(image, upload, now)
+                Picture::Ready(image, upload, now, generation)
             }
             Some(File::Video) => Picture::Video(now),
             None => Picture::Failed(now),
         };
         self.pictures.borrow_mut().insert(key, picture);
-        self.arrived.set(self.arrived.get() + 1);
+        self.arrived.set(generation);
     }
 
     pub(super) fn trim(&self) {
@@ -169,7 +188,7 @@ impl Media {
         if count > KEPT || bytes > budget {
             pictures.retain(|_, picture| match picture {
                 Picture::Loading => true,
-                Picture::Ready(image, _, used) => !image.is_ready() || used.elapsed() < IN_USE,
+                Picture::Ready(image, _, used, _) => !image.is_ready() || used.elapsed() < IN_USE,
                 Picture::Failed(used) | Picture::Video(used) => used.elapsed() < IN_USE,
             });
             if pictures.len() < count {
@@ -193,6 +212,11 @@ impl Media {
         if self.begin(&key) {
             self.fetch(key, format!("https://{host}/favicon.ico"), ICON_LIMIT, None);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_failed(&self, key: String) {
+        self.finish(key, None, None);
     }
 }
 
@@ -313,7 +337,7 @@ mod tests {
         image.wait().unwrap();
         media.pictures.borrow_mut().insert(
             "https://example.org/icon.png".into(),
-            Picture::Ready(image, None, Instant::now()),
+            Picture::Ready(image, None, Instant::now(), 0),
         );
         let mut rt = rune::Runtime::new(
             app,
@@ -349,7 +373,7 @@ mod tests {
         media
             .pictures
             .borrow_mut()
-            .insert("invalid".into(), Picture::Ready(image, None, Instant::now()));
+            .insert("invalid".into(), Picture::Ready(image, None, Instant::now(), 0));
         assert!(matches!(media.preview("invalid"), ImagePreview::Unavailable));
         assert!(!media.begin("invalid"));
     }
@@ -364,7 +388,7 @@ mod tests {
             media
                 .pictures
                 .borrow_mut()
-                .insert(key.into(), Picture::Ready(image.clone(), None, stale));
+                .insert(key.into(), Picture::Ready(image.clone(), None, stale, 0));
         }
         assert!(!media.begin("new"));
         assert!(media.begin("pending"));
