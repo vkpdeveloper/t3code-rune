@@ -113,11 +113,25 @@ mod tests {
                     .disabled_because(why())
                     .on_change(|_, _, _| panic!("blocked select"))
                     .build(app);
-                app.compose(col().w_full().children([button, toggle, check, select]), cx)
+                let dictionary = SettingsRow::new("dictionary", "Dictionary")
+                    .locked(Some("Managed by your organization.".into()))
+                    .below(Button::new("Add word").disabled(true).build(app))
+                    .build(app);
+                app.compose(
+                    col().w_full().children([button, toggle, check, select, dictionary]),
+                    cx,
+                )
             }));
         let mut rt = scene.headless_runtime(size, Env::default());
         register(&mut rt.state);
-        for expected in ["add", "enabled", "secret", "model-trigger"] {
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.label() == Some("Managed by your organization.") })
+        );
+        for expected in ["add", "enabled", "secret", "model-trigger", "dictionary-lock"] {
             for key in [Key::Tab, Key::Enter] {
                 for _ in 0..3 {
                     let _ = rt.frame(1.0 / 60.0);

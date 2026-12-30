@@ -176,10 +176,13 @@ fn chip(
         small(Button::new(t(app, "Alias", &[])), "alias")
             .tooltip(named("Add an alias for {term}"))
             .disabled(disabled)
-            .disabled_because(
-                (aliases.len() >= MOST_ALIASES)
-                    .then(|| t(app, "Remove an alias before adding another.", &[])),
-            )
+            .disabled_because((aliases.len() >= MOST_ALIASES).then(|| {
+                t(
+                    app,
+                    "This word has reached the limit of {limit} aliases.",
+                    &[("limit", MOST_ALIASES.into())],
+                )
+            }))
             .on_press(move |app, tx| {
                 let edit = TextEdit::default();
                 state(app).alias = Some(Alias { editor, term: own.clone(), edit });

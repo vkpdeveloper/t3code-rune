@@ -237,7 +237,7 @@ fn sign_in_control(
             .key("sign-in")
             .kind(kind)
             .tooltip(t(app, "Sign in to {server}", &named))
-            .disabled_because((!offers).then(|| t(app, "{server} does not offer sign-in.", &named)))
+            .disabled_because((!offers).then(|| t(app, "Turn on the MCP gateway to sign in.", &[])))
             .on_press(move |app, tx| {
                 let target = Target::Gateway { project: owner.clone() };
                 sign_in::begin(app, tx, environment.as_str().into(), name.clone(), target);

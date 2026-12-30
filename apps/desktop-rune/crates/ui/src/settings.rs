@@ -242,14 +242,13 @@ impl SettingsRow {
                 .build(app)
         });
         let lock = self.locked.as_ref().filter(|_| self.control.is_none()).map(|reason| {
-            icon(Icon::Lock, 14.0)
-                .key(format!("{}-lock", self.key))
-                .color(c.text_muted)
+            el().key(format!("{}-lock", self.key))
                 .role("img")
                 .label(reason.clone())
                 .help(reason.clone())
                 .focusable(true)
                 .focus_ring(1.5, 2.0, c.focus)
+                .child(icon(Icon::Lock, 14.0).color(c.text_muted))
         });
         let title = row()
             .min_h(20.0)

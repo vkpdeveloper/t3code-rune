@@ -301,7 +301,13 @@ fn line(app: &App, target: &Target, table_now: &Table, variable_now: &Variable) 
         .key(name_key(target, id));
 
     let name_field = if stored {
-        name_field.help(t!(app, "Enter a new value before renaming this variable."))
+        name_field
+            .role("group")
+            .label(t!(app, "Variable name"))
+            .focusable(true)
+            .focus_ring(1.5, 2.0, app.colors.focus)
+            .aria_disabled(true)
+            .help(t!(app, "Enter a new value before renaming this variable."))
     } else {
         name_field
     };
