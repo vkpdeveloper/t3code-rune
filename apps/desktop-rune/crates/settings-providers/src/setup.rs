@@ -54,7 +54,7 @@ pub fn view(
         {
             let words = "Using CURSOR_API_KEY. Remove it from this provider's environment to use \
                          browser sign-in.";
-            let account = SettingsRow::new(target.key("grok"), t!(app, "Grok Build account"));
+            let account = SettingsRow::new(target.key("cursor"), t!(app, "Cursor account"));
             vec![account.description(t!(app, words)).build(app)]
         }
         _ => Vec::new(),

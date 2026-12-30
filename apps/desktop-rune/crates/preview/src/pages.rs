@@ -231,9 +231,13 @@ fn unreachable(app: &App, url: &str, code: i64, description: &str) -> El {
         .key("browser-error-reload")
         .kind(ButtonKind::Primary)
         .size(ButtonSize::Compact)
-        .disabled(browser(app).driven().is_none())
-        .on_press(|app, _| chrome::reload(app, false))
-        .build(app);
+        .on_press(|app, _| chrome::reload(app, false));
+    let reload = if browser(app).driven().is_none() {
+        reload.disabled(true).tooltip(chrome::control_hint(app))
+    } else {
+        reload
+    }
+    .build(app);
     let details = Button::new(t(app, if open { "Hide details" } else { "Details" }, &[]))
         .key("browser-error-details")
         .kind(ButtonKind::Ghost)
@@ -377,13 +381,17 @@ pub fn control_bar(app: &App) -> Option<El> {
     let (label, kind) =
         if yours { ("Release control", "releaseControl") } else { ("Take control", "takeControl") };
     let button = (live.settled && control.can_operate).then(|| {
-        Button::new(t(app, label, &[]))
+        let button = Button::new(t(app, label, &[]))
             .key("browser-control")
             .kind(ButtonKind::Outline)
             .size(ButtonSize::Xs)
-            .disabled(control.controller == Controller::AnotherViewer)
-            .on_press(move |app, _| live::send(app, serde_json::json!({ "type": kind })))
-            .build(app)
+            .on_press(move |app, _| live::send(app, serde_json::json!({ "type": kind })));
+        if control.controller == Controller::AnotherViewer {
+            button.disabled(true).tooltip(chrome::control_hint(app))
+        } else {
+            button
+        }
+        .build(app)
     });
     Some(
         row()

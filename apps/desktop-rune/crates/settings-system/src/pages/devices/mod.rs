@@ -151,11 +151,19 @@ fn settings(app: &App, scoped: &Scoped) -> El {
     };
 
     let hub = scoped.shown(app, |settings| settings.enable_device_support);
-    let hub_off = scoped.in_project() || state.is_none() || busy || work.is_some();
+    let waiting = if state.is_none() {
+        Some("Connect a machine that supports devices first.")
+    } else if busy || work.is_some() {
+        Some("Wait for the device update to finish.")
+    } else {
+        None
+    };
+    let hub_lock =
+        scoped.locked(app, "enableDeviceSupport").or_else(|| waiting.map(|why| t(app, why, &[])));
     let toggle = Toggle::new("device-hub-switch", t(app, "Device hub", &[]), hub.value)
         .mixed(hub.mixed)
         .hide_label()
-        .disabled(hub_off)
+        .disabled(hub_lock.is_some())
         .on_change(|app, on, tx| {
             let input = if on {
                 json!({"enabled": true, "onboardingCompleted": true})
@@ -169,6 +177,7 @@ fn settings(app: &App, scoped: &Scoped) -> El {
     let hub_row = scoped
         .row(app, "device-hub", &title, "enableDeviceSupport", support)
         .description(t(app, "Open simulators and emulators in the Device panel.", &[]))
+        .locked(hub_lock)
         .status(version(Tool::Hub, "Hub:"))
         .control(
             row()
@@ -180,13 +189,24 @@ fn settings(app: &App, scoped: &Scoped) -> El {
 
     let agent = scoped.shown(app, |settings| settings.enable_agent_device_access);
     let any_hub = scoped.read(app, |settings| settings.enable_device_support).contains(&true);
-    let not_ready = !scoped.in_project() && (state.is_none() || !any_hub || busy);
+    let agent_lock = scoped.locked(app, "enableAgentDeviceAccess").or_else(|| {
+        let why = if work.is_some() {
+            waiting
+        } else if scoped.in_project() {
+            None
+        } else if !any_hub {
+            Some("Turn on Use devices first.")
+        } else {
+            waiting
+        };
+        why.map(|why| t(app, why, &[]))
+    });
     let change = scoped.clone();
     let toggle =
         Toggle::new("agent-device-switch", t(app, "Agent device access", &[]), agent.value)
             .mixed(agent.mixed)
             .hide_label()
-            .disabled(not_ready || work.is_some())
+            .disabled(agent_lock.is_some())
             .on_change(move |app, on, tx| {
                 if change.in_project() {
                     change.set(app, tx, field!(enable_agent_device_access), on);
@@ -199,6 +219,7 @@ fn settings(app: &App, scoped: &Scoped) -> El {
     let agent_row = scoped
         .row(app, "agent-device-access", &title, "enableAgentDeviceAccess", access)
         .description(t(app, "New agent sessions can open and drive these devices.", &[]))
+        .locked(agent_lock)
         .status(version(Tool::Agent, "agent-device:"))
         .control(
             row()

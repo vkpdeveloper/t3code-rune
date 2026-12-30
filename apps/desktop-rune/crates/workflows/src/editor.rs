@@ -191,6 +191,8 @@ fn fields(
     let mut form = col().w_full().gap(28.0);
     if !connected {
         form = form.child(problem(app, "Reconnect this environment before saving.").key("offline"));
+    } else if let Some(why) = crate::automation::operation_blocker(app, &draft.environment) {
+        form = form.child(hint(app, t(app, why, &[])).key("access"));
     }
     if missing {
         form = form.child(problem(app, "This scheduled task no longer exists.").key("missing"));
@@ -548,7 +550,9 @@ fn model(app: &App, draft: &Draft) -> El {
         select = select.current(current.clone());
     }
     let mut line = row().w_full().gap(8.0).flex_wrap().items_center().child(select.build(app));
-    if let Some(shown) = shown.filter(|_| draft.thread.is_none()) {
+    if draft.thread.is_some() {
+        line = line.child(hint(app, t(app, "Uses the thread’s model.", &[])));
+    } else if let Some(shown) = shown {
         line = line.children(traits(app, draft, &shown));
     }
     line

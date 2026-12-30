@@ -53,18 +53,30 @@ pub fn page(app: &App, cx: &mut Cx<App>) -> El {
         } else {
             t_in(app, "count of enabled automations", "{on} on", &[("on", on.into())])
         };
-        text(label).font(font::SMALL).color(app.colors.text_muted)
+        text(label).font(font::SMALL).color(app.colors.text_muted).shrink().wrap()
     });
     let title = t_in(app, "page title, list of scheduled and webhook tasks", "Automations", &[]);
     let can_create = machines.iter().any(|(id, _)| can_operate(app, id));
-    let add = Button::new(t(app, "New automation", &[]))
-        .key("new")
-        .lead(Icon::Plus)
-        .primary()
-        .size(ButtonSize::Sm)
-        .disabled(!can_create)
-        .on_press(|app, tx| editor::create(app, tx, None))
-        .build(app);
+    let create = |key| {
+        let button = Button::new(t(app, "New automation", &[]))
+            .key(key)
+            .on_press(|app, tx| editor::create(app, tx, None));
+        if can_create {
+            return button;
+        }
+        let mut connected = machines.iter().filter(|(id, _)| is_connected(app, id)).peekable();
+        let why = if connected.peek().is_none() {
+            "Connect a machine first."
+        } else if connected.any(|(id, _)| {
+            t3_settings_connections::permission(app, id, "orchestration:operate").is_none()
+        }) {
+            "Checking permissions…"
+        } else {
+            "You need permission to manage automations on a connected machine."
+        };
+        button.disabled(true).tooltip(t(app, why, &[]))
+    };
+    let add = create("new").lead(Icon::Plus).primary().size(ButtonSize::Sm).build(app);
     let header = page_header(app, cx, &title).children(count).child(row().grow(1.0)).child(add);
 
     let width = cx.layout_with(UPCOMING, |[_, _, width, _]| width).unwrap_or(900.0);
@@ -86,12 +98,7 @@ pub fn page(app: &App, cx: &mut Cx<App>) -> El {
             Empty::new(t(app, "No automations yet", &[]))
                 .description(t(app, about, &[]))
                 .icon(Icon::Repeat)
-                .action(
-                    Button::new(t(app, "New automation", &[]))
-                        .key("first")
-                        .disabled(!can_create)
-                        .on_press(|app, tx| editor::create(app, tx, None)),
-                )
+                .action(create("first"))
                 .build(app),
         )
     } else {
@@ -252,7 +259,7 @@ fn group(
         .children(here)
         .child(state.child(dot));
     let note = |line: String, color| {
-        let line = text(line).font(font::ROW).color(color).wrap();
+        let line = text(line).font(font::ROW).color(color).shrink().wrap();
         row().key("note").w_full().px(PAD).py(8.0).child(line)
     };
     let body = col().w_full().px(8.0);
@@ -271,7 +278,16 @@ fn group(
         }
         _ => Some(note(t(app, "Loading automations…", &[]), c.text_faint)),
     };
-    col().key(format!("machine-{environment}")).w_full().gap(2.0).child(head).children(body)
+    let access = crate::automation::operation_blocker(app, environment)
+        .filter(|_| connected)
+        .map(|why| note(t(app, why, &[]), c.text_muted).key("access"));
+    col()
+        .key(format!("machine-{environment}"))
+        .w_full()
+        .gap(2.0)
+        .child(head)
+        .children(access)
+        .children(body)
 }
 
 fn line(

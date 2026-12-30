@@ -145,19 +145,51 @@ fn tool(icon: Icon, label: String, key: &str) -> Button {
     Button::icon(icon, label).key(key).kind(ButtonKind::Ghost).size(ButtonSize::Xs)
 }
 
+pub fn control_hint(app: &App) -> String {
+    let browser = browser(app);
+    let Some(tab) = browser.tab().filter(|tab| tab.on_server()) else {
+        return t(app, "Open a preview page first.", &[]);
+    };
+    let live = browser.live.as_ref().filter(|live| live.tab == tab.tab_id);
+    let why = match live {
+        None => "Wait for the preview to connect.",
+        Some(live) if !live.settled => "Wait for the preview to connect.",
+        Some(live) if !live.control.can_operate => "You have read-only access to this preview.",
+        Some(live) if live.control.controller == crate::stream::Controller::AnotherViewer => {
+            "Wait for the other viewer to release control."
+        }
+        _ => "Take control to use this preview.",
+    };
+    t(app, why, &[])
+}
+
 pub fn bar(app: &App) -> El {
     let tab = browser(app).tab();
     let driven = browser(app).driven().is_some();
     let loading = tab.is_some_and(Session::is_loading);
-    let back = tool(Icon::ArrowLeft, t_in(app, "browser navigation", "Back", &[]), "browser-back")
-        .disabled(!driven || !tab.is_some_and(|tab| tab.can_go_back))
-        .on_press(|app, tx| go_through_history(app, tx, -1))
-        .build(app);
-    let forward =
-        tool(Icon::ArrowRight, t_in(app, "browser navigation", "Forward", &[]), "browser-forward")
-            .disabled(!driven || !tab.is_some_and(|tab| tab.can_go_forward))
-            .on_press(|app, tx| go_through_history(app, tx, 1))
-            .build(app);
+    let navigation = |button: Button, ready: bool, reason: &str| {
+        if !driven {
+            button.disabled(true).tooltip(control_hint(app))
+        } else if !ready {
+            button.disabled(true).tooltip(t(app, reason, &[]))
+        } else {
+            button
+        }
+    };
+    let back = navigation(
+        tool(Icon::ArrowLeft, t_in(app, "browser navigation", "Back", &[]), "browser-back"),
+        tab.is_some_and(|tab| tab.can_go_back),
+        "No previous page.",
+    )
+    .on_press(|app, tx| go_through_history(app, tx, -1))
+    .build(app);
+    let forward = navigation(
+        tool(Icon::ArrowRight, t_in(app, "browser navigation", "Forward", &[]), "browser-forward"),
+        tab.is_some_and(|tab| tab.can_go_forward),
+        "No next page.",
+    )
+    .on_press(|app, tx| go_through_history(app, tx, 1))
+    .build(app);
     let reload = if loading {
         tool(Icon::X, t_in(app, "stop loading the page", "Stop", &[]), "browser-reload").on_press(
             |app, _| match web_tabs::shown(app) {
@@ -169,16 +201,21 @@ pub fn bar(app: &App) -> El {
         tool(Icon::RefreshCw, t(app, "Refresh", &[]), "browser-reload")
             .on_press(|app, _| reload(app, false))
     };
-    let reload = reload.disabled(!driven || tab.and_then(Session::url).is_none()).build(app);
-    let drawn = driven && capture::can_capture(app);
+    let reload =
+        navigation(reload, tab.and_then(Session::url).is_some(), "Open a preview page first.")
+            .build(app);
+    let drawn = capture::can_capture(app);
     let marking = browser(app).annotation.is_some();
-    let annotate = tool(
-        Icon::SquareDashed,
-        t(app, if marking { "Cancel annotation" } else { "Annotate preview" }, &[]),
-        "browser-annotate",
+    let annotate = navigation(
+        tool(
+            Icon::SquareDashed,
+            t(app, if marking { "Cancel annotation" } else { "Annotate preview" }, &[]),
+            "browser-annotate",
+        )
+        .pressed(marking),
+        drawn,
+        "Wait for a preview frame to annotate.",
     )
-    .pressed(marking)
-    .disabled(!drawn)
     .on_press(annotate::toggle)
     .build(app);
     row()
@@ -204,8 +241,18 @@ fn float(app: &App, tab: Option<&Session>) -> El {
         !matches!(tab.nav_status, Nav::Idle | Nav::LoadFailed { .. })
             && (tab.on_server() || tab.is_own())
     });
-    tool(Icon::PictureInPicture2, t(app, "Float preview over chat", &[]), "browser-float-button")
-        .disabled(!is_page)
+    let button = tool(
+        Icon::PictureInPicture2,
+        t(app, "Float preview over chat", &[]),
+        "browser-float-button",
+    )
+    .disabled(!is_page);
+    let button = if is_page {
+        button
+    } else {
+        button.tooltip(t(app, "Load a page before floating the preview.", &[]))
+    };
+    button
         .on_press(|app, tx| {
             if let Some(thread) = browser(app).shown.clone() {
                 app.emit(tx, FloatRequested(thread));
@@ -239,7 +286,13 @@ fn camera(app: &App) -> El {
             .build(app);
     }
     let records = capture::can_record(app);
-    let hint = if records { "Screenshot · Shift-click to record" } else { "Screenshot" };
+    let hint = if !capture::can_capture(app) {
+        "Wait for a preview frame to capture."
+    } else if records {
+        "Screenshot · Shift-click to record"
+    } else {
+        "Screenshot"
+    };
     tool(Icon::Camera, t(app, "Capture screenshot", &[]), "browser-capture")
         .tooltip(t(app, hint, &[]))
         .disabled(!capture::can_capture(app))
@@ -254,7 +307,8 @@ fn camera(app: &App) -> El {
 }
 
 fn address_field(app: &App, tab: Option<&Session>, driven: bool) -> El {
-    let label = t(app, "Search or enter URL", &[]);
+    let locked = tab.is_some_and(Session::on_server) && !driven;
+    let label = if locked { control_hint(app) } else { t(app, "Search or enter URL", &[]) };
     let outside = tab.and_then(Session::url).map(|url| {
         let url = url.to_owned();
         tool(Icon::ExternalLink, t(app, "Open in system browser", &[]), "browser-outside")
@@ -264,7 +318,7 @@ fn address_field(app: &App, tab: Option<&Session>, driven: bool) -> El {
     let field = input(&browser(app).address, label.clone(), FieldSize::Compact)
         .placeholder(label)
         // Typing here would navigate a page someone else is using.
-        .disabled(tab.is_some_and(Session::on_server) && !driven)
+        .disabled(locked)
         .on_edit(|app: &mut App| &mut browser_mut(app).address)
         .on_submit(state::submit)
         .on_blur(|app: &mut App, _: &mut Tx| {
@@ -284,7 +338,9 @@ fn address_field(app: &App, tab: Option<&Session>, driven: bool) -> El {
         Some(button) => field.trailing(button),
         None => field,
     };
-    el().key(ADDRESS).grow(1.0).shrink().min_w(0.0).child(field.build(&app.kit).w_full())
+    let field = field.build(&app.kit).w_full();
+    let field = if locked { field.help(control_hint(app)) } else { field };
+    el().key(ADDRESS).grow(1.0).shrink().min_w(0.0).child(field)
 }
 
 pub fn focus_address(app: &mut App, tx: &mut Tx) {
@@ -334,17 +390,25 @@ fn more(app: &App, tab: Option<&Session>, driven: bool) -> El {
             "Open separate preview window"
         };
         let percent = (tab.zoom_factor.unwrap_or(1.0) * 100.0).round();
+        let hard = MenuItem::new(t(app, "Hard reload", &[]));
+        let hard = if driven {
+            hard.on_select(|app, _| reload(app, true))
+        } else {
+            hard.disabled_because(control_hint(app))
+        };
+        let window = MenuItem::new(t(app, picture, &[]));
+        let window = if capture::can_capture(app) || crate::picture::showing(app) {
+            window.on_select(crate::picture::toggle)
+        } else {
+            window.disabled_because(t(
+                app,
+                "Wait for a preview frame to open a separate window.",
+                &[],
+            ))
+        };
         let menu = menu
-            .item(
-                MenuItem::new(t(app, "Hard reload", &[]))
-                    .disabled(!driven)
-                    .on_select(|app, _| reload(app, true)),
-            )
-            .item(
-                MenuItem::new(t(app, picture, &[]))
-                    .disabled(!capture::can_capture(app) && !crate::picture::showing(app))
-                    .on_select(crate::picture::toggle),
-            )
+            .item(hard)
+            .item(window)
             .item(MenuItem::new(t(app, device, &[])).on_select(toolbar::toggle))
             .item(MenuItem::new(t(app, "Appearance", &[])).submenu(|menu| menu.items(appearance)))
             .separator()

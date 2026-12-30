@@ -40,7 +40,9 @@ pub fn action(app: &App, environment: &EnvironmentId) -> Option<El> {
         .key(format!("server-update-{environment}"))
         .kind(ButtonKind::Outline)
         .size(ButtonSize::Xs)
-        .tooltip(t(app, "Update available: {serverVersion} → {clientVersion}", &args))
+        .tooltip(refusal(app, &offer).unwrap_or_else(|| {
+            t(app, "Update available: {serverVersion} → {clientVersion}", &args)
+        }))
         .disabled(offer == Offer::NotAllowed)
         .on_press(move |app, tx| match crate::offer(app, &environment) {
             Some(Offer::Command { command, updates }) => {
@@ -81,7 +83,8 @@ fn refusal(app: &App, offer: &Offer) -> Option<String> {
             t(app, "Update the desktop app on that machine to update this server.", &[])
         }
         Offer::OtherTrack(_) => t(app, "Switch tracks in About → Update track", &[]),
-        Offer::Update { .. } | Offer::NotAllowed | Offer::Command { .. } => return None,
+        Offer::NotAllowed => t(app, "You need permission to update this server.", &[]),
+        Offer::Update { .. } | Offer::Command { .. } => return None,
     })
 }
 
@@ -293,4 +296,19 @@ pub fn pill(app: &App) -> Option<El> {
         .tooltip_side(Side::Top)
         .on_press(move |app, tx| all.iter().for_each(|id| run::dismiss(app, tx, id)));
     Some(pill.pr(4.0).child(close.build(app)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_denied_update_explains_the_missing_permission() {
+        let app = App::default();
+        assert_eq!(
+            refusal(&app, &Offer::NotAllowed).as_deref(),
+            Some("You need permission to update this server.")
+        );
+        assert!(refusal(&app, &Offer::Update { closes_app: false }).is_none());
+    }
 }

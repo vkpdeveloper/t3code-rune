@@ -90,8 +90,8 @@ pub fn view(app: &App, form: &Form, calendar: &mut Vec<El>) -> El {
     let loaded = feed(app, environment).and_then(Load::ready).is_some();
     let gone = loaded && form.task.is_some() && live.is_none();
     let offers = offers(app, environment);
-    let note = if !connected {
-        Some(muted(app, t(app, "Reconnect this environment before saving.", &[])))
+    let note = if let Some(why) = super::operation_blocker(app, environment) {
+        Some(muted(app, t(app, why, &[])))
     } else if let Some(Load::Failed(why)) = feed(app, environment) {
         Some(problem(app, why))
     } else {
@@ -387,5 +387,6 @@ fn model_field(app: &App, form: &Form) -> El {
         .disabled(is_bound)
         .on_change(|app, model, tx| change(app, tx, |form| form.model = Some(model)))
         .build(app);
-    field(app, t(app, "Model", &[]), None, select)
+    let hint = is_bound.then(|| t(app, "Uses the thread’s model.", &[]));
+    field(app, t(app, "Model", &[]), hint, select)
 }

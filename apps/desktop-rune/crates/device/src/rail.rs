@@ -166,8 +166,11 @@ impl Rail<'_> {
         } else {
             (Icon::Moon, "Switch device to dark mode", "dark")
         };
-        self.button("appearance", mark, t(self.app, label, &[]))
-            .disabled(self.live.controls_off() || now.is_none())
+        let button = self.button("appearance", mark, t(self.app, label, &[]));
+        if let Some(why) = self.live.setting_blocker(self.app, now.is_some()) {
+            return button.disabled(true).tooltip(why).build(self.app);
+        }
+        button
             .on_press(self.on(move |app, _, thread| {
                 let action = json!({ "type": "setAppearance", "value": next });
                 live::act(app, thread, action, |_| {});
@@ -178,10 +181,11 @@ impl Rail<'_> {
     fn text_size(&self) -> El {
         let app = self.app;
         let now = self.live.detail.as_ref().and_then(|it| it.settings.text_size.as_deref());
-        let trigger = self
-            .button("text-size", Icon::Type, t(app, "Device text size", &[]))
-            .disabled(self.live.controls_off() || now.is_none())
-            .build(app);
+        let button = self.button("text-size", Icon::Type, t(app, "Device text size", &[]));
+        if let Some(why) = self.live.setting_blocker(app, now.is_some()) {
+            return button.disabled(true).tooltip(why).build(app);
+        }
+        let trigger = button.build(app);
         menu(app, "device-text-size-menu", trigger, |menu| {
             let sizes = TEXT_SIZES.iter().map(|&(size, label)| {
                 let pick = self.on(move |app, _, thread| {

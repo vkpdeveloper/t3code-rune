@@ -204,10 +204,19 @@ fn received(app: &mut App, tx: &mut Tx, environment: &EnvironmentId, event: Stre
     open_wanted(app, tx);
 }
 
+fn operation_blocker(app: &App, environment: &str) -> Option<&'static str> {
+    if !app.environments.contains_key(environment) {
+        return Some("Reconnect this environment to manage scheduled tasks.");
+    }
+    match t3_settings_connections::permission(app, environment, "orchestration:operate") {
+        Some(true) => None,
+        Some(false) => Some("Read-only. You need permission to manage scheduled tasks."),
+        None => Some("Checking permissions…"),
+    }
+}
+
 fn can_operate(app: &App, environment: &str) -> bool {
-    app.environments.contains_key(environment)
-        && t3_settings_connections::permission(app, environment, "orchestration:operate")
-            == Some(true)
+    operation_blocker(app, environment).is_none()
 }
 
 fn is_busy(app: &App, environment: &str, id: &str) -> bool {

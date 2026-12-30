@@ -76,19 +76,26 @@ pub fn rows(app: &App) -> Vec<El> {
         });
     let mut rows = vec![row];
     if enabled {
+        let connected = backend::connection(app, WSL)
+            .is_some_and(|info| info.status.phase == backend::Phase::Connected);
+        let why = if settings.wsl_only {
+            None
+        } else if !installed {
+            Some(t(app, "Select an installed WSL distribution first.", &[]))
+        } else if !connected {
+            Some(t(app, "Connect the WSL backend first.", &[]))
+        } else {
+            None
+        };
         let toggle = Toggle::new("wsl-only-toggle", t(app, "Run WSL only", &[]), settings.wsl_only)
-            .disabled(
-                !settings.wsl_only
-                    && (!installed
-                        || !backend::connection(app, WSL)
-                            .is_some_and(|info| info.status.phase == backend::Phase::Connected)),
-            )
+            .disabled(why.is_some())
             .on_change(|app, only, tx| ask(app, tx, Mode::Only(only)))
             .switch(app);
         let description = "Run only the WSL backend. T3 Code restarts when this changes.";
         rows.push(
             SettingsRow::new("wsl-only", t(app, "WSL only", &[]))
                 .description(t(app, description, &[]))
+                .locked(why)
                 .control(toggle)
                 .build(app),
         );

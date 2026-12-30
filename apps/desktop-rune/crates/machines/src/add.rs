@@ -21,13 +21,20 @@ pub struct AddForm {
 }
 
 /// SSH machines belong to the server this app runs with.
-pub fn can_add(app: &App) -> bool {
+pub fn blocked(app: &App) -> Option<String> {
     let machines = app.get::<Machines>();
-    primary_environment(app).is_some_and(|id| {
-        has_setting(app, &id, HOSTS)
-            && machines.is_connected(&id)
-            && crate::live::grants(app, &id).change_settings
-    })
+    let id = primary_environment(app);
+    let reason = match id.filter(|id| machines.is_connected(id)) {
+        None => "Connect to the primary machine first.",
+        Some(id) if !has_setting(app, &id, HOSTS) => {
+            "The primary server does not support SSH machines."
+        }
+        Some(id) if !crate::live::grants(app, &id).change_settings => {
+            "You need permission to change settings on the primary machine."
+        }
+        _ => return None,
+    };
+    Some(t(app, reason, &[]))
 }
 
 pub fn start(app: &mut App, tx: &mut Tx) {
