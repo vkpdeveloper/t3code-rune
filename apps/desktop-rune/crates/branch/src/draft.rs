@@ -12,7 +12,7 @@ use t3_store::{
 };
 
 use crate::place::{self, Place};
-use crate::{Branches, checkout, logic, repositories};
+use crate::{Branches, LockReason, checkout, logic, repositories};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -181,14 +181,13 @@ pub(crate) fn unsettle(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     tx.animated();
 }
 
-/// Has the picker leave the machine alone while `reason` holds, as the message names something only
-/// that machine has.
-pub fn keep_machine_while(app: &mut App, reason: fn(&App, &ThreadRef) -> bool) {
+/// Keeps a draft on its machine while `reason` returns an explanation for the picker.
+pub fn keep_machine_while(app: &mut App, reason: LockReason) {
     app.get_mut::<Branches>().keeps_machine = Some(reason);
 }
 
 /// A shell already running in one project cannot move to another with its draft.
-pub fn keep_project_while(app: &mut App, reason: fn(&App, &ThreadRef) -> bool) {
+pub fn keep_project_while(app: &mut App, reason: LockReason) {
     app.get_mut::<Branches>().keeps_project = Some(reason);
 }
 
@@ -304,8 +303,8 @@ fn relocate(
     same: bool,
 ) -> bool {
     let Some(before) = draft(app, from).cloned() else { return false };
-    if (from.environment != *environment && place::keeps_machine(app, from))
-        || (before.project != *project && place::keeps_project(app, from))
+    if (from.environment != *environment && place::keeps_machine(app, from).is_some())
+        || (before.project != *project && place::keeps_project(app, from).is_some())
     {
         return false;
     }

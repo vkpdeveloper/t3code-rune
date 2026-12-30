@@ -424,10 +424,18 @@ mod tests {
         let first = start_in_tab(&mut app, tx, &fixtures.long.environment, &fixtures.project);
         app.run_command("terminal.toggle", tx);
         assert!(t3_terminal::is_open(&app));
-        assert!(crate::keeps_machine(&app, &first));
+        assert_eq!(
+            crate::keeps_machine(&app, &first),
+            Some("Close this draft’s terminal sessions to switch machines.")
+        );
+        assert_eq!(
+            crate::keeps_project(&app, &first),
+            Some("Close this draft’s terminal sessions to switch projects.")
+        );
         let second = start_in_tab(&mut app, tx, &fixtures.long.environment, &fixtures.project);
         assert!(!t3_terminal::is_open(&app));
-        assert!(!crate::keeps_machine(&app, &second));
+        assert_eq!(crate::keeps_machine(&app, &second), None);
+        assert_eq!(crate::keeps_project(&app, &second), None);
         crate::discard_if_blank(&mut app, tx, &first);
         assert!(crate::is_unsent(&app, &first));
         assert_eq!(crate::unsent(&app)[0].thread, first);
@@ -473,6 +481,29 @@ mod tests {
     }
 
     #[test]
+    fn pending_keys_and_saved_secrets_explain_the_machine_lock() {
+        let mut app = App::default();
+        t3_attachments::register(&mut app);
+        app.insert(Composer::default());
+        let thread = ThreadRef { environment: "a".into(), thread: "t".into() };
+        let draft = app.get_mut::<Composer>().draft_mut(&thread);
+        draft.keys.intercept(&format!("ghp_{}", "aB3dEF".repeat(6)));
+        assert_eq!(
+            crate::keeps_machine(&app, &thread),
+            Some("Remove pending keys from this draft to switch machines.")
+        );
+
+        let file = "/secrets/files/0123456789abcdef0123456789abcdef";
+        let prompt = t3_store::saved_secret_text("API_KEY", file);
+        *app.get_mut::<Composer>().draft_mut(&thread) = crate::Draft::new(&prompt, vec![], true);
+        assert_eq!(
+            crate::keeps_machine(&app, &thread),
+            Some("This draft uses secrets saved on the current machine.")
+        );
+        assert_eq!(crate::keeps_project(&app, &thread), None);
+    }
+
+    #[test]
     fn an_upload_pins_the_draft_to_its_machine() {
         let mut app = App::default();
         let mut tx = Tx::default();
@@ -486,6 +517,11 @@ mod tests {
         let file =
             t3_store::Attachment { id: "upload".into(), kind: "file".into(), ..Default::default() };
         t3_attachments::put_back(&mut app, &mut tx, &thread, vec![file]);
+        assert_eq!(
+            crate::keeps_machine(&app, &thread),
+            Some("Remove attachments from this draft to switch machines.")
+        );
+        assert_eq!(crate::keeps_project(&app, &thread), None);
         t3_branch::move_draft(&mut app, &mut tx, &thread, &"b".into(), &"two".into());
         assert!(t3_branch::draft(&app, &thread).is_some());
         assert_eq!(t3_attachments::count(&app, &thread), 1);
