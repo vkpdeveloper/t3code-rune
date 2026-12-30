@@ -237,7 +237,14 @@ fn line(
         .key(target.key(&format!("import-{id}")))
         .size(ButtonSize::Xs)
         .kind(ButtonKind::GhostMuted)
-        .disabled(!can_import || !session.needs_import() || agent.busy.is_some())
+        .disabled(agent.busy.is_some())
+        .disabled_because(if !session.needs_import() {
+            Some(t!(app, "This session is already imported."))
+        } else if !can_import {
+            Some(t!(app, "This provider cannot import sessions."))
+        } else {
+            None
+        })
         .on_press(move |app, _| import(app, &to, &wanted));
     let delete = flag(provider, "canDelete").then(|| {
         let deleting = agent.busy == Some(Busy::Delete(id.clone()));
@@ -251,7 +258,13 @@ fn line(
             .key(target.key(&format!("delete-{id}")))
             .size(ButtonSize::Xs)
             .kind(ButtonKind::GhostMuted)
-            .disabled(session.imported_thread_id.is_some() || agent.busy.is_some())
+            .disabled(agent.busy.is_some())
+            .disabled_because(
+                session
+                    .imported_thread_id
+                    .is_some()
+                    .then(|| t!(app, "This session is linked to an imported thread.")),
+            )
             .on_press(move |app, tx| ask_delete(app, tx, &to, &wanted))
             .build(app)
     });
@@ -420,7 +433,8 @@ fn routing(app: &App, target: &Target, agent: &Agent, can_list: bool) -> El {
     let list = Button::new(t!(app, label))
         .key(target.key("acp-routes"))
         .size(ButtonSize::Sm)
-        .disabled(agent.busy.is_some() || project(app, target).is_none())
+        .disabled(agent.busy.is_some())
+        .disabled_because(project(app, target).is_none().then(|| t!(app, "Add a project first.")))
         .on_press(move |app, _| list_routes(app, &to, None));
     let choose = (!can_list && projects(app, &target.env).len() > 1)
         .then(|| project_select(app, target, agent, "Project for ACP providers"));

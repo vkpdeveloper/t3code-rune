@@ -241,13 +241,24 @@ impl SettingsRow {
                 .on_press(reset)
                 .build(app)
         });
+        let lock = self.locked.as_ref().filter(|_| self.control.is_none()).map(|reason| {
+            icon(Icon::Lock, 14.0)
+                .key(format!("{}-lock", self.key))
+                .color(c.text_muted)
+                .role("img")
+                .label(reason.clone())
+                .help(reason.clone())
+                .focusable(true)
+                .focus_ring(1.5, 2.0, c.focus)
+        });
         let title = row()
             .min_h(20.0)
             .gap(6.0)
             .items_center()
             .child(text(self.title.clone()).font(font::BODY_MEDIUM).color(c.text).wrap().shrink())
             .children(reset)
-            .children(self.after_title);
+            .children(self.after_title)
+            .children(lock);
         let words =
             col()
                 .gap(2.0)

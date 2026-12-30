@@ -300,6 +300,12 @@ fn line(app: &App, target: &Target, table_now: &Table, variable_now: &Variable) 
         .build(&app.kit)
         .key(name_key(target, id));
 
+    let name_field = if stored {
+        name_field.help(t!(app, "Enter a new value before renaming this variable."))
+    } else {
+        name_field
+    };
+
     let value_key = target.key(&format!("variable-{id}-value"));
     let to = target.clone();
     let value_field = if variable_now.sensitive {
@@ -340,7 +346,10 @@ fn line(app: &App, target: &Target, table_now: &Table, variable_now: &Variable) 
         .size(ButtonSize::Sm)
         .tooltip(tip)
         // The app does not have the value, so it cannot turn it into plain text.
-        .disabled(stored || variable_now.value.value().is_object())
+        .disabled_because(
+            (stored || variable_now.value.value().is_object())
+                .then(|| t!(app, "Enter a new value before switching to plain text.")),
+        )
         .on_press(move |app, tx| {
             let row = variable(app, &to, id);
             row.sensitive = !row.sensitive;

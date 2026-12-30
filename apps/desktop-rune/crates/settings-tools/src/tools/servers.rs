@@ -197,7 +197,9 @@ fn server_row(
         let (at, owner, name) = target();
         let edit = MenuItem::new(t(app, "Edit", &[]))
             .icon(Icon::Pencil)
-            .disabled(!editable)
+            .disabled_reason(
+                (!editable).then(|| t(app, "This server cannot edit project MCP settings.", &[])),
+            )
             .on_select(move |app, tx| start_edit(app, tx, &at, owner.as_deref(), &name));
         let (at, owner, name) = target();
         let remove = MenuItem::new(t(app, "Remove", &[]))
@@ -234,8 +236,8 @@ fn sign_in_control(
         button("Sign in")
             .key("sign-in")
             .kind(kind)
-            .disabled(!offers)
             .tooltip(t(app, "Sign in to {server}", &named))
+            .disabled_because((!offers).then(|| t(app, "{server} does not offer sign-in.", &named)))
             .on_press(move |app, tx| {
                 let target = Target::Gateway { project: owner.clone() };
                 sign_in::begin(app, tx, environment.as_str().into(), name.clone(), target);

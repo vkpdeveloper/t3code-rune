@@ -260,19 +260,27 @@ fn model_row(
             .build(app)
     });
     let on = current.is_some();
-    let toggle = switch(
-        app,
-        format!("{key}-switch"),
-        t(app, switch_label, &[]),
-        on,
-        move |app: &mut App, on, tx: &mut Tx| {
+    let reason = (!on && start.is_none()).then(|| {
+        if able {
+            t(app, "Make a model visible in provider settings first.", &[])
+        } else {
+            t(app, "No text generation providers available.", &[])
+        }
+    });
+    let toggle = t3_ui::Toggle::new(format!("{key}-switch"), t(app, switch_label, &[]), on)
+        .disabled_because(reason.clone())
+        .on_change(move |app, on, tx| {
             let model = start.clone().filter(|_| on);
             scope::update(app, tx, |settings| set(settings, model.clone()));
             tx.animated();
-        },
-    );
-    let toggle = row().disabled(!on && !able).child(toggle);
-    SettingsRow::new(key, t(app, title, &[]))
+        })
+        .switch(app);
+    let setting = SettingsRow::new(key, t(app, title, &[]));
+    let setting = match reason {
+        Some(why) => setting.status(muted(app, why)),
+        None => setting,
+    };
+    setting
         .description(t(app, about, &[]))
         .control(row().gap(8.0).items_center().flex_wrap().children(picker).child(toggle))
         .build(app)

@@ -63,6 +63,14 @@ use t3_core::{App, Slot};
 pub use toast::*;
 pub use toggles::*;
 
+// Build kit controls disabled first so they omit their input handlers and popup.
+fn explain_disabled(control: rune::El, reason: Option<String>) -> rune::El {
+    match reason {
+        Some(why) => control.disabled(false).focusable(true).aria_disabled(true).help(why),
+        None => control,
+    }
+}
+
 pub fn register(app: &mut App) {
     look::apply(app);
     app.insert_per_window::<state::Ui>();
@@ -74,4 +82,50 @@ pub fn register(app: &mut App) {
 /// A colour from `0xRRGGBB`, for data that carries its own (brand marks, labels, file types).
 pub fn rgb(hex: u32) -> Color {
     Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Key, KeyEvent, Mods, col};
+
+    #[test]
+    fn explained_controls_take_focus_without_running_the_action() {
+        let size = (420.0, 300.0);
+        let scene =
+            rune::App::new(rune::AppSpec::new("Controls", size, App::default, |app, cx| {
+                let why = || Some("Locked".to_owned());
+                let button = Button::icon(Icon::Plus, "Add")
+                    .key("add")
+                    .disabled_because(why())
+                    .on_press(|_, _| panic!("blocked button"))
+                    .build(app);
+                let toggle = Toggle::new("enabled", "Enabled", false)
+                    .disabled_because(why())
+                    .on_change(|_, _, _| panic!("blocked switch"))
+                    .switch(app);
+                let check = Toggle::new("secret", "Secret", true)
+                    .disabled_because(why())
+                    .on_change(|_, _, _| panic!("blocked checkbox"))
+                    .checkbox(app);
+                let select = Select::new("model", "Model")
+                    .option("a", "First")
+                    .disabled_because(why())
+                    .on_change(|_, _, _| panic!("blocked select"))
+                    .build(app);
+                app.compose(col().w_full().children([button, toggle, check, select]), cx)
+            }));
+        let mut rt = scene.headless_runtime(size, Env::default());
+        register(&mut rt.state);
+        for expected in ["add", "enabled", "secret", "model-trigger"] {
+            for key in [Key::Tab, Key::Enter] {
+                for _ in 0..3 {
+                    let _ = rt.frame(1.0 / 60.0);
+                }
+                rt.key(KeyEvent { key, mods: Mods::NONE });
+                let _ = rt.frame(1.0 / 60.0);
+                rt.update(move |_, tx| assert_eq!(tx.focused(), Some(expected)));
+            }
+        }
+    }
 }
