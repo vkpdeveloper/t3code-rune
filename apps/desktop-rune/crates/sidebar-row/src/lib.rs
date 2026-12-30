@@ -32,7 +32,7 @@ pub use actions::{
 };
 pub use group::{GroupHeading, NewThread, Section, group_row};
 pub use group_dialog::{add as add_to_group, set as set_group};
-pub use menu::can_mark_unread;
+pub use menu::{can_mark_unread, wait_for_turn};
 pub use pull_requests::current_pull_request;
 pub use snooze::dismiss_woke;
 pub use snooze::{ask as custom_snooze, choices as snooze_choices};

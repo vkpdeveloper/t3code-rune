@@ -353,11 +353,22 @@ impl Shell {
     }
 
     pub fn can_snooze(&self, thread: &Thread, now: Timestamp) -> bool {
-        let request = thread.pending_runtime_request.as_ref();
-        request.is_none_or(|request| request.kind == RequestKind::UserInput)
-            && self.child_request(&thread.id).is_none()
-            && thread.pending_guest_message_count == 0
-            && !thread.has_queued_start(now)
+        self.snooze_blocker(thread, now).is_none()
+    }
+
+    pub fn snooze_blocker(&self, thread: &Thread, now: Timestamp) -> Option<&'static str> {
+        if thread.pending_runtime_request.as_ref().is_some_and(|r| r.kind != RequestKind::UserInput)
+        {
+            Some("Resolve the pending request first.")
+        } else if self.child_request(&thread.id).is_some() {
+            Some("Respond to the subagent request first.")
+        } else if thread.pending_guest_message_count > 0 {
+            Some("Review the pending guest message first.")
+        } else if thread.has_queued_start(now) {
+            Some("Wait for the queued turn to start.")
+        } else {
+            None
+        }
     }
 }
 

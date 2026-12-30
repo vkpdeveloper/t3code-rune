@@ -111,6 +111,11 @@ fn name(app: &App, at: &BotRef, bot: &Bot, shows: Shows) -> El {
 fn tools(app: &App, at: &BotRef, bot: &Bot, shows: Shows, details: El) -> El {
     let offline = rules::is_offline(app, at);
     let tool = |button: Button| {
+        let button = if offline {
+            button.disabled(true).tooltip(t(app, "This bot is offline.", &[]))
+        } else {
+            button
+        };
         button
             .kind(ButtonKind::GhostMuted)
             .size(ButtonSize::Sm)
@@ -143,13 +148,11 @@ fn tools(app: &App, at: &BotRef, bot: &Bot, shows: Shows, details: El) -> El {
         .child(tool(
             Button::icon(bell, mute)
                 .key("bot-mute")
-                .disabled(offline)
                 .on_press(move |app: &mut App, _: &mut Tx| set_muted(app, &to_mute, !muted)),
         ))
         .child(tool(
             Button::icon(play, pause)
                 .key("bot-pause")
-                .disabled(offline)
                 .on_press(move |app: &mut App, _: &mut Tx| set_paused(app, &to_pause, !paused)),
         ))
         .child(details)
@@ -178,36 +181,33 @@ fn more(app: &App, at: &BotRef, bot: &Bot, shows: Shows, offline: bool) -> El {
         let feed = t_in(app, "give a bot's pet a treat", "Feed", &[]);
         let stroke = t_in(app, "stroke a bot's pet", "Pet", &[]);
         let item = |icon, label: String| MenuItem::new(label).icon(icon);
-        let menu =
-            menu.placement(Placement::BottomEnd)
-                .item(item(Icon::Bone, feed).on_select(care(true)))
-                .item(item(Icon::HandHeart, stroke).on_select(care(false)))
-                .item(
-                    item(Icon::PawPrint, t(app, "Teach a motion", &[]))
-                        .disabled(offline)
-                        .on_select(with(dialogs::teach::open)),
-                )
-                .separator()
-                .item(
-                    item(Icon::Settings, t(app, "Bot settings", &[]))
-                        .disabled(offline)
-                        .on_select(with(dialogs::settings::open)),
-                )
-                .item(match shows {
-                    Shows::Chat { .. } => {
-                        item(Icon::ListTree, t(app, "Show work", &[])).on_select(events::show_work)
-                    }
-                    Shows::Work => item(Icon::MessagesSquare, t(app, "Show chat", &[]))
-                        .on_select(with(show_chat)),
-                })
-                .item(
-                    item(Icon::Eraser, t(app, "Clear chat", &[]))
-                        .disabled(offline)
-                        .on_select(with(ask_clear)),
-                )
-                .item(item(Icon::Monitor, t(app, "Put on desktop", &[])).on_select(with(
-                    |app, tx, at| t3_pets::put_bot_on_desktop(app, tx, &at.environment, &at.bot),
-                )));
+        let online = |icon, label| {
+            let action = item(icon, t(app, label, &[]));
+            if offline {
+                action.disabled_because(t(app, "This bot is offline.", &[]))
+            } else {
+                action
+            }
+        };
+        let menu = menu
+            .placement(Placement::BottomEnd)
+            .item(item(Icon::Bone, feed).on_select(care(true)))
+            .item(item(Icon::HandHeart, stroke).on_select(care(false)))
+            .item(online(Icon::PawPrint, "Teach a motion").on_select(with(dialogs::teach::open)))
+            .separator()
+            .item(online(Icon::Settings, "Bot settings").on_select(with(dialogs::settings::open)))
+            .item(match shows {
+                Shows::Chat { .. } => {
+                    item(Icon::ListTree, t(app, "Show work", &[])).on_select(events::show_work)
+                }
+                Shows::Work => {
+                    item(Icon::MessagesSquare, t(app, "Show chat", &[])).on_select(with(show_chat))
+                }
+            })
+            .item(online(Icon::Eraser, "Clear chat").on_select(with(ask_clear)))
+            .item(item(Icon::Monitor, t(app, "Put on desktop", &[])).on_select(with(
+                |app, tx, at| t3_pets::put_bot_on_desktop(app, tx, &at.environment, &at.bot),
+            )));
         // Both work on the open thread, which the bots page does not have.
         if shows == Shows::Work {
             let command = |icon, label: &str, command: &'static str| {

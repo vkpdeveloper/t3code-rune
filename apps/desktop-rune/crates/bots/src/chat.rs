@@ -262,8 +262,12 @@ fn empty(app: &App, at: &BotRef, bot: &Bot) -> El {
             .key(format!("starter-{index}"))
             .size(ButtonSize::Sm)
             .pill()
-            .disabled(rules::is_offline(app, at))
             .on_press(move |app: &mut App, tx: &mut Tx| composer::say(app, tx, &said));
+        let button = if rules::is_offline(app, at) {
+            button.disabled(true).tooltip(t(app, "This bot is offline.", &[]))
+        } else {
+            button
+        };
         motion::list_item(button.build(app), index)
     });
     let hovered = at.clone();

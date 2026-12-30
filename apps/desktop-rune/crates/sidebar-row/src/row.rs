@@ -86,7 +86,7 @@ pub fn build(app: &App, target: &ThreadRef, look: RowLook) -> El {
     let version = (
         (terminals, &view.pressure),
         (facts.thread.revision, facts.project.map(|project| project.revision), facts.status),
-        (facts.unread, facts.woke, facts.snoozed, facts.can_snooze, tick),
+        (facts.unread, facts.woke, facts.snoozed, facts.snooze_blocker, tick),
         (shape, look, menu_open, &*layout, Split::is_right(app, target, look.selected)),
         (driver, provider_name, &view.machine, tr(app).code(), t3_images::revision(app)),
         settings.sidebar_thread_group_tint,
@@ -401,7 +401,7 @@ impl RowView<'_> {
         } else if self.facts.thread.is_settled() {
             buttons.push(action(Icon::Undo2, "Un-settle thread", actions::unsettle));
         } else {
-            if self.facts.can_snooze || self.facts.woke {
+            if self.facts.snooze_blocker.is_none() || self.facts.woke {
                 let woke = self.facts.woke;
                 let label = if woke { "Woke from snooze" } else { "Snooze thread" };
                 let glyph = if woke { Icon::AlarmClock } else { Icon::Clock };

@@ -108,11 +108,18 @@ fn new_bot(app: &App) -> El {
         .build(app);
     menu(app, "new-bot-menu", trigger, |menu| {
         menu.placement(Placement::BottomEnd)
-            .item(
-                MenuItem::new(t(app, "Create with chat", &[]))
-                    .disabled(dialogs::create::machines(app).is_empty())
-                    .on_select(dialogs::create::with_chat),
-            )
+            .item({
+                let item = MenuItem::new(t(app, "Create with chat", &[]));
+                if dialogs::create::machines(app).is_empty() {
+                    item.disabled_because(t(
+                        app,
+                        "Connect a machine that supports creating bots first.",
+                        &[],
+                    ))
+                } else {
+                    item.on_select(dialogs::create::with_chat)
+                }
+            })
             .item(MenuItem::new(t(app, "Create manually", &[])).on_select(dialogs::create::open))
     })
 }

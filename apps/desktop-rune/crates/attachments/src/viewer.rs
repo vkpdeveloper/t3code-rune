@@ -221,6 +221,7 @@ fn picture(app: &App, viewer: &Viewer, window: (f32, f32), chrome: ChromeInsets)
         Button::icon(icon, t(app, label, &[]))
             .key(if forward { "next" } else { "previous" })
             .size(ButtonSize::Lg)
+            .tooltip(t(app, if dirty { "Save or discard your drawing first." } else { label }, &[]))
             .disabled(dirty)
             .on_press(move |app, tx| step(app, tx, forward))
             .build(app)
@@ -272,11 +273,12 @@ fn title_bar(app: &App, viewer: &Viewer, images: &[Key]) -> El {
         text(format!("{}/{}", at + 1, images.len())).font(font::SMALL).color(c.text_muted)
     });
     let label = t(app, "Draw on image", &[]);
+    let image = matches!(viewer.content, Content::Image { .. });
     let draw = Button::icon(Icon::Pencil, label.clone())
         .key("draw")
         .size(ButtonSize::Md)
-        .tooltip(label)
-        .disabled(!matches!(viewer.content, Content::Image { .. }))
+        .tooltip(if image { label } else { t(app, "Drawing is only available for images.", &[]) })
+        .disabled(!image)
         .on_press(annotate::start)
         .build(app);
     row()

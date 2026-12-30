@@ -120,12 +120,14 @@ fn actions(app: &App, thread: &ThreadRef, key: &str, plan: &ProposedPlan) -> El 
                 .icon(Icon::Download)
                 .on_select(move |app, tx| download(app, tx, &file_text)),
         )
-        .item(
-            MenuItem::new(t(app, "Save to workspace", &[]))
-                .icon(Icon::Folder)
-                .disabled(root.is_none())
-                .on_select(move |app, tx| ask_where(app, tx, &thread, &save_text)),
-        )
+        .item({
+            let item = MenuItem::new(t(app, "Save to workspace", &[])).icon(Icon::Folder);
+            if root.is_none() {
+                item.disabled_because(t(app, "Workspace path is unavailable", &[]))
+            } else {
+                item.on_select(move |app, tx| ask_where(app, tx, &thread, &save_text))
+            }
+        })
     })
 }
 
