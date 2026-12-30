@@ -194,7 +194,9 @@ pub fn register(app: &mut App) {
     });
 
     app.command("rightPanel.toggle", |app, tx| {
-        if let Some(thread) = current(app) {
+        if bot_details(app).is_some() {
+            t3_bots::toggle_details(app, tx);
+        } else if let Some(thread) = current(app) {
             toggle(app, tx, &thread);
         }
     });
@@ -292,6 +294,19 @@ pub fn focus_panel(app: &App, tx: &mut Tx) {
     if let Some(owner) = current(app) {
         focus_active(app, tx, &owner);
     }
+}
+
+/// Whether a bot's details are open. They take the panel's place on the bots page, unless a split
+/// view has its panel open beside both halves.
+fn bot_details(app: &App) -> Option<bool> {
+    let has_panel =
+        Split::thread(app).is_some() && current(app).is_some_and(|thread| is_open(app, &thread));
+    if has_panel { None } else { t3_bots::details_open(app) }
+}
+
+/// Whether the button for the panel has something to close.
+pub fn is_toggled(app: &App, thread: &ThreadRef) -> bool {
+    bot_details(app).unwrap_or_else(|| is_open_beside(app, thread))
 }
 
 /// Whether the panel is open for a thread or, in a split view, for the other half.

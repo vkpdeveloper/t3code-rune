@@ -19,7 +19,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let open = bots(app).chat.as_ref();
     let main = match open.and_then(|chat| Some((chat, bot(app, &chat.at)?))) {
         Some((open, bot)) => {
-            let shown = details::is_open(app, inline);
+            details::set_inline(app, inline);
+            let shown = details::is_open(app);
             let chat = col()
                 .key("chat")
                 .grow(1.0)
