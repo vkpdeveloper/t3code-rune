@@ -122,6 +122,7 @@ pub fn open(
         "openai" => &keys.openai,
         "xai" => &keys.xai,
         "openrouter" => &keys.openrouter,
+        "gemini" => &keys.gemini,
         _ => &keys.elevenlabs,
     };
     let secret = Secret::new(stored);
@@ -346,6 +347,9 @@ fn body(app: &App, dialog: &KeyDialog, ready: bool, say: &dyn Fn(&str) -> String
             .build(app),
         Saved::Known(None) if dialog.always_edits() => {
             plain("Update {environment} to use OpenRouter dictation.")
+        }
+        Saved::Known(None) if dialog.provider == "gemini" => {
+            plain("Update {environment} to use Gemini dictation.")
         }
         Saved::Checking | Saved::Known(None) => plain("Checking for an API key…").role("status"),
         Saved::Known(Some(_)) if dialog.edits() => form(app, dialog, say),

@@ -64,6 +64,7 @@ pub fn provider_name(provider: &str) -> &'static str {
         "xai" => "xAI",
         "openrouter" => "OpenRouter",
         "elevenlabs" => "ElevenLabs",
+        "gemini" => "Gemini",
         _ => "Local model",
     }
 }

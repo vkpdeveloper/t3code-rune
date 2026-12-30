@@ -1,0 +1,503 @@
+diff --git a/apps/server/src/policy/fixtures/current.json b/apps/server/src/policy/fixtures/current.json
+index d1dd6473..a08b03ca 100644
+--- a/apps/server/src/policy/fixtures/current.json
++++ b/apps/server/src/policy/fixtures/current.json
+@@ -20,7 +20,7 @@
+     "branchNamingMode": { "value": "static", "locked": true },
+     "browserUseBrowser": { "value": null, "locked": true },
+     "cloudSpeechCredentials": {
+-      "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
++      "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "", "gemini": "" },
+       "locked": true
+     },
+     "codexMcpToolApprovals": { "value": [], "locked": true },
+diff --git a/apps/server/src/serverSettings.test.ts b/apps/server/src/serverSettings.test.ts
+index bd84f7e9..4539ccb7 100644
+--- a/apps/server/src/serverSettings.test.ts
++++ b/apps/server/src/serverSettings.test.ts
+@@ -1059,6 +1059,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
+             openai: usageReference,
+             xai: "literal-fixture",
+             elevenlabs: usageReference,
++            gemini: usageReference,
+           },
+           textGenerators: {
+             [router]: {
+@@ -1124,6 +1125,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
+           xai: SECRET_REDACTED,
+           openrouter: "",
+           elevenlabs: SECRET_REDACTED,
++          gemini: SECRET_REDACTED,
+         });
+         assert.equal(legacy.sourceControlHosts.bitbucket?.accessToken, SECRET_REDACTED);
+         assert.equal(legacy.usageLimitSources[hub]?.managementKey, SECRET_REDACTED);
+@@ -1169,6 +1171,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
+           xai: "literal-fixture",
+           openrouter: "",
+           elevenlabs: usageReference,
++          gemini: usageReference,
+         });
+         assert.deepEqual(echoed.easDeviceHosts[0]?.accessToken, easReference);
+         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
+@@ -1409,6 +1412,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
+         xai: work,
+         openrouter: "",
+         elevenlabs: "",
++        gemini: "",
+       });
+       assert.equal(removed.easDeviceHosts[0]?.accessToken, "");
+       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
+@@ -1423,6 +1427,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
+         "cloudSpeechCredentials.xai",
+         "cloudSpeechCredentials.openrouter",
+         "cloudSpeechCredentials.elevenlabs",
++        "cloudSpeechCredentials.gemini",
+         "easDeviceHosts.[].accessToken",
+         "simlockDeviceHosts.[].agentToken",
+         "usageLimitSources.*.managementKey",
+diff --git a/apps/server/src/sourceControl/sourceControlHostSecrets.test.ts b/apps/server/src/sourceControl/sourceControlHostSecrets.test.ts
+index 6eab52fe..1454aa0e 100644
+--- a/apps/server/src/sourceControl/sourceControlHostSecrets.test.ts
++++ b/apps/server/src/sourceControl/sourceControlHostSecrets.test.ts
+@@ -156,6 +156,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
+           xai: "",
+           openrouter: "",
+           elevenlabs: "",
++          gemini: "",
+         },
+         usageLimitSources,
+         textGenerators: {},
+diff --git a/apps/server/src/speech/CloudSpeech.test.ts b/apps/server/src/speech/CloudSpeech.test.ts
+index 2a4ca5e0..8aea644b 100644
+--- a/apps/server/src/speech/CloudSpeech.test.ts
++++ b/apps/server/src/speech/CloudSpeech.test.ts
+@@ -77,6 +77,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
+         xai: provider !== "elevenlabs",
+         openrouter: false,
+         elevenlabs: provider === "elevenlabs",
++        gemini: false,
+       });
+       yield* Effect.flip(transcribe(new Uint8Array(3)));
+       expect(upstream).not.toHaveBeenCalled();
+@@ -310,6 +311,107 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
+   }),
+ );
+ 
++it.effect("sends Gemini inline audio it must not store, and reads the transcript it returns", () =>
++  Effect.gen(function* () {
++    const reply = (steps?: unknown) => Response.json({ status: "completed", steps });
++    const upstream = vi.fn<typeof fetch>(async () =>
++      reply([
++        { type: "thought" },
++        {
++          type: "model_output",
++          content: [
++            { type: "text", text: "um, hello " },
++            { type: "text", text: "tee three" },
++          ],
++        },
++      ]),
++    );
++    const service = yield* CloudSpeech.CloudSpeech.pipe(
++      Effect.provide(
++        CloudSpeech.layer.pipe(
++          Layer.provide(SecretResolverLayer.layer),
++          Layer.provide(NodeCrypto.layerSecureRandom),
++          Layer.provide(NodeServices.layer),
++          Layer.provide(FetchHttpClient.layer),
++          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
++        ),
++      ),
++    );
++    const transcribe = (speechLanguage = "en", encoding: "float32" | "m4a" = "float32") =>
++      service
++        .transcribe(
++          "gemini",
++          new Uint8Array(new Float32Array([0, 0.5]).buffer),
++          {
++            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
++            speechLanguage,
++            speechCustomWords: [{ term: "T3", aliases: ["tee three"] }],
++            speechHints: ["Server"],
++          },
++          undefined,
++          encoding,
++        )
++        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
++    const sent = (index: number) =>
++      Effect.promise(
++        () =>
++          new Response(upstream.mock.calls[index]![1]!.body).json() as Promise<{
++            input: [{ data: string; mime_type: string }];
++            generation_config: { transcription_config: { language_codes: string[] } };
++          }>,
++      );
++
++    expect(yield* Effect.flip(transcribe())).toMatchObject({ reason: "missing-key" });
++    expect(upstream).not.toHaveBeenCalled();
++    yield* service.setKey("gemini", Redacted.make("gemini-key"));
++    expect(yield* service.configured()).toMatchObject({ gemini: true, openai: false });
++
++    const text = yield* transcribe();
++    expect(text).toMatch(/hello T3$/);
++    expect(text).not.toMatch(/\bum\b/i);
++    const [url, init] = upstream.mock.calls[0]!;
++    expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/interactions");
++    expect(init?.redirect).toBe("error");
++    const headers = new Headers(init?.headers);
++    expect(headers.get("x-goog-api-key")).toBe("gemini-key");
++    expect(headers.has("authorization")).toBe(false);
++    const body = yield* sent(0);
++    expect(body).toMatchObject({
++      model: "gemini-transcribe-1",
++      store: false,
++      input: [{ type: "audio", mime_type: "audio/wav" }],
++      generation_config: {
++        transcription_config: { language_codes: ["en-US"], custom_vocabulary: ["Server", "T3"] },
++      },
++    });
++    const wav = Buffer.from(body.input[0].data, "base64");
++    expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
++    expect(wav.readInt16LE(46)).toBe(16384);
++
++    // Neither automatic detection nor a language Gemini does not list sends a hint.
++    for (const [index, language] of ["auto", "ur"].entries()) {
++      yield* transcribe(language, "m4a");
++      const next = yield* sent(index + 1);
++      expect(next.generation_config.transcription_config.language_codes).toEqual([]);
++      expect(next.input[0].mime_type).toBe("audio/m4a");
++    }
++
++    upstream.mockResolvedValueOnce(reply());
++    expect(yield* transcribe()).toBe("");
++    upstream.mockResolvedValueOnce(Response.json({ status: "incomplete", steps: [] }));
++    expect(yield* Effect.flip(transcribe())).toMatchObject({ reason: "unavailable" });
++    for (const [status, detail, reason] of [
++      [400, "API_KEY_INVALID", "rejected-key"],
++      [400, "INVALID_ARGUMENT", "unavailable"],
++      [403, "PERMISSION_DENIED", "rejected-key"],
++      [429, "RESOURCE_EXHAUSTED", "rate-limit"],
++    ] as const) {
++      upstream.mockResolvedValueOnce(Response.json([{ error: { detail } }], { status }));
++      expect(yield* Effect.flip(transcribe())).toMatchObject({ provider: "gemini", reason });
++    }
++  }),
++);
++
+ it.effect("keeps what the provider said on a failed transcription, for the server trace", () =>
+   Effect.gen(function* () {
+     const upstream = vi.fn<typeof fetch>();
+diff --git a/apps/server/src/speech/CloudSpeech.ts b/apps/server/src/speech/CloudSpeech.ts
+index e195952d..1b872b1a 100644
+--- a/apps/server/src/speech/CloudSpeech.ts
++++ b/apps/server/src/speech/CloudSpeech.ts
+@@ -142,6 +142,10 @@ const endpoints = {
+   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
+   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
+   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
++  gemini: {
++    url: "https://generativelanguage.googleapis.com/v1beta/interactions",
++    model: "gemini-transcribe-1",
++  },
+ };
+ const ELEVENLABS_API = "https://api.elevenlabs.io";
+ // Library voices list every verified language, up to about 28 KB each, so 100 can pass 1 MiB.
+@@ -149,11 +153,13 @@ const MAX_ELEVENLABS_CATALOG_BYTES = 4 * 1024 * 1024;
+ const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
+ // George, a premade voice every account has, as in ElevenLabs' own examples.
+ const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
+-// ElevenLabs authenticates with its own header rather than a bearer token.
++// ElevenLabs and Gemini authenticate with their own headers rather than a bearer token.
+ const authorize = (provider: CloudSpeechProvider, key: string) =>
+   provider === "elevenlabs"
+     ? HttpClientRequest.setHeader("xi-api-key", key)
+-    : HttpClientRequest.bearerToken(Redacted.make(key));
++    : provider === "gemini"
++      ? HttpClientRequest.setHeader("x-goog-api-key", key)
++      : HttpClientRequest.bearerToken(Redacted.make(key));
+ const OPENROUTER_CATALOG_URL =
+   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
+ const isApiKey = Schema.is(CloudSpeechApiKey);
+@@ -279,6 +285,98 @@ function openRouterBody(model: string, audio: Uint8Array, language: string, form
+   });
+ }
+ 
++// Gemini takes language hints only with a region. Languages it does not list, such as Urdu, are
++// left to its own detection.
++const GEMINI_LANGUAGES: Readonly<Record<string, string>> = {
++  ar: "ar-EG",
++  bg: "bg-BG",
++  ca: "ca-ES",
++  cs: "cs-CZ",
++  da: "da-DK",
++  de: "de-DE",
++  el: "el-GR",
++  en: "en-US",
++  es: "es-419",
++  fa: "fa-IR",
++  fi: "fi-FI",
++  fr: "fr-FR",
++  hi: "hi-IN",
++  hr: "hr-HR",
++  hu: "hu-HU",
++  id: "id-ID",
++  it: "it-IT",
++  ja: "ja-JP",
++  ko: "ko-KR",
++  mk: "mk-MK",
++  ms: "ms-MY",
++  nl: "nl-NL",
++  pl: "pl-PL",
++  pt: "pt-BR",
++  ro: "ro-RO",
++  ru: "ru-RU",
++  sk: "sk-SK",
++  sv: "sv-SE",
++  th: "th-TH",
++  tr: "tr-TR",
++  uk: "uk-UA",
++  vi: "vi-VN",
++  zh: "cmn-Hans-CN",
++};
++
++function geminiBody(
++  audio: Uint8Array,
++  language: string,
++  format: "wav" | "m4a",
++  options: SpeechTranscriptionOptions,
++) {
++  const hint = GEMINI_LANGUAGES[language];
++  return HttpClientRequest.bodyJsonUnsafe({
++    model: endpoints.gemini.model,
++    input: [
++      {
++        type: "audio",
++        data: Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString("base64"),
++        mime_type: `audio/${format}`,
++      },
++    ],
++    generation_config: {
++      transcription_config: {
++        language_codes: hint ? [hint] : [],
++        custom_vocabulary: speechRecognitionWords(
++          options.speechHints,
++          options.speechCustomWords.map(({ term }) => term),
++        ),
++      },
++    },
++    // Google otherwise keeps the recording and its transcript for later requests.
++    store: false,
++  });
++}
++
++const GeminiInteraction = Schema.Struct({
++  status: Schema.Literal("completed"),
++  // A recording without speech can come back without any output.
++  steps: Schema.optionalKey(
++    Schema.Array(
++      Schema.Struct({
++        type: Schema.String,
++        content: Schema.optionalKey(
++          Schema.Array(
++            Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
++          ),
++        ),
++      }),
++    ),
++  ),
++});
++
++const geminiTranscript = ({ steps = [] }: typeof GeminiInteraction.Type) =>
++  steps
++    .filter((step) => step.type === "model_output")
++    .flatMap((step) => step.content ?? [])
++    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
++    .join("");
++
+ export class CloudSpeech extends Context.Service<
+   CloudSpeech,
+   {
+@@ -368,12 +466,13 @@ export const layer = Layer.effect(
+       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
+     );
+     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
+-      const { openai, xai, openrouter, elevenlabs } = yield* credentials;
++      const { openai, xai, openrouter, elevenlabs, gemini } = yield* credentials;
+       const keys: CloudSpeechKeys = {
+         openai: Boolean(openai),
+         xai: Boolean(xai),
+         openrouter: Boolean(openrouter),
+         elevenlabs: Boolean(elevenlabs),
++        gemini: Boolean(gemini),
+       };
+       // Warm the public ZDR catalog while the user records so stopping does not wait on a cold fetch.
+       if (warm === "openrouter" && keys.openrouter) {
+@@ -852,7 +951,9 @@ export const layer = Layer.effect(
+             ? openRouterBody(model!, audio, language, format)
+             : provider === "elevenlabs"
+               ? elevenLabsAudioBody(file(), language, options)
+-              : audioBody(provider, file(), language, options),
++              : provider === "gemini"
++                ? geminiBody(audio, language, format, options)
++                : audioBody(provider, file(), language, options),
+         );
+         const unavailable = (cause: unknown) =>
+           new CloudSpeechError({ provider, reason: "unavailable", cause });
+@@ -877,9 +978,15 @@ export const layer = Layer.effect(
+                     ? "model-unavailable"
+                     : "unavailable",
+           } as const;
+-        const { text } = yield* HttpClientResponse.schemaBodyJson(
+-          EnvironmentSpeechTranscriptionResult,
+-        )(response).pipe(Effect.mapError(unavailable));
++        const text = yield* (
++          provider === "gemini"
++            ? HttpClientResponse.schemaBodyJson(GeminiInteraction)(response).pipe(
++                Effect.map(geminiTranscript),
++              )
++            : HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
++                response,
++              ).pipe(Effect.map((result) => result.text))
++        ).pipe(Effect.mapError(unavailable));
+         const corrected = applySpeechAliases(text, options.speechCustomWords);
+         return (
+           options.speechRemoveFillerWords
+@@ -903,7 +1010,13 @@ export const layer = Layer.effect(
+                   Effect.fail(
+                     new CloudSpeechError({
+                       provider,
+-                      reason,
++                      // Gemini answers 400, not 401, to a wrong key.
++                      reason:
++                        provider === "gemini" &&
++                        rejected.status === 400 &&
++                        body.includes("API_KEY_INVALID")
++                          ? "rejected-key"
++                          : reason,
+                       cause: new Error(`HTTP ${rejected.status}: ${body.slice(0, 2000)}`),
+                     }),
+                   ),
+diff --git a/apps/server/src/speech/http.test.ts b/apps/server/src/speech/http.test.ts
+index 141f3cfd..6f47b6aa 100644
+--- a/apps/server/src/speech/http.test.ts
++++ b/apps/server/src/speech/http.test.ts
+@@ -93,6 +93,7 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]>
+           xai: false,
+           openrouter: false,
+           elevenlabs: false,
++          gemini: false,
+         }),
+       models: Effect.succeed([]),
+       setKey: () => Effect.void,
+diff --git a/apps/server/src/speech/synthesisStreams.test.ts b/apps/server/src/speech/synthesisStreams.test.ts
+index 0548732a..a524ffaf 100644
+--- a/apps/server/src/speech/synthesisStreams.test.ts
++++ b/apps/server/src/speech/synthesisStreams.test.ts
+@@ -60,6 +60,7 @@ const withSource = (
+               xai: false,
+               openrouter: false,
+               elevenlabs: false,
++              gemini: false,
+             }),
+           models: Effect.succeed([]),
+           setKey: () => Effect.void,
+diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
+index 53f07af2..e6a109e1 100644
+--- a/packages/contracts/src/settings.ts
++++ b/packages/contracts/src/settings.ts
+@@ -435,7 +435,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
+   Schema.Struct({
+     kind: Schema.Literal("cloud"),
+     environmentId: EnvironmentId,
+-    provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
++    provider: Schema.Literals(["openai", "xai", "elevenlabs", "gemini"]),
+   }),
+   Schema.Struct({
+     kind: Schema.Literal("cloud"),
+@@ -1563,6 +1563,7 @@ export const CloudSpeechCredentials = Schema.Struct({
+   xai: CloudSpeechCredential,
+   openrouter: CloudSpeechCredential,
+   elevenlabs: CloudSpeechCredential,
++  gemini: CloudSpeechCredential,
+ });
+ 
+ export const CodexMcpToolApproval = Schema.Struct({
+@@ -1636,7 +1637,7 @@ export const ServerSettings = Schema.Struct({
+   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
+     Schema.withDecodingDefault(
+-      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
++      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "", gemini: "" }),
+     ),
+   ),
+   speechModelId: Schema.String.pipe(
+@@ -2459,6 +2460,7 @@ export const ServerSettingsPatch = Schema.Struct({
+       xai: Schema.optionalKey(SettingsSecretValue),
+       openrouter: Schema.optionalKey(SettingsSecretValue),
+       elevenlabs: Schema.optionalKey(SettingsSecretValue),
++      gemini: Schema.optionalKey(SettingsSecretValue),
+     }),
+   ),
+   speechModelId: Schema.optionalKey(Schema.String),
+diff --git a/packages/contracts/src/speech.ts b/packages/contracts/src/speech.ts
+index 7a5dfc36..acba4a84 100644
+--- a/packages/contracts/src/speech.ts
++++ b/packages/contracts/src/speech.ts
+@@ -9,19 +9,27 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
+   Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
+ );
+ 
+-export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter", "elevenlabs"]);
++export const CloudSpeechProvider = Schema.Literals([
++  "openai",
++  "xai",
++  "openrouter",
++  "elevenlabs",
++  "gemini",
++]);
+ export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
+ export const CLOUD_SPEECH_LABELS = {
+   openai: "OpenAI",
+   xai: "Grok Voice Transcribe",
+   openrouter: "OpenRouter",
+   elevenlabs: "ElevenLabs",
++  gemini: "Gemini",
+ } as const;
+ export const CLOUD_SPEECH_PROVIDER_NAMES = {
+   openai: "OpenAI",
+   xai: "xAI",
+   openrouter: "OpenRouter",
+   elevenlabs: "ElevenLabs",
++  gemini: "Gemini",
+ } as const;
+ /** Servers that predate OpenRouter report only the first two providers. */
+ export const CloudSpeechKeys = Schema.Struct({
+@@ -29,6 +37,7 @@ export const CloudSpeechKeys = Schema.Struct({
+   xai: Schema.Boolean,
+   openrouter: Schema.optionalKey(Schema.Boolean),
+   elevenlabs: Schema.optionalKey(Schema.Boolean),
++  gemini: Schema.optionalKey(Schema.Boolean),
+ });
+ export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
+ 
+diff --git a/packages/shared/src/httpObservability.ts b/packages/shared/src/httpObservability.ts
+index d74dfe91..4cee17cb 100644
+--- a/packages/shared/src/httpObservability.ts
++++ b/packages/shared/src/httpObservability.ts
+@@ -6,8 +6,14 @@ import * as UrlParams from "effect/http/UrlParams";
+ export const layer = Layer.mergeAll(
+   Layer.effect(
+     Headers.CurrentRedactedNames,
+-    // `expo-session` carries the `eas login` session secret on Expo API requests.
+-    Effect.map(Headers.CurrentRedactedNames, (names) => [...names, "dpop", "expo-session"]),
++    // `expo-session` carries the `eas login` session secret on Expo API requests, and
++    // `x-goog-api-key` the Gemini key on transcription requests.
++    Effect.map(Headers.CurrentRedactedNames, (names) => [
++      ...names,
++      "dpop",
++      "expo-session",
++      "x-goog-api-key",
++    ]),
+   ),
+   Layer.effect(
+     UrlParams.CurrentRedactedNames,

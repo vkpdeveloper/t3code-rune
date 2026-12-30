@@ -38,7 +38,7 @@ scripts/package.sh
 The first build also downloads Zig and builds Ghostty's terminal library with it, which takes a few minutes. The result stays in `~/.cache/t3-code-rune`.
 
 Packages go in `out/`. Linux also builds an AppImage when `appimagetool` is on PATH.
-The server script fetches the [pinned fork](scripts/server-rev) for its matching bot features. It packages Node and the server without the web UI. For development, build the server once, then run `cargo run --locked` in `apps/desktop-rune`.
+The server script fetches the [pinned fork](scripts/server-rev) for its matching bot features. It then applies [the patches](scripts/server-patches) that the pinned commit does not have yet. It packages Node and the server without the web UI. For development, build the server once, then run `cargo run --locked` in `apps/desktop-rune`.
 
 ## Licence
 

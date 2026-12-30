@@ -119,6 +119,7 @@ settings! {
         xai: Value = "".into(),
         openrouter: Value = "".into(),
         elevenlabs: Value = "".into(),
+        gemini: Value = "".into(),
     }
 }
 
