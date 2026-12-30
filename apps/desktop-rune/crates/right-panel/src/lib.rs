@@ -230,14 +230,20 @@ pub fn register(app: &mut App) {
     keys::only_when(app, "diff.toggle", |app, _| {
         current(app).is_some_and(|thread| tabs::has_project(app, &thread))
     });
-    for command in ["rightPanel.toggle", "rightPanel.toggleMaximized", "preview.toggle"] {
+    keys::only_when(app, "rightPanel.toggle", |app, _| {
+        bot_details(app).is_some() || current(app).is_some()
+    });
+    for command in ["rightPanel.toggleMaximized", "preview.toggle"] {
         keys::only_when(app, command, |app, _| current(app).is_some());
     }
 }
 
 /// The thread whose panel is on screen, or would be. A split view has one panel beside both
-/// halves, and it stays while they trade places.
+/// halves, and it stays while they trade places. The bots page has none of its own.
 fn current(app: &App) -> Option<ThreadRef> {
+    if has_bot_details_instead(app) {
+        return None;
+    }
     let here = t3_composer::current(app)?;
     if is_open(app, &here) {
         return Some(here);
@@ -257,6 +263,9 @@ fn other_half(app: &App, thread: &ThreadRef) -> Option<ThreadRef> {
 
 /// The panel that stands beside or over a thread, which either half of a split view can own.
 fn beside<'a>(app: &'a App, thread: &ThreadRef) -> Option<&'a Tabs> {
+    if has_bot_details_instead(app) {
+        return None;
+    }
     let owner = other_half(app, thread).and_then(|_| current(app));
     tabs(app, owner.as_ref().unwrap_or(thread)).filter(|tabs| tabs.open)
 }
@@ -294,6 +303,11 @@ pub fn focus_panel(app: &App, tx: &mut Tx) {
     if let Some(owner) = current(app) {
         focus_active(app, tx, &owner);
     }
+}
+
+/// Whether the bots page is on screen alone. A panel its thread left open elsewhere stays away.
+fn has_bot_details_instead(app: &App) -> bool {
+    app.route == Route::Page("bots") && Split::thread(app).is_none()
 }
 
 /// Whether a bot's details are open. They take the panel's place on the bots page, unless a split
@@ -364,6 +378,22 @@ fn incoming_links_follow_the_front_window_browser() {
     assert_eq!(front_browser(&mut app), None);
     app.set_front();
     assert_eq!(front_browser(&mut app), Some(main));
+}
+
+#[test]
+fn the_bots_page_shows_a_panel_only_in_a_split_view() {
+    let mut app = App::default();
+    let bot = ThreadRef { environment: "local".into(), thread: "bot".into() };
+    let other = ThreadRef { environment: "local".into(), thread: "other".into() };
+    let mut tabs = Tabs::default();
+    tabs.show(Surface::Browser);
+    let threads = HashMap::from([(storage_key(&bot), tabs)]);
+    app.insert(RightPanel { threads, picking: HashMap::new() });
+    app.insert(t3_core::PageThread(Some(bot.clone())));
+    app.route = Route::Page("bots");
+    assert_eq!((current(&app), is_open_beside(&app, &bot)), (None, false));
+    app.insert(Split { other: Some(other), ..Split::default() });
+    assert_eq!((current(&app), is_open_beside(&app, &bot)), (Some(bot), true));
 }
 
 /// Whether the panel covers the conversation.
@@ -462,7 +492,8 @@ fn show(app: &mut App, tx: &mut Tx, thread: &ThreadRef, surface: Surface) {
 }
 
 fn toggle_surface(app: &mut App, tx: &mut Tx, surface: Surface) {
-    if let Some(thread) = t3_composer::current(app)
+    if !has_bot_details_instead(app)
+        && let Some(thread) = t3_composer::current(app)
         && (surface != Surface::Diff || tabs::has_project(app, &thread))
     {
         update(app, tx, &thread, |tabs| tabs.toggle_surface(surface));
