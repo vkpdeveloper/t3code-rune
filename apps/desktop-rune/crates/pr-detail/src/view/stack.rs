@@ -91,13 +91,7 @@ pub fn button(scene: &Scene) -> Option<El> {
         if steps.is_empty() {
             return menu;
         }
-        menu = menu.separator().items(steps);
-        let (layers, _) = logic::merge_scope(stack, number);
-        if layers.iter().any(|layer| layer.state != State::Open || layer.is_draft) {
-            let words = "Every layer being merged must be open and ready for review.";
-            menu = menu.custom(super::menu::note(scene, words));
-        }
-        menu
+        menu.separator().items(steps)
     }))
 }
 
@@ -130,24 +124,52 @@ fn show(app: &mut App, tx: &mut Tx, key: &Key, url: &str) {
     }
 }
 
+fn blocked(scene: &Scene, layers: &[&Layer], rebase: bool) -> Option<String> {
+    if scene.pr.is_busy(STACK) {
+        return Some(scene.t("Wait for the stack operation to finish."));
+    }
+    if scene.pr.is_stale() || scene.pr.stack.loading {
+        return Some(scene.t("Wait for the stack to refresh."));
+    }
+    layer_blocker(scene.app, layers, rebase)
+}
+
+fn layer_blocker(app: &App, layers: &[&Layer], rebase: bool) -> Option<String> {
+    if layers.is_empty() {
+        return Some(t(app, "No unmerged pull requests in this stack.", &[]));
+    }
+    layers.iter().find_map(|layer| {
+        let why = if layer.state != State::Open {
+            "Reopen #{number} first."
+        } else if !rebase && layer.is_draft {
+            "Mark #{number} ready for review first."
+        } else if layer.head_sha.is_none() {
+            "Refresh the stack to load the latest commit for #{number}."
+        } else {
+            return None;
+        };
+        Some(t(app, why, &[("number", (layer.number as i64).into())]))
+    })
+}
+
 fn steps(scene: &Scene, stack: &Stack, allowed: &Allowed) -> Vec<MenuItem> {
-    let (layers, ready) = logic::merge_scope(stack, scene.detail.number);
+    let layers = logic::merge_scope(stack, scene.detail.number);
     let count = [("count", (layers.len() as i64).into())];
-    let idle = !scene.pr.is_busy(STACK) && !scene.pr.is_stale() && !scene.pr.stack.loading;
-    let ask = |label: String, icon: Icon, step: StackStep, ready: bool| {
-        MenuItem::new(label)
-            .icon(icon)
-            .disabled(!ready || !idle)
-            .on_select(scene.on(move |app, tx, key| ask(app, tx, key, step)))
+    let ask = |label: String, icon: Icon, step: StackStep, layers: &[&Layer]| {
+        let item = MenuItem::new(label).icon(icon);
+        if let Some(why) = blocked(scene, layers, step == StackStep::Rebase) {
+            return item.disabled_because(why);
+        }
+        item.on_select(scene.on(move |app, tx, key| ask(app, tx, key, step)))
     };
     let mut items = Vec::new();
     if allowed.merge {
         let label = t(scene.app, "Merge stack ({count})", &count);
-        items.push(ask(label, Icon::GitMerge, StackStep::Merge, ready));
+        items.push(ask(label, Icon::GitMerge, StackStep::Merge, &layers));
     }
     if allowed.auto_merge {
         let label = t(scene.app, "Auto-merge stack ({count})", &count);
-        items.push(ask(label, Icon::Clock, StackStep::AutoMerge, ready));
+        items.push(ask(label, Icon::Clock, StackStep::AutoMerge, &layers));
     }
     if allowed.cancel {
         let number = scene.detail.number;
@@ -163,9 +185,7 @@ fn steps(scene: &Scene, stack: &Stack, allowed: &Allowed) -> Vec<MenuItem> {
     }
     if allowed.rebase {
         let unmerged = unmerged(stack);
-        let open = unmerged.iter().all(|it| it.state == State::Open && it.head_sha.is_some());
-        let ready = open && !unmerged.is_empty();
-        items.push(ask(scene.t("Rebase stack"), Icon::RefreshCw, StackStep::Rebase, ready));
+        items.push(ask(scene.t("Rebase stack"), Icon::RefreshCw, StackStep::Rebase, &unmerged));
     }
     items
 }
@@ -178,7 +198,7 @@ fn unmerged(stack: &Stack) -> Vec<&Layer> {
 pub fn lead(scene: &Scene) -> Option<El> {
     let stack = stack(scene)?;
     let allowed = allowed(scene);
-    let (layers, ready) = logic::merge_scope(stack, scene.detail.number);
+    let layers = logic::merge_scope(stack, scene.detail.number);
     let waits = !matches!(checks_state(&scene.detail.checks), None | Some(ChecksState::Passing));
     let (label, step) = if allowed.auto_merge && waits {
         ("Auto-merge stack ({count})", StackStep::AutoMerge)
@@ -192,9 +212,11 @@ pub fn lead(scene: &Scene) -> Option<El> {
         .key("pr-stack-lead")
         .primary()
         .size(ButtonSize::Sm)
-        .busy(busy)
-        .disabled(!ready || scene.pr.is_stale() || scene.pr.stack.loading)
-        .on_press(scene.on(move |app, tx, key| ask(app, tx, key, step)));
+        .busy(busy);
+    let button = match blocked(scene, &layers, false) {
+        Some(why) => button.disabled(true).tooltip(why),
+        None => button.on_press(scene.on(move |app, tx, key| ask(app, tx, key, step))),
+    };
     Some(button.build(scene.app))
 }
 
@@ -204,7 +226,7 @@ fn ask(app: &mut App, tx: &mut Tx, key: &Key, step: StackStep) {
     let Some(pr) = state::pr(app, key) else { return };
     let (Some(detail), Some(Some(stack))) = (pr.detail.get(), pr.stack.get()) else { return };
     let rebase = step == StackStep::Rebase;
-    let layers = if rebase { unmerged(stack) } else { logic::merge_scope(stack, detail.number).0 };
+    let layers = if rebase { unmerged(stack) } else { logic::merge_scope(stack, detail.number) };
     let heads: Vec<(u64, String)> =
         layers.iter().filter_map(|it| Some((it.number, it.head_sha.clone()?))).collect();
     let target = match stack.layers.last() {
@@ -254,4 +276,28 @@ fn ask(app: &mut App, tx: &mut Tx, key: &Key, step: StackStep) {
         actions::run_on_stack(app, tx, &key, step, target, heads.clone());
     });
     confirm(app, tx, question);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drafts_block_merging_but_can_be_rebased_with_a_known_head() {
+        let app = App::default();
+        let mut layer = Layer {
+            number: 481,
+            state: State::Open,
+            is_draft: true,
+            head_sha: Some("abc".into()),
+            ..Layer::default()
+        };
+        assert_eq!(
+            layer_blocker(&app, &[&layer], false).as_deref(),
+            Some("Mark #481 ready for review first.")
+        );
+        assert_eq!(layer_blocker(&app, &[&layer], true), None);
+        layer.head_sha = None;
+        assert!(layer_blocker(&app, &[&layer], true).unwrap().contains("#481"));
+    }
 }

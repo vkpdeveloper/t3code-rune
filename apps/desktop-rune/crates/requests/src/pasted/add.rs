@@ -53,11 +53,14 @@ fn state(app: &mut App) -> Option<&mut Adding> {
     app.get_mut::<Requests>().adding.as_mut()
 }
 
-fn problem(name: &str, keys: &Keys, edit: &TextEdit) -> Option<&'static str> {
+pub(super) fn problem(name: &str, keys: &Keys, edit: &TextEdit) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    if !is_secret_name(name) || detect::key(name).is_some() {
+    if detect::key(name).is_some() {
+        return Some("Use a name instead of a secret value.");
+    }
+    if !is_secret_name(name) {
         return Some("Use letters, digits and underscores, starting with a letter or underscore.");
     }
     keys.taken(edit, name).then_some("This message already has a key with that name.")

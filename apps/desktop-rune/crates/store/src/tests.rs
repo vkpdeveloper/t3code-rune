@@ -298,6 +298,11 @@ fn rows_say_what_their_threads_do() {
     let shell = store.shell(fixtures::ENVIRONMENT).unwrap();
     let now = Timestamp::now();
     assert!(shell.thread("unread").unwrap().is_unread());
+    assert_eq!(
+        shell.snooze_blocker(shell.thread("preparing").unwrap(), now),
+        Some("Wait for the queued turn to start.")
+    );
+    assert!(shell.can_snooze(shell.thread("unread").unwrap(), now));
     assert!(shell.is_snoozed(shell.thread("snoozed").unwrap(), now));
     assert!(shell.woke_at(shell.thread("woke").unwrap(), now).is_some());
     let listed = store.threads_of(fixtures::ENVIRONMENT, "atlas");

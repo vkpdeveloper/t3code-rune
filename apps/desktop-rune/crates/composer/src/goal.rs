@@ -84,17 +84,24 @@ pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
         .child(icon(Icon::Target, 16.0).color(c.text_muted))
         .child(words);
     if driver != "antigravity" {
-        let disabled =
-            store.sending(thread).next().is_some() || send::blocked(app, thread).is_some();
+        let blocked = send::blocked(app, thread).or_else(|| {
+            store
+                .sending(thread)
+                .next()
+                .is_some()
+                .then(|| t(app, "Wait for the message to send.", &[]))
+        });
         let action = |key, label, command, failure| {
             let thread = thread.clone();
-            Button::new(label)
+            let button = Button::new(label)
                 .key(key)
                 .kind(ButtonKind::GhostMuted)
                 .size(ButtonSize::Xs)
-                .disabled(disabled)
-                .on_press(move |app, tx| dispatch(app, tx, &thread, command, failure))
-                .build(app)
+                .on_press(move |app, tx| dispatch(app, tx, &thread, command, failure));
+            match &blocked {
+                Some(why) => button.disabled(true).tooltip(why).build(app),
+                None => button.build(app),
+            }
         };
         if can_resume(driver, &goal.status, working) {
             line = line.child(action(

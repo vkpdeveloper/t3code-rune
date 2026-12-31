@@ -123,6 +123,10 @@ fn name(app: &App, at: &BotRef, bot: &Bot, shows: Shows) -> El {
 fn actions(app: &App, menu: Menu, at: &BotRef, bot: &Bot, shows: Shows) -> Menu {
     let offline = rules::is_offline(app, at);
     let item = |icon, label: String| MenuItem::new(label).icon(icon);
+    let online = |icon, label: String| {
+        let action = item(icon, label);
+        if offline { action.disabled_because(t(app, "This bot is offline.", &[])) } else { action }
+    };
     let with = |run: fn(&mut App, &mut Tx, &BotRef)| {
         let at = at.clone();
         move |app: &mut App, tx: &mut Tx| run(app, tx, &at)
@@ -135,12 +139,12 @@ fn actions(app: &App, menu: Menu, at: &BotRef, bot: &Bot, shows: Shows) -> Menu 
         }
     };
     let pause = match bot.paused {
-        true => item(Icon::Play, t(app, "Resume bot", &[])),
-        false => item(Icon::Pause, t(app, "Pause bot", &[])),
+        true => online(Icon::Play, t(app, "Resume bot", &[])),
+        false => online(Icon::Pause, t(app, "Pause bot", &[])),
     };
     let mute = match bot.muted {
-        true => item(Icon::Bell, t_in(app, "turns a bot's notifications back on", "Unmute", &[])),
-        false => item(Icon::BellOff, t_in(app, "turns a bot's notifications off", "Mute", &[])),
+        true => online(Icon::Bell, t_in(app, "turns a bot's notifications back on", "Unmute", &[])),
+        false => online(Icon::BellOff, t_in(app, "turns a bot's notifications off", "Mute", &[])),
     };
     let (to_pause, paused) = (at.clone(), bot.paused);
     let (to_mute, muted) = (at.clone(), bot.muted);
@@ -160,35 +164,22 @@ fn actions(app: &App, menu: Menu, at: &BotRef, bot: &Bot, shows: Shows) -> Menu 
     let feed = t_in(app, "give a bot's pet a treat", "Feed", &[]);
     let stroke = t_in(app, "stroke a bot's pet", "Pet", &[]);
     menu.placement(Placement::BottomStart)
+        .item(pause.on_select(move |app: &mut App, _: &mut Tx| set_paused(app, &to_pause, !paused)))
+        .item(mute.on_select(move |app: &mut App, _: &mut Tx| set_muted(app, &to_mute, !muted)))
         .item(
-            pause
-                .disabled(offline)
-                .on_select(move |app: &mut App, _: &mut Tx| set_paused(app, &to_pause, !paused)),
-        )
-        .item(
-            mute.disabled(offline)
-                .on_select(move |app: &mut App, _: &mut Tx| set_muted(app, &to_mute, !muted)),
-        )
-        .item(
-            item(Icon::Settings, t(app, "Bot settings", &[]))
-                .disabled(offline)
+            online(Icon::Settings, t(app, "Bot settings", &[]))
                 .on_select(with(dialogs::settings::open)),
         )
         .separator()
         .maybe(show_work)
         .maybe(panel)
         .maybe(find)
-        .item(
-            item(Icon::Eraser, t(app, "Clear chat", &[]))
-                .disabled(offline)
-                .on_select(with(ask_clear)),
-        )
+        .item(online(Icon::Eraser, t(app, "Clear chat", &[])).on_select(with(ask_clear)))
         .separator()
         .item(item(Icon::Bone, feed).on_select(care(true)))
         .item(item(Icon::HandHeart, stroke).on_select(care(false)))
         .item(
-            item(Icon::PawPrint, t(app, "Teach a motion", &[]))
-                .disabled(offline)
+            online(Icon::PawPrint, t(app, "Teach a motion", &[]))
                 .on_select(with(dialogs::teach::open)),
         )
         .item(item(Icon::Monitor, t(app, "Put on desktop", &[])).on_select(with(|app, tx, at| {

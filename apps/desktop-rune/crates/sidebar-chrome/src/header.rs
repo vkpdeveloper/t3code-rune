@@ -83,11 +83,11 @@ fn new_thread(app: &App) -> El {
         false,
         app.colors.text,
     );
-    let button = line.role("button").help(label).disabled(!ready);
+    let button = line.role("button");
     if !ready {
-        return button.opacity(0.5);
+        return button.aria_disabled(true).help(t(app, "Add a project first.", &[])).opacity(0.5);
     }
-    button.on_press(|app: &mut App, tx: &mut Tx| {
+    button.help(label).on_press(|app: &mut App, tx: &mut Tx| {
         let command = if tx.mods().shift { "chat.newLocal" } else { "chat.new" };
         app.run_command(command, tx);
     })

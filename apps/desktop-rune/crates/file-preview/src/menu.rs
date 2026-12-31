@@ -34,10 +34,12 @@ pub fn items(app: &App, thread: &ThreadRef, path: &str, line: Option<u32>, mut m
     let kind = Kind::of(path);
     let item = |label, icon, action: Option<Action>| {
         let (thread, key) = (thread.clone(), key.clone());
-        MenuItem::new(label).icon(icon).disabled(action.is_none()).on_select(move |app, tx| {
-            if let Some(action) = action {
-                run(app, tx, &thread, &key, folder, action);
-            }
+        let item = MenuItem::new(label).icon(icon);
+        let Some(action) = action else {
+            return item.disabled_because(t(app, "No installed editors found", &[]));
+        };
+        item.on_select(move |app, tx| {
+            run(app, tx, &thread, &key, folder, action);
         })
     };
     if matches!(kind, Kind::Image | Kind::Video | Kind::Audio) {

@@ -282,12 +282,15 @@ fn fill(app: &App, menu: Menu, heading: &GroupHeading) -> Menu {
     let menu = if heading.section == Section::Snoozed {
         menu.item(item(Icon::AlarmClockOff, "Wake group").on_select(act(actions::wake)))
     } else {
-        let can = heading.threads.iter().all(|it| facts(app, it).is_some_and(|it| it.can_snooze));
+        let blocker = heading.threads.iter().find_map(|it| match facts(app, it) {
+            Some(facts) => facts.snooze_blocker,
+            None => Some("Waiting for thread details."),
+        });
         let sleep = item(Icon::Clock, "Snooze group");
-        menu.item(if can {
-            sleep.submenu(|menu| snooze::choices(app, menu, heading.threads.clone()))
+        menu.item(if let Some(why) = blocker {
+            sleep.disabled_because(t(app, why, &[]))
         } else {
-            sleep.disabled(true)
+            sleep.submenu(|menu| snooze::choices(app, menu, heading.threads.clone()))
         })
     };
     let (group, id) = (heading.group.clone(), heading.group.id.clone());

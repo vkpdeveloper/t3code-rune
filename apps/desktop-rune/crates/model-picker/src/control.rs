@@ -238,7 +238,10 @@ fn without_provider(app: &App, subject: &Subject, now: &Situation, base: El) -> 
         let name = text(t3_prefs::server::readable_slug(&own.model))
             .font(font::BODY_MEDIUM)
             .color(c.text_muted);
-        return base.disabled(true).child(name.truncate().shrink().max_w(224.0));
+        return base
+            .aria_disabled(true)
+            .help(t(app, "Loading models…", &[]))
+            .child(name.truncate().shrink().max_w(224.0));
     }
     let mut entries = subject.catalog.entries.iter();
     let can_help = entries.any(|entry| subject.allows(entry) && subject.needs_setup(entry));

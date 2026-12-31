@@ -22,7 +22,7 @@ pub struct Facts<'a> {
     pub unread: bool,
     pub woke: bool,
     pub snoozed: bool,
-    pub can_snooze: bool,
+    pub snooze_blocker: Option<&'static str>,
     pub now: Timestamp,
 }
 
@@ -88,7 +88,7 @@ pub fn facts<'a>(app: &'a App, target: &ThreadRef) -> Option<Facts<'a>> {
         unread: thread.is_unread(),
         woke,
         snoozed: shell.is_snoozed(thread, now),
-        can_snooze: shell.can_snooze(thread, now),
+        snooze_blocker: shell.snooze_blocker(thread, now),
         now,
     })
 }
