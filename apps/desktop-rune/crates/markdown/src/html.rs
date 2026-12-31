@@ -19,8 +19,13 @@ pub struct Tag<'a> {
     pub end: usize,
 }
 
-impl Tag<'_> {
+impl<'a> Tag<'a> {
     pub fn attribute(&self, name: &str) -> Option<String> {
+        self.written(name).map(unescape)
+    }
+
+    /// An attribute with its character references still as they stand.
+    pub fn written(&self, name: &str) -> Option<&'a str> {
         let mut rest = self.attributes;
         loop {
             rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
@@ -31,7 +36,7 @@ impl Tag<'_> {
             let (key, after) = rest.split_at(end.max(1).min(rest.len()));
             let Some(value) = after.trim_start().strip_prefix('=') else {
                 if key.eq_ignore_ascii_case(name) {
-                    return Some(String::new());
+                    return Some("");
                 }
                 rest = after;
                 continue;
@@ -43,7 +48,7 @@ impl Tag<'_> {
                 None => value.split_at(value.find(char::is_whitespace).unwrap_or(value.len())),
             };
             if key.eq_ignore_ascii_case(name) {
-                return Some(unescape(value));
+                return Some(value);
             }
             rest = after;
         }
@@ -151,6 +156,16 @@ pub fn token(text: &str) -> Token<'_> {
     if !ends_name || TAGS.binary_search(&&*name).is_err() {
         return Token::Text;
     }
+    tag(text).map_or(Token::Unfinished, Token::Tag)
+}
+
+/// Reads the tag at the start of `text`, whatever its name. None when it never ends.
+pub fn tag(text: &str) -> Option<Tag<'_>> {
+    let closing = text[1..].starts_with('/');
+    let body = &text[1 + usize::from(closing)..];
+    let length = body.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let name = body[..length].to_ascii_lowercase();
+    let after = &body[length..];
     let mut quote = None;
     for (at, c) in after.char_indices() {
         match quote {
@@ -159,12 +174,12 @@ pub fn token(text: &str) -> Token<'_> {
             None if matches!(c, '"' | '\'') => quote = Some(c),
             None if c == '>' => {
                 let end = text.len() - after.len() + at + 1;
-                return Token::Tag(Tag { name, closing, attributes: &after[..at], end });
+                return Some(Tag { name, closing, attributes: &after[..at], end });
             }
             None => {}
         }
     }
-    Token::Unfinished
+    None
 }
 
 /// The characters behind `&amp;`, `&lt;`, `&#39;` and the few other references code uses.

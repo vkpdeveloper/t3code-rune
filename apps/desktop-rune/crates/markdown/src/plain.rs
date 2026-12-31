@@ -1,10 +1,11 @@
-//! A message as plain text, for the clipboard.
+//! A message without its looks: as plain text for the clipboard, or only what it links to.
 
 use rune_kit::markdown::{Block, Inline, parse};
 
 use crate::document::{Doc, Part};
 use crate::formats;
 use crate::inline::Rules;
+use crate::links::{self, Target};
 
 /// The words of `markdown` without its marks: links keep their text, lists their bullets, code
 /// and diagrams their source, and tables their columns.
@@ -19,7 +20,7 @@ pub fn comment_preview(markdown: &str, provider: &str) -> String {
     plain(first, Some(page)).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn plain(markdown: &str, page: Option<crate::Page<'_>>) -> String {
+fn read(markdown: &str, page: Option<crate::Page<'_>>) -> Doc {
     let mut doc = Doc::default();
     let rules = Rules {
         math: false,
@@ -31,6 +32,11 @@ fn plain(markdown: &str, page: Option<crate::Page<'_>>) -> String {
         ahead: "",
     };
     doc.update(markdown, false, &rules, 0);
+    doc
+}
+
+fn plain(markdown: &str, page: Option<crate::Page<'_>>) -> String {
+    let doc = read(markdown, page);
     let mut out = Vec::new();
     parts(&doc.parts, &mut out);
     for (number, name) in (1..).zip(&doc.found.notes) {
@@ -87,9 +93,109 @@ fn block(block: Block) -> String {
     }
 }
 
+/// A web address a message links to, and the words it is under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebLink {
+    pub url: String,
+    pub words: String,
+}
+
+/// The web pages a message links to, in reading order. Addresses in code and those of the pictures
+/// it shows are not links.
+pub fn web_links(markdown: &str) -> Vec<WebLink> {
+    // Reading a message costs far more than this, and most have no address.
+    if !markdown.contains("://") && !markdown.contains("www.") {
+        return Vec::new();
+    }
+    let doc = read(markdown, None);
+    let mut found = Vec::new();
+    part_links(&doc, &doc.parts, &mut found);
+    for name in &doc.found.notes {
+        if let Some((_, note)) = doc.notes.iter().find(|(note, _)| note == name) {
+            block_links(&doc, &parse(note.as_str()), &mut found);
+        }
+    }
+    found
+}
+
+fn part_links(doc: &Doc, parts: &[Part], out: &mut Vec<WebLink>) {
+    for part in parts {
+        match part {
+            Part::Text(piece) => block_links(doc, &parse(piece.text.as_str()), out),
+            Part::Details(details) => {
+                block_links(doc, &parse(details.summary.as_str()), out);
+                part_links(doc, &details.body, out);
+            }
+            Part::Alert(alert) => part_links(doc, &alert.body, out),
+            Part::Attached(_) => {}
+        }
+    }
+}
+
+fn block_links(doc: &Doc, blocks: &[Block], out: &mut Vec<WebLink>) {
+    for block in blocks {
+        match block {
+            Block::Para(inline) | Block::Heading(_, inline) => inline_links(doc, inline, out),
+            Block::List { items, .. } => items.iter().for_each(|item| block_links(doc, item, out)),
+            Block::Quote(inner) => block_links(doc, inner, out),
+            Block::Table(table) => {
+                let cells = table.head.iter().chain(table.rows.iter().flatten());
+                cells.for_each(|cell| inline_links(doc, cell, out));
+            }
+            Block::Image { src, alt, .. } => picture_link(doc, src, alt, out),
+            Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Rule => {}
+        }
+    }
+}
+
+fn inline_links(doc: &Doc, inline: &Inline, out: &mut Vec<WebLink>) {
+    for (start, end, href) in &inline.links {
+        let words = formats::written(inline, *start..*end);
+        match links::target(href) {
+            Target::Web(url) => push_web(url, words, out),
+            Target::Image(source) => picture_link(doc, &source, &words, out),
+            _ => {}
+        }
+    }
+}
+
+/// A picture counts only for the page it is a link to.
+fn picture_link(doc: &Doc, source: &str, alt: &str, out: &mut Vec<WebLink>) {
+    let href = doc.found.image_links.get(source).and_then(|href| links::destination(href));
+    if let Some(href) = href {
+        push_web(href, alt.to_owned(), out);
+    }
+}
+
+fn push_web(url: String, words: String, out: &mut Vec<WebLink>) {
+    if links::web_host(&url).is_some() {
+        out.push(WebLink { url, words });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::plain_text;
+    use super::{plain_text, web_links};
+
+    #[test]
+    fn only_what_chat_renders_as_a_web_link_counts() {
+        let source = "Read [the **report**](https://a.dev/r) or https://b.dev/x, not \
+                      `https://code.dev` or [a file](src/main.rs) or [mail](mailto:a@b.dev).\n\n\
+                      ```sh\ncurl https://fence.dev\n```\n\n\
+                      ![shot](https://img.dev/a.png)\n\n\
+                      [![badge](https://img.dev/b.png)](https://linked.dev)\n\n\
+                      - > [nested](http://c.dev)\n\n\
+                      | page |\n|---|\n| [cell](https://d.dev) |\n";
+        let found: Vec<_> = web_links(source).into_iter().map(|it| (it.url, it.words)).collect();
+        let expected = [
+            ("https://a.dev/r", "the report"),
+            ("https://b.dev/x", "https://b.dev/x"),
+            ("https://linked.dev", "badge"),
+            ("http://c.dev", "nested"),
+            ("https://d.dev", "cell"),
+        ];
+        assert_eq!(found, expected.map(|(url, words)| (url.to_owned(), words.to_owned())));
+    }
 
     #[test]
     fn marks_go_and_structure_stays() {
