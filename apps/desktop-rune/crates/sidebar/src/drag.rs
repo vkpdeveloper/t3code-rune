@@ -317,6 +317,10 @@ fn finish(app: &mut App, tx: &mut Tx) {
     }
     // Read before the moves change it.
     let group = joins.as_deref().and_then(|id| group_info(app, id));
+    // Its machine can turn groups off while a thread is held over one. Leave the thread as it was.
+    if joins.is_some() && group.is_none() {
+        return;
+    }
     if lift.from != section {
         leave(app, tx, &lift, section);
     }
