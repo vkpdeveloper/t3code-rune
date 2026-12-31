@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use t3_core::ThreadRef;
-use t3_store::{Id, ProjectIcon, Thread, Timestamp};
+use t3_store::{Id, ProjectIcon, Thread, ThreadGroup, Timestamp};
 
 use crate::drag::{Lift, Place};
 use crate::order;
@@ -58,6 +58,14 @@ pub struct Entry {
     pub snoozed: bool,
     /// When this window saw it come back from work, newer than any move.
     pub returned: Option<Timestamp>,
+    /// Its machine has Thread groups on. Off, it stands alone and its saved group waits.
+    pub groups_on: bool,
+}
+
+impl Entry {
+    fn group(&self) -> Option<&ThreadGroup> {
+        self.shell.group.as_ref().filter(|_| self.groups_on)
+    }
 }
 
 /// One heading over the active threads of a project, in the folder layout.
@@ -278,12 +286,12 @@ fn group_of(entry: &Entry, input: &Input) -> Option<Id> {
     if input.folders.is_some() {
         return None;
     }
-    entry.shell.group.as_ref().map(|group| group.id.clone())
+    entry.group().map(|group| group.id.clone())
 }
 
 fn group_totals(entries: &[Entry]) -> HashMap<Id, usize> {
     let mut totals = HashMap::new();
-    for group in entries.iter().filter_map(|entry| entry.shell.group.as_ref()) {
+    for group in entries.iter().filter_map(Entry::group) {
         *totals.entry(group.id.clone()).or_default() += 1;
     }
     totals
@@ -606,7 +614,7 @@ impl Writer<'_> {
             let key = group_key(section, id);
             let starts_open = !matches!(section, Section::Snoozed | Section::Settled);
             let open = starts_open != self.is_toggled(&key);
-            let infos = || unit.entries.iter().filter_map(|entry| entry.shell.group.as_ref());
+            let infos = || unit.entries.iter().filter_map(Entry::group);
             // While a thread is dragged in, the group is still named by its own members.
             let own = || infos().filter(|group| group.id == *id);
             let group = Group {

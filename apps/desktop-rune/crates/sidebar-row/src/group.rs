@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use rune::{Color, El, PointerPress, Tx, el, row, text};
 use t3_core::{App, ThreadRef};
-use t3_prefs::{t, tr};
-use t3_store::{ProjectIcon, ThreadGroup, Timestamp};
+use t3_prefs::{server, t, tr};
+use t3_store::{ProjectIcon, Thread, ThreadGroup, Timestamp};
 use t3_ui::{
     Button, ButtonSize, Icon, Menu, MenuItem, ProjectMark, context_menu, disclosure_chevron, font,
     icon, is_open, motion, open_menu_at, project_icon,
@@ -47,6 +47,22 @@ impl GroupHeading {
     fn key(&self) -> String {
         format!("thread-group-{:?}-{}", self.section, self.group.id)
     }
+}
+
+/// Whether threads of this machine stand in their groups. A machine with Thread groups off keeps
+/// what it saved but refuses every change to it, so its threads stand alone until it is on again.
+/// Before the machine has sent its settings, groups stay, so they do not come apart at each launch.
+pub fn shows_groups(app: &App, environment: &str) -> bool {
+    !server::is_loaded(app, environment) || server::settings(app, environment).thread_groups_enabled
+}
+
+/// The group a thread stands in, `None` while its machine has them off.
+pub fn shown_group<'a>(
+    app: &App,
+    environment: &str,
+    thread: &'a Thread,
+) -> Option<&'a ThreadGroup> {
+    thread.group.as_ref().filter(|_| shows_groups(app, environment))
 }
 
 /// A saved icon as the shared drawing helper wants it.
