@@ -31,14 +31,21 @@ fn state(app: &App, key: &ThreadRef) -> Option<State> {
     facts.woke.then_some(State::Woke(thread.snoozed_until?))
 }
 
-fn allowed(app: &App, key: &ThreadRef) -> bool {
-    // Dismiss also dispatches a command (thread.visit).
+fn blocked(app: &App, key: &ThreadRef) -> Option<&'static str> {
     let store = app.get::<Store>();
-    app.environments.contains_key(&key.environment)
-        && store.shell(&key.environment).is_some_and(|shell| !shell.is_stale())
-        && !store.has_preview(key)
-        && t3_settings_connections::permission(app, &key.environment, "orchestration:operate")
-            == Some(true)
+    if !app.environments.contains_key(&key.environment) {
+        Some("Reconnect to this machine first.")
+    } else if store.shell(&key.environment).is_none_or(|shell| shell.is_stale())
+        || store.has_preview(key)
+    {
+        Some("Wait for this thread to sync.")
+    } else {
+        match t3_settings_connections::permission(app, &key.environment, "orchestration:operate") {
+            Some(true) => None,
+            Some(false) => Some("You need permission to manage threads."),
+            None => Some("Waiting for permissions."),
+        }
+    }
 }
 
 pub fn thread_status(app: &App, key: &ThreadRef) -> Option<El> {
@@ -70,14 +77,22 @@ pub fn thread_status(app: &App, key: &ThreadRef) -> Option<El> {
     };
     let c = &app.colors;
     let action = t(app, action, &[]);
-    let button = if allowed(app, key) {
+    let button = if let Some(why) = blocked(app, key) {
+        text(action)
+            .font(font::SMALL_MEDIUM)
+            .color(c.text_faint)
+            .role("button")
+            .focusable(true)
+            .aria_disabled(true)
+            .help(t(app, why, &[]))
+    } else {
         let pane = ChatPane::of(app, key);
         let key = key.clone();
         text_button(app, "thread-status-action", action, move |app, tx| {
             // A new snooze can replace the one under the pointer.
             if pane.thread(app) != Some(&key)
                 || state(app, &key) != Some(current)
-                || !allowed(app, &key)
+                || blocked(app, &key).is_some()
             {
                 return;
             }
@@ -87,8 +102,6 @@ pub fn thread_status(app: &App, key: &ThreadRef) -> Option<El> {
                 State::Woke(_) => t3_sidebar_row::dismiss_woke(app, tx, &key),
             }
         })
-    } else {
-        text(action).font(font::SMALL_MEDIUM).color(c.text_faint).role("button").disabled(true)
     };
     Some(
         row()
@@ -125,7 +138,7 @@ mod tests {
             }),
         );
         assert!(matches!(state(&app, &key), Some(State::Snoozed(_))));
-        assert!(!allowed(&app, &key));
+        assert!(blocked(&app, &key).is_some());
         fixtures::patch(
             &mut app,
             &mut tx,

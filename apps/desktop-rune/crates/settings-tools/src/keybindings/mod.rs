@@ -275,7 +275,9 @@ fn tools(app: &App, blocked: bool) -> El {
         .key("open-keybindings")
         .kind(ButtonKind::Outline)
         .size(ButtonSize::Md)
-        .disabled(file(app).is_none())
+        .disabled_because(file(app).is_none().then(|| {
+            t(app, "The keybindings file or an editor is unavailable on this machine.", &[])
+        }))
         .on_press(open_file)
         .build(app);
     across()

@@ -84,7 +84,9 @@ pub(crate) fn cancel(app: &mut App, tx: &mut Tx, thread: &ThreadRef) -> bool {
 }
 
 fn start(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
-    if is_off(app, thread) || !voice::available(app, &owner(thread)) {
+    if let Some(why) = blocked(app, thread) {
+        let toast = t3_ui::Toast::info(t(app, why, &[])).key(SHORTCUT);
+        t3_ui::toast(app, tx, toast);
         return;
     }
     if !is_answer(thread) {
@@ -107,10 +109,26 @@ fn is_answer(thread: &ThreadRef) -> bool {
     asked_in(thread).is_some()
 }
 
-fn is_off(app: &App, thread: &ThreadRef) -> bool {
-    !app.environments.contains_key(&thread.environment)
-        || t3_requests::waiting(app, thread)
-        || t3_queue::is_saving_edit(app, thread)
+fn blocked(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    if !app.environments.contains_key(&thread.environment) {
+        Some("Reconnect to this machine to use voice input.")
+    } else if t3_requests::waiting(app, thread) {
+        Some("Respond to the pending request first.")
+    } else if t3_queue::is_saving_edit(app, thread) {
+        Some("Wait for the queued edit to finish saving.")
+    } else if app
+        .get::<Composer>()
+        .dictation
+        .thread
+        .as_ref()
+        .is_some_and(|it| it != thread && is_busy(app, it))
+    {
+        Some("Finish voice input in the other thread first.")
+    } else if !voice::available(app, &owner(thread)) {
+        Some("Voice input is unavailable. Check Voice settings.")
+    } else {
+        None
+    }
 }
 
 fn takes_audio(app: &App, thread: &ThreadRef) -> bool {
@@ -214,7 +232,9 @@ pub(crate) fn button(app: &App, thread: &ThreadRef) -> Option<El> {
         Phase::Recording => t(app, "Stop voice input", &[]),
         phase => status(app, phase),
     };
+    let reason = if is_idle { blocked(app, thread) } else { None };
     let tip = match phase {
+        _ if let Some(why) = reason => t(app, why, &[]),
         Phase::Recording => format!("{label}\n{}", t(app, "Esc discards the recording", &[])),
         _ => label.clone(),
     };
@@ -224,13 +244,15 @@ pub(crate) fn button(app: &App, thread: &ThreadRef) -> Option<El> {
         .key("dictation")
         .kind(if is_recording { ButtonKind::GhostDanger } else { ButtonKind::GhostMuted })
         .size(ButtonSize::Sm)
-        .disabled(!is_recording && (!is_idle || !available || is_off(app, thread)))
+        .disabled(!is_recording && (!is_idle || reason.is_some()))
         .tooltip(tip)
         .on_press(move |app, tx| match voice::phase(app, &owner(&pressed)) {
             Phase::Recording => voice::stop(app),
             _ => start(app, tx, &pressed),
         });
-    if let Some(keys) = keys::label(app, SHORTCUT).filter(|_| is_idle || is_recording) {
+    if let Some(keys) =
+        keys::label(app, SHORTCUT).filter(|_| reason.is_none() && (is_idle || is_recording))
+    {
         button = button.shortcut(keys);
     }
     Some(button.build(app))

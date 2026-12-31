@@ -89,6 +89,26 @@ struct Host {
     held: Option<Instant>,
 }
 
+/// Where the byte stream is in a 7-bit control sequence, so [`Terminal::write`] can shield
+/// libghostty-vt from two quirks hit when binary data is printed:
+/// - ISO 6429 `SPA` (`ESC V`) marks cells protected so `clear` (`CSI 2 J`) and `CSI K` leave them
+///   on screen until a full reset.
+/// - Outside `Ground` and `Osc`, libghostty-vt executes raw bytes `0x80..=0x9f` (including UTF-8
+///   continuation bytes) as 8-bit C1 controls (`0x96` SPA, `0x9a` DECID, etc.).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VtState {
+    #[default]
+    Ground,
+    Escape,
+    EscapeIntermediate,
+    Csi,
+    Osc,
+    /// `DCS`, `SOS`, `PM`, or `APC`.
+    String,
+    /// Saw `ESC` inside `Osc` or `String`, where `\` finishes the sequence (`ST`).
+    StringEscape,
+}
+
 pub struct Terminal {
     raw: sys::GhosttyTerminal,
     /// From a box, and only reached through this pointer: the library keeps a copy of it.
@@ -96,6 +116,7 @@ pub struct Terminal {
     picture: picture::Handles,
     input: input::Handles,
     select: select::Handles,
+    vt: VtState,
 }
 
 // SAFETY: the library has no thread of its own and ties nothing to the thread that made it. It only
@@ -178,6 +199,7 @@ impl Terminal {
                 picture,
                 input: input::Handles::new(),
                 select: select::Handles::new(raw),
+                vt: VtState::Ground,
             };
             this.set(sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &usize::MAX);
             this.set(sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &history);
@@ -225,10 +247,141 @@ impl Terminal {
         unsafe { self.host.as_mut() }
     }
 
+    fn write_raw(&mut self, output: &[u8]) {
+        if !output.is_empty() {
+            // SAFETY: the bytes are only read during the call.
+            unsafe { sys::ghostty_terminal_vt_write(self.raw, output.as_ptr(), output.len()) };
+        }
+    }
+
     /// Reads what a program printed.
     pub fn write(&mut self, output: &[u8]) -> Heard {
-        // SAFETY: the bytes are only read during the call.
-        unsafe { sys::ghostty_terminal_vt_write(self.raw, output.as_ptr(), output.len()) };
+        if self.vt != VtState::Ground && self.between_sequences() {
+            self.vt = VtState::Ground;
+        }
+        let mut start = 0;
+        let mut i = 0;
+        while i < output.len() {
+            match self.vt {
+                VtState::Ground => match output[i..].iter().position(|&b| b == 0x1b) {
+                    Some(offset) => {
+                        self.vt = VtState::Escape;
+                        i += offset + 1;
+                    }
+                    None => break,
+                },
+                VtState::Osc => {
+                    match output[i..].iter().position(|&b| matches!(b, 0x07 | 0x18 | 0x1a | 0x1b)) {
+                        Some(offset) => {
+                            i += offset;
+                            self.vt = if output[i] == 0x1b {
+                                VtState::StringEscape
+                            } else {
+                                VtState::Ground
+                            };
+                            i += 1;
+                        }
+                        None => break,
+                    }
+                }
+                VtState::String => {
+                    match output[i..]
+                        .iter()
+                        .position(|&b| matches!(b, 0x18 | 0x1a | 0x1b | 0x80..=0x9f))
+                    {
+                        Some(offset) => {
+                            i += offset;
+                            match output[i] {
+                                0x1b => {
+                                    self.vt = VtState::StringEscape;
+                                    i += 1;
+                                }
+                                0x18 | 0x1a => {
+                                    self.vt = VtState::Ground;
+                                    i += 1;
+                                }
+                                _ => {
+                                    // Cancel before a raw C1 / UTF-8 continuation byte so
+                                    // libghostty-vt does not execute it as an 8-bit C1 control.
+                                    self.write_raw(&output[start..i]);
+                                    self.write_raw(&[0x18]);
+                                    self.vt = VtState::Ground;
+                                    i += 1;
+                                    start = i;
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                VtState::StringEscape => {
+                    if output[i] == b'\\' {
+                        self.vt = VtState::Ground;
+                        i += 1;
+                    } else {
+                        self.vt = VtState::Escape;
+                    }
+                }
+                VtState::Escape | VtState::EscapeIntermediate | VtState::Csi => {
+                    let byte = output[i];
+                    match (self.vt, byte) {
+                        (VtState::Escape, b'V') => {
+                            // Drop ISO 6429 SPA (`ESC V`) so protected cells cannot block `clear`.
+                            self.write_raw(&output[start..i]);
+                            self.write_raw(&[0x18]);
+                            self.vt = VtState::Ground;
+                            i += 1;
+                            start = i;
+                        }
+                        (_, 0x80..=0xff) => {
+                            // Non-ASCII bytes cannot appear in 7-bit ESC/CSI; return to ground
+                            // first so UTF-8 continuation bytes in `0x80..=0x9f` are not C1.
+                            self.write_raw(&output[start..i]);
+                            self.write_raw(&[0x18]);
+                            self.vt = VtState::Ground;
+                            start = i;
+                            i += 1;
+                        }
+                        (_, 0x18 | 0x1a) => {
+                            self.vt = VtState::Ground;
+                            i += 1;
+                        }
+                        (_, 0x1b) => {
+                            self.vt = VtState::Escape;
+                            i += 1;
+                        }
+                        (VtState::Escape, 0x20..=0x2f) => {
+                            self.vt = VtState::EscapeIntermediate;
+                            i += 1;
+                        }
+                        (VtState::Escape, b'[') => {
+                            self.vt = VtState::Csi;
+                            i += 1;
+                        }
+                        (VtState::Escape, b']') => {
+                            self.vt = VtState::Osc;
+                            i += 1;
+                        }
+                        (VtState::Escape, b'P' | b'X' | b'^' | b'_') => {
+                            self.vt = VtState::String;
+                            i += 1;
+                        }
+                        (VtState::Escape | VtState::EscapeIntermediate, 0x30..=0x7e) => {
+                            self.vt = VtState::Ground;
+                            i += 1;
+                        }
+                        (VtState::Csi, 0x40..=0x7e) => {
+                            self.vt = VtState::Ground;
+                            i += 1;
+                        }
+                        _ => {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.write_raw(&output[start..]);
         std::mem::take(&mut self.host().heard)
     }
 
@@ -475,4 +628,71 @@ unsafe extern "C" fn on_hold(terminal: sys::GhosttyTerminal, user: *mut c_void, 
         check(unsafe { sys::ghostty_render_state_update(host.render, terminal) });
     }
     host.held = held.then(Instant::now);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spa_and_utf8_in_sequences_do_not_block_clear_or_fire_c1() {
+        // 7-bit SPA (`ESC V`), whole, split across writes, and after an unclosed OSC/APC.
+        for chunks in [
+            vec![b"\x1bVhello".as_slice()],
+            vec![b"\x1b".as_slice(), b"Vhello".as_slice()],
+            vec![b"\x1b]2;unclosed\x1bVhello".as_slice()],
+            vec![b"\x1b_unclosed\x1b".as_slice(), b"Vhello".as_slice()],
+        ] {
+            let mut term = Terminal::new(80, 10, 100);
+            for chunk in chunks {
+                term.write(chunk);
+            }
+            assert_eq!(term.all_text(), "hello");
+            term.write(b"\x1b[H\x1b[2J\x1b[3J");
+            assert_eq!(term.all_text(), "");
+        }
+
+        // UTF-8 continuation bytes in `0x80..=0x9f` (`0xcd 0x96` = U+0356, `0xcd 0x9a` = U+035a)
+        // must not execute as 8-bit C1 SPA or DECID when they follow a stray sequence opener.
+        for prefix in [
+            b"\x1b".as_slice(),
+            b"\x1b)".as_slice(),
+            b"\x1b[".as_slice(),
+            b"\x1bP".as_slice(),
+            b"\x1b_".as_slice(),
+            b"\x1b^".as_slice(),
+            b"\x1bX".as_slice(),
+        ] {
+            let mut term = Terminal::new(80, 10, 100);
+            let mut heard = term.write(prefix);
+            heard.reply.extend(term.write(b"\xcd\x96\xcd\x9ahello").reply);
+            assert!(
+                heard.reply.is_empty(),
+                "unexpected C1 reply for {prefix:?}: {:?}",
+                heard.reply
+            );
+            term.write(b"\x1b[H\x1b[2J\x1b[3J");
+            assert_eq!(term.all_text(), "", "protected cells stuck for {prefix:?}");
+        }
+    }
+
+    #[test]
+    fn valid_utf8_osc_decsca_and_da1_stay_intact() {
+        let mut term = Terminal::new(80, 10, 100);
+        // `日本` contains bytes 0x97 and 0x9c; OSC titles must keep UTF-8 intact across splits.
+        term.write(b"\x1b]2;\xe6\x97\xa5\xe6\x9c\xac\x1b");
+        term.write(b"\\ok");
+        assert_eq!(term.title(), "日本");
+        assert_eq!(term.all_text(), "ok");
+
+        // Regular DA1 (`CSI c`) still replies.
+        assert!(term.write(b"\x1b[c").reply.starts_with(b"\x1b[?62;"));
+
+        // DEC selective erase (`DECSCA` + `DECSED`) still protects against `CSI ? 2 J`, while
+        // standard `CSI 2 J` (`clear`) clears it.
+        term.write(b"\x1b[H\x1b[2J\x1b[1\"qkeep\x1b[0\"qdrop\x1b[?2J");
+        assert_eq!(term.all_text(), "keep");
+        term.write(b"\x1b[H\x1b[2J");
+        assert_eq!(term.all_text(), "");
+    }
 }

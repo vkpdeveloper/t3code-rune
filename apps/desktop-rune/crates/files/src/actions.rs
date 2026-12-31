@@ -73,26 +73,24 @@ pub fn download(app: &App, tx: &mut Tx, root: &Root, files: Vec<Path>) {
         });
         return;
     };
-    let file = file.clone();
+    download_file(app, tx, &root, &path::unambiguous(file));
+}
+
+/// Asks where to save one file. `~/` in `file` is the home folder of the machine it is on.
+pub fn download_file(app: &App, tx: &mut Tx, root: &Root, file: &str) {
+    let (root, file) = (root.clone(), file.to_owned());
     let name = rune::drag_out::promise::sanitize_promise_name(&file);
-    t3_ui::choose_save_path(tx, &title, &name, move |app, to, tx| {
+    t3_ui::choose_save_path(tx, &t!(app, "Download"), &name, move |app, to, tx| {
         let key = format!("download:{}", to.display());
         let waiting = Toast::loading(t!(app, "Downloading file\u{2026}")).key(&key);
         toast(app, tx, waiting.description(path::name(&file)));
-        save(
-            app,
-            &root,
-            &path::unambiguous(&file),
-            to,
-            Destination::SaveDialog,
-            move |app, tx, saved| match saved {
-                Ok(()) => dismiss_toast(app, tx, &key),
-                Err(error) => {
-                    let failed = Toast::error(t!(app, "Could not download file"));
-                    toast(app, tx, failed.key(&key).description(error));
-                }
-            },
-        );
+        save(app, &root, &file, to, Destination::SaveDialog, move |app, tx, saved| match saved {
+            Ok(()) => dismiss_toast(app, tx, &key),
+            Err(error) => {
+                let failed = Toast::error(t!(app, "Could not download file"));
+                toast(app, tx, failed.key(&key).description(error));
+            }
+        });
     });
 }
 

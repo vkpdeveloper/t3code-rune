@@ -123,10 +123,19 @@ impl Composer {
     }
 }
 
-fn keeps_machine(app: &App, thread: &ThreadRef) -> bool {
-    t3_attachments::count(app, thread) > 0
-        || secrets::has_any(app, thread)
-        || t3_terminal::has_sessions(app, thread)
+fn keeps_machine(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    if t3_attachments::count(app, thread) > 0 {
+        return Some("Remove attachments from this draft to switch machines.");
+    }
+    secrets::machine_lock(app, thread).or_else(|| {
+        t3_terminal::has_sessions(app, thread)
+            .then_some("Close this draft’s terminal sessions to switch machines.")
+    })
+}
+
+fn keeps_project(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    t3_terminal::has_sessions(app, thread)
+        .then_some("Close this draft’s terminal sessions to switch projects.")
 }
 
 /// Tells when the side panel covers a thread's composer, which then takes no keys meant for nobody.
@@ -149,8 +158,8 @@ pub fn register(app: &mut App) {
     app.insert_per_window::<EditorMotion>();
     app.fill(Slot::Composer, view::composer);
     t3_branch::keep_machine_while(app, keeps_machine);
+    t3_branch::keep_project_while(app, keeps_project);
     citation::register(app);
-    t3_branch::keep_project_while(app, t3_terminal::has_sessions);
     clones::register(app);
     commands::register(app);
     dictation::register(app);

@@ -432,7 +432,16 @@ impl Deck<'_> {
     fn send_button(&self, index: usize, item: &Queued, run: &Id) -> El {
         let app = self.app;
         let flow = self.flow;
-        let hint = if flow.can_start {
+        let blocked = if self.is_busy {
+            Some("Wait for the queue to update.")
+        } else if self.edit.is_some() {
+            Some("Finish editing the queued message first.")
+        } else {
+            flow.send_blocker(item)
+        };
+        let hint = if let Some(why) = blocked {
+            why
+        } else if flow.can_start {
             "Start a turn with this message"
         } else if flow.skips_compaction {
             "Skip compaction and send this message"
@@ -442,7 +451,8 @@ impl Deck<'_> {
             "Send into the current turn"
         };
         let mut hint = t(app, hint, &[]);
-        let shortcut = keys::label(app, "thread.steerQueuedMessage").filter(|_| index == 0);
+        let shortcut = keys::label(app, "thread.steerQueuedMessage")
+            .filter(|_| index == 0 && blocked.is_none());
         if let Some(shortcut) = &shortcut {
             hint = format!("{hint} ({shortcut})");
         }
@@ -455,7 +465,7 @@ impl Deck<'_> {
             .lead(Icon::ArrowUp)
             .tooltip(hint)
             .tooltip_side(Side::Top)
-            .disabled(self.is_busy || self.edit.is_some() || !flow.can_send(item))
+            .disabled(blocked.is_some())
             .on_press(move |app, tx| queue::send_now(app, tx, &thread, &run))
             .build(app)
     }

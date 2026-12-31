@@ -119,7 +119,12 @@ fn destination(app: &App, sheet: &Sheet, selection: &Selection, pending: bool) -
         .kind(ButtonKind::Outline)
         .size(ButtonSize::Sm)
         .chevron()
-        .disabled(pending || sheet.destination_locked)
+        .disabled(pending)
+        .disabled_because(
+            sheet
+                .destination_locked
+                .then(|| t!(app, "Save or discard your edits before changing environments.")),
+        )
         .build(app);
     let choice = menu(app, "usage-prices-environments", trigger, |menu| {
         let all = MenuItem::new(t!(app, "All environments")).key("all");

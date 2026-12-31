@@ -199,8 +199,8 @@ fn thread_row(app: &App, thread: &ThreadRef, place: Place) -> El {
 }
 
 fn holds_open_thread(app: &App, group: &str) -> bool {
-    let open = open_thread_of(app).and_then(|thread| app.get::<Store>().thread(thread));
-    open.and_then(|thread| thread.group.as_ref()).is_some_and(|it| &*it.id == group)
+    let open = open_thread_of(app).and_then(|thread| drag::group_of(app, thread));
+    open.is_some_and(|id| &*id == group)
 }
 
 fn group_heading(app: &App, group: &Group) -> GroupHeading {

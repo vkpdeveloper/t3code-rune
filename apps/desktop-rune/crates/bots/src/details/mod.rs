@@ -10,6 +10,7 @@ mod secrets;
 mod sessions;
 mod skills;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
@@ -49,6 +50,8 @@ pub struct Details {
     closed: bool,
     /// Open over the chat, where there is not.
     floating: bool,
+    /// Whether there is room for it, found while drawing.
+    inline: Cell<bool>,
     of: Option<BotRef>,
     /// The run the lists were read during.
     run: Option<Id>,
@@ -84,8 +87,13 @@ pub fn restore(app: &mut App) {
     details_mut(app).closed = closed;
 }
 
-pub fn is_open(app: &App, inline: bool) -> bool {
-    if inline { !details(app).closed } else { details(app).floating }
+pub fn set_inline(app: &App, inline: bool) {
+    details(app).inline.set(inline);
+}
+
+pub fn is_open(app: &App) -> bool {
+    let details = details(app);
+    if details.inline.get() { !details.closed } else { details.floating }
 }
 
 pub fn set_open(app: &mut App, tx: &mut Tx, open: bool) {
@@ -113,6 +121,7 @@ pub fn load(app: &mut App, tx: &mut Tx) {
     *details_mut(app) = Details {
         closed: before.closed,
         floating: before.floating && same,
+        inline: before.inline,
         opened: before.opened,
         of: Some(at),
         run,
@@ -277,7 +286,8 @@ pub fn panel(app: &App, at: &BotRef, bot: &Bot, inline: bool) -> El {
         .role("region")
         .label(t(app, "Details", &[]))
         .child(body)
-        .child(close(app));
+        // The button above closes it too.
+        .children((!crate::has_tools_above(app)).then(|| close(app)));
     if inline {
         return panel;
     }

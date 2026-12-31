@@ -60,11 +60,23 @@ pub struct Workflow {
 
 impl Workflow {
     pub fn can_send(&self, item: &Queued) -> bool {
-        item.run.is_some()
-            && (self.can_start
-                || self.can_steer
-                    && (!self.stopping || item.is_command)
-                    && (!item.starts_own_turn || self.skips_compaction))
+        self.send_blocker(item).is_none()
+    }
+
+    pub fn send_blocker(&self, item: &Queued) -> Option<&'static str> {
+        if item.run.is_none() {
+            Some("Waiting for the message to join the queue.")
+        } else if self.can_start {
+            None
+        } else if self.stopping && !item.is_command {
+            Some("Wait for the current turn to stop.")
+        } else if item.starts_own_turn && !self.skips_compaction {
+            Some("This message needs its own turn.")
+        } else if !self.can_steer {
+            Some("This turn cannot accept messages. Wait for it to finish.")
+        } else {
+            None
+        }
     }
 
     /// The ones the server has, in order.
@@ -271,6 +283,11 @@ mod tests {
         flow.stopping = false;
         assert!(flow.can_send(&item(false, false)));
         assert!(!flow.can_send(&item(false, true)));
+        flow.can_steer = false;
+        assert_eq!(
+            flow.send_blocker(&item(false, false)),
+            Some("This turn cannot accept messages. Wait for it to finish.")
+        );
         flow.can_start = true;
         assert!(flow.can_send(&item(false, true)));
     }

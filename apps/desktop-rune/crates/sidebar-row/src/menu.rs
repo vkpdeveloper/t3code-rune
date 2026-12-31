@@ -53,11 +53,10 @@ fn place(app: &App, menu: Menu, target: &ThreadRef, shell: &Shell, thread: &Thre
     } else {
         let choices = |menu| snooze::choices(app, menu, vec![target.clone()]);
         let label = t_in(app, "verb", "Snooze", &[]);
-        let can = shell.can_snooze(thread, now);
-        menu.item(if can {
-            MenuItem::new(label).submenu(choices)
+        menu.item(if let Some(why) = shell.snooze_blocker(thread, now) {
+            MenuItem::new(label).disabled_because(t(app, why, &[]))
         } else {
-            MenuItem::new(label).disabled(true)
+            MenuItem::new(label).submenu(choices)
         })
     };
     let menu = if thread.is_settled() {
@@ -82,6 +81,14 @@ fn place(app: &App, menu: Menu, target: &ThreadRef, shell: &Shell, thread: &Thre
     }))
 }
 
+pub fn wait_for_turn(app: &App, item: MenuItem, blocked: bool) -> MenuItem {
+    if blocked {
+        item.disabled_because(t(app, "Stop the current turn or wait for it to finish.", &[]))
+    } else {
+        item
+    }
+}
+
 fn organise(app: &App, menu: Menu, target: &ThreadRef, thread: &Thread) -> Menu {
     let regenerating = thread.title_regeneration.is_some();
     let title = if regenerating { "Regenerating…" } else { "Regenerate title" };
@@ -95,11 +102,15 @@ fn organise(app: &App, menu: Menu, target: &ThreadRef, thread: &Thread) -> Menu 
         .maybe(groups(app, target, thread))
         .maybe(t3_machines::can_change_project(app, &target.environment, thread).then(|| {
             let label = t(app, "Move to project…", &[]);
-            item(label, target, t3_machines::open_change_project).disabled(thread.is_working())
+            wait_for_turn(
+                app,
+                item(label, target, t3_machines::open_change_project),
+                thread.is_working(),
+            )
         }))
         .maybe(can_turn_into_project(app, target, thread).then(|| {
             let label = t(app, "Turn into project", &[]);
-            item(label, target, actions::turn_into_project).disabled(thread.is_working())
+            wait_for_turn(app, item(label, target, actions::turn_into_project), thread.is_working())
         }))
 }
 
@@ -118,8 +129,9 @@ fn can_turn_into_project(app: &App, target: &ThreadRef, thread: &Thread) -> bool
 /// The server refuses to move a thread whose turn still runs.
 fn elsewhere(app: &App, target: &ThreadRef, thread: &Thread) -> Option<MenuItem> {
     let label = t(app, "Continue on another machine…", &[]);
-    t3_machines::can_move(app, target, thread)
-        .then(|| item(label, target, t3_machines::open_move).disabled(thread.is_working()))
+    t3_machines::can_move(app, target, thread).then(|| {
+        wait_for_turn(app, item(label, target, t3_machines::open_move), thread.is_working())
+    })
 }
 
 /// Shown only where the server has thread groups turned on.
@@ -170,6 +182,6 @@ fn remove(app: &App, menu: Menu, target: &ThreadRef, thread: &Thread) -> Menu {
     let archive = t_in(app, "verb, archive the thread", "Archive", &[]);
     let delete = if asks { "Delete…" } else { "Delete" };
     let delete = t_in(app, "verb, delete the thread", delete, &[]);
-    menu.item(item(archive, target, actions::archive).disabled(!thread.can_archive()))
+    menu.item(wait_for_turn(app, item(archive, target, actions::archive), !thread.can_archive()))
         .item(item(delete, target, actions::delete).danger())
 }

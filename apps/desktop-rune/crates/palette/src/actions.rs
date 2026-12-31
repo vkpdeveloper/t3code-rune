@@ -278,7 +278,11 @@ fn open_thread(app: &App, place: &Place, items: &mut Vec<Item>) {
             &["thread"],
             on(t3_machines::open_change_project),
         );
-        item.disabled = row.is_working();
+        if row.is_working() {
+            item.disabled = true;
+            item.under =
+                crate::item::Under::Note(t("Stop the current turn or wait for it to finish."));
+        }
         items.push(item);
     }
     if t3_machines::can_move(app, thread, &row) {
@@ -289,7 +293,11 @@ fn open_thread(app: &App, place: &Place, items: &mut Vec<Item>) {
             &["move", "thread"],
             on(t3_machines::open_move),
         );
-        item.disabled = row.is_working();
+        if row.is_working() {
+            item.disabled = true;
+            item.under =
+                crate::item::Under::Note(t("Stop the current turn or wait for it to finish."));
+        }
         items.push(item);
     }
     if t3_bots::can_watch(app, thread) {
@@ -309,6 +317,9 @@ fn open_thread(app: &App, place: &Place, items: &mut Vec<Item>) {
         on(t3_right_panel::show_linked_items),
     );
     links.disabled = !t3_right_panel::has_links(app, thread);
+    if links.disabled {
+        links.under = crate::item::Under::Note(t("No linked items"));
+    }
     items.push(links);
     let mut agents = act(
         "subagents",
@@ -318,6 +329,9 @@ fn open_thread(app: &App, place: &Place, items: &mut Vec<Item>) {
         on(t3_right_panel::show_subagents),
     );
     agents.disabled = !t3_right_panel::has_subagents(app, thread);
+    if agents.disabled {
+        agents.under = crate::item::Under::Note(t("No subagents"));
+    }
     items.push(agents);
     let copy = |key, title, icon, terms: &[&str], value: String| {
         act(key, title, icon, terms, move |_, tx| t3_ui::copy(tx, value.clone()))

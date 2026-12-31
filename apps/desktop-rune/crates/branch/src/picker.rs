@@ -323,8 +323,8 @@ fn row_view(app: &App, thread: &ThreadRef, item: &Row, active: bool, height: f32
         .child(text(item.label.clone()).font(font::ROW).color(ink).truncate().shrink().grow(1.0))
         .children(words)
         .children(check);
-    if item.disabled {
-        return view.opacity(0.45).aria_disabled(true);
+    if let Some(reason) = item.disabled_reason {
+        return view.opacity(0.45).aria_disabled(true).help(t(app, reason, &[]));
     }
     let (thread, act) = (thread.clone(), item.act.clone());
     let view = view
@@ -449,7 +449,7 @@ fn walk(
         Key::Up => current.map_or(0, |at| at.saturating_sub(1)),
         Key::Enter => {
             let picked = current.and_then(|at| rows.get(at)).or(rows.first());
-            if let Some(picked) = picked.filter(|row| !row.disabled) {
+            if let Some(picked) = picked.filter(|row| row.disabled_reason.is_none()) {
                 rows::run(app, tx, thread, picked.act.clone());
             }
             return true;
@@ -492,12 +492,11 @@ fn search(app: &App, place: &Place) -> El {
 
     let checkout = checkout::get(app, place.environment(), place.cwd());
     let listed = checkout.map(|checkout| checkout.listing(query.trim())).unwrap_or_default();
-    let blocked = listed.refs.iter().any(|item| actions::is_blocked(app, place, item));
+    let blocked = listed.refs.iter().find_map(|item| actions::ref_lock(app, place, item));
     let line = |words: String, ink| {
         text(words).font(font::SMALL).color(ink).wrap().w_full().px(12.0).py(6.0)
     };
-    let notice = blocked
-        .then(|| line(t(app, "Stop the current turn to switch worktrees.", &[]), c.attention));
+    let notice = blocked.map(|reason| line(t(app, reason, &[]), c.attention));
     let status = listed.has_more.then(|| {
         let words = t!(
             app,
@@ -552,4 +551,59 @@ fn search_key(app: &mut App, thread: &ThreadRef, event: &KeyEvent, tx: &mut Tx) 
     let index = picker.index.or_else(|| (!query.trim().is_empty()).then_some(0));
     let rows = rows::refs(app, &place, &query);
     walk(app, tx, thread, &rows, index, SEARCH_ROWS, event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{AppSpec, Env};
+    use serde_json::json;
+    use t3_store::fixtures::fill_machine;
+
+    #[test]
+    fn hovering_a_disabled_machine_explains_it_without_allowing_a_pick() {
+        let size = (900.0, 600.0);
+        let scene = rune::App::new(AppSpec::new("Picker", size, App::default, |app, cx| {
+            let thread = app.get::<ThreadRef>();
+            let body = col().w_full().h_full().justify_end().child(crate::toolbar(app, cx, thread));
+            app.compose(body, cx)
+        }));
+        let mut rt = scene.headless_runtime(size, Env::default());
+        let app = &mut rt.state;
+        t3_ui::register(app);
+        t3_store::register(app);
+        crate::register(app);
+        let project = json!([{
+            "id": "atlas", "title": "Atlas", "workspaceRoot": "/atlas",
+            "repositoryIdentity": { "canonicalKey": "github.com/acme/atlas" }
+        }]);
+        fill_machine(app, "home", project.clone());
+        fill_machine(app, "remote", project);
+        let thread = ThreadRef { environment: "home".into(), thread: "draft".into() };
+        app.insert(thread.clone());
+        crate::keep_machine_while(app, |_, _| Some("Pinned to home"));
+        let mut tx = Tx::default();
+        crate::begin_draft(app, &mut tx, &thread, "atlas".into());
+        open_for(app, &mut tx, &thread, Some(Column::Machine));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let remote = rt
+            .elements()
+            .into_iter()
+            .find(|it| it.role == "option" && it.label.as_deref() == Some("remote"))
+            .unwrap();
+        assert!(remote.disabled);
+        let [x, y, w, h] = remote.rect;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some("Pinned to home"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(is_open_for(&rt.state, &thread));
+    }
 }

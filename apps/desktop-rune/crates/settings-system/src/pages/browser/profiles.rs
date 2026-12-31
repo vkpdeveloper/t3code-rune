@@ -132,7 +132,9 @@ fn options(app: &App, profile: &BrowserProfile, is_default: bool) -> El {
         let id = profile.id.clone();
         let menu = menu.placement(Placement::BottomEnd).item(
             MenuItem::new(t(app, "Set as default", &[]))
-                .disabled(is_default || device_locked(app).is_some())
+                .disabled_reason(device_locked(app).or_else(|| {
+                    is_default.then(|| t(app, "This is already the default profile.", &[]))
+                }))
                 .on_select(move |app, tx| {
                     let id = id.clone();
                     client::update(app, tx, |settings| settings.browser_default_profile_id = id);

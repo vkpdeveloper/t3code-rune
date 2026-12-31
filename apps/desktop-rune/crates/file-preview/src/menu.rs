@@ -34,10 +34,12 @@ pub fn items(app: &App, thread: &ThreadRef, path: &str, line: Option<u32>, mut m
     let kind = Kind::of(path);
     let item = |label, icon, action: Option<Action>| {
         let (thread, key) = (thread.clone(), key.clone());
-        MenuItem::new(label).icon(icon).disabled(action.is_none()).on_select(move |app, tx| {
-            if let Some(action) = action {
-                run(app, tx, &thread, &key, folder, action);
-            }
+        let item = MenuItem::new(label).icon(icon);
+        let Some(action) = action else {
+            return item.disabled_because(t(app, "No installed editors found", &[]));
+        };
+        item.on_select(move |app, tx| {
+            run(app, tx, &thread, &key, folder, action);
         })
     };
     if matches!(kind, Kind::Image | Kind::Video | Kind::Audio) {
@@ -91,7 +93,7 @@ fn run(
     action: Action,
 ) {
     let (owner, file) = (thread.clone(), key.clone());
-    t3_markdown::with_workspace_file(app, tx, thread, &key.path, move |app, tx| {
+    t3_markdown::with_linked_file(app, tx, thread, &key.path, move |app, tx| {
         let (thread, key) = (owner, file);
         if locate(app, &thread, &key.path).as_ref() != Some(&key) {
             return t3_ui::toast(
@@ -116,7 +118,10 @@ fn run(
                 open_in::open(app, tx, &target, editor);
             }
             Action::Browser => actions::open_in_browser(app, &thread, &key),
-            Action::Download => t3_files::download(app, tx, &root, vec![path.into()]),
+            Action::Download => t3_files::download_file(app, tx, &root, &path),
+            Action::Reveal if key.is_host() => {
+                t3_markdown::reveal_file(app, &thread, &key.absolute());
+            }
             Action::Reveal => t3_files::reveal_in_file_manager(app, &root, &path),
             Action::Copy => t3_files::copy_file(app, tx, &thread, &path),
         }

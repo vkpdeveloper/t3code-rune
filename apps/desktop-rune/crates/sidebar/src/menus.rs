@@ -189,7 +189,11 @@ pub fn new_thread_in_group(app: &App, group: &t3_store::ThreadGroup) -> MenuItem
     };
     let item = MenuItem::new(t(app, "New thread in group", &[])).icon(Icon::Plus);
     match destinations.as_slice() {
-        [] => item.disabled(true),
+        [] => item.disabled_because(t(
+            app,
+            "This group needs a connected project where you can start threads and use groups.",
+            &[],
+        )),
         [(environment, project)] => item.on_select(start(environment, &project.id)),
         [(first, _), ..] => {
             let several = destinations.iter().any(|(environment, _)| environment != first);

@@ -142,7 +142,10 @@ pub fn switches(app: &App, target: &Target, row_now: &Row, name: &str, on: &Enab
     // Turning a provider off stays possible when the policy refuses turning it on.
     let refused =
         (!on.enabled).then(|| policy::enable_denial(app, &target.env, row_now.driver())).flatten();
-    let denial = on.denial.clone().or(refused);
+    let denial =
+        on.denial.clone().or(refused).or_else(|| {
+            (row_now.driver() == "grok").then(|| t!(app, "Not available in this build."))
+        });
     let to = target.clone();
     let toggle = Toggle::new(
         target.key("enabled"),
@@ -151,13 +154,9 @@ pub fn switches(app: &App, target: &Target, row_now: &Row, name: &str, on: &Enab
     )
     .mixed(on.mixed)
     .hide_label()
-    .disabled(denial.is_some() || row_now.driver() == "grok")
+    .disabled_because(denial)
     .on_change(move |app, on, tx| scoped::switch(app, tx, &to, Some(on)))
     .switch(app);
-    let toggle = match denial {
-        Some(why) => el().help(why).child(toggle),
-        None => toggle,
-    };
     let own = on.overridden.then(|| {
         let to = target.clone();
         let label = t!(app, "Reset {provider} enablement to default", provider = name);

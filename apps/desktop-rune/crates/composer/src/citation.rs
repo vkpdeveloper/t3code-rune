@@ -11,6 +11,7 @@ use t3_ui::{Button, ButtonSize, Popover, font, text_area};
 use crate::{Composer, focus, input, send, view};
 
 const COMMENT: &str = "citation-comment";
+const COMMENT_LIMIT: usize = 8000;
 const FIELD: &str = "citation-field";
 
 #[derive(Default)]
@@ -89,7 +90,7 @@ fn save(app: &mut App, tx: &mut Tx, send_now: bool) {
     let Some(thread) = editor.owner.clone() else { return };
     let Some(mut quote) = Citation::parse(&editor.source) else { return };
     let comment = editor.edit.text.trim();
-    if comment.encode_utf16().count() > 8000 {
+    if comment.encode_utf16().count() > COMMENT_LIMIT {
         return;
     }
     quote.comment = comment.to_owned();
@@ -135,7 +136,8 @@ pub fn draw(app: &App, thread: &ThreadRef) {
                 })
                 .build(&app.kit)
                 .key(FIELD);
-            let too_long = editor.edit.text.trim().encode_utf16().count() > 8000;
+            let used = editor.edit.text.trim().encode_utf16().count();
+            let too_long = used > COMMENT_LIMIT;
             let cancel = Button::new(t(app, "Cancel", &[]))
                 .ghost()
                 .size(ButtonSize::Sm)
@@ -149,9 +151,13 @@ pub fn draw(app: &App, thread: &ThreadRef) {
                 .primary()
                 .size(ButtonSize::Sm)
                 .key("save-citation")
-                .disabled(too_long)
-                .on_press(|app, tx| save(app, tx, false))
-                .build(app);
+                .on_press(|app, tx| save(app, tx, false));
+            let save = if too_long {
+                save.disabled(true).tooltip(t(app, "Shorten the comment to save it.", &[]))
+            } else {
+                save
+            }
+            .build(app);
             let (read, write) = (editor.recording.clone(), editor.recording.clone());
             let project = app
                 .get::<t3_store::Store>()
@@ -178,6 +184,12 @@ pub fn draw(app: &App, thread: &ThreadRef) {
                 .gap(6.0)
                 .items_center()
                 .justify_end()
+                .child(
+                    text(format!("{used} / {COMMENT_LIMIT}"))
+                        .font(font::SMALL)
+                        .color(if too_long { app.colors.error } else { app.colors.text_muted })
+                        .grow(1.0),
+                )
                 .children(microphone)
                 .child(cancel)
                 .child(save);
