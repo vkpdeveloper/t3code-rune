@@ -101,6 +101,13 @@ impl MenuItem {
         self
     }
 
+    pub fn disabled_reason(self, reason: Option<String>) -> Self {
+        match reason {
+            Some(why) => self.disabled_because(why),
+            None => self,
+        }
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled.then_some(None);
         self

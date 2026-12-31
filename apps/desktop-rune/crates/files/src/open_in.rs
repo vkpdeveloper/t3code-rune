@@ -358,7 +358,11 @@ pub fn control(app: &App, key: &str, target: &Target) -> El {
         Some(editor) => editor.mark(app, 14.0),
         None => icon(Icon::SquareArrowOutUpRight, 14.0).color(app.colors.text_muted),
     };
+    let blocked = preferred.is_none_or(|editor| !can_open(app, target, editor));
     let tip = match preferred {
+        Some(_) if blocked => {
+            t(app, "This machine cannot reveal files. Choose an editor instead.", &[])
+        }
         Some(editor) => t3_prefs::t!(app, "Open in {editor}", editor = editor.name(app)),
         None => t(app, "No installed editors found", &[]),
     };
@@ -374,12 +378,16 @@ pub fn control(app: &App, key: &str, target: &Target) -> El {
         .key("open-in")
         .lead_el(mark)
         .tooltip(tip)
-        .shortcut(keys::label(app, COMMAND).unwrap_or_default())
-        .disabled(preferred.is_none_or(|editor| !can_open(app, target, editor)))
+        .disabled(blocked)
         .on_press(move |app, tx| {
             open_preferred(app, tx, &opened);
-        })
-        .build(app);
+        });
+    let main = if let Some(keys) = keys::label(app, COMMAND).filter(|_| !blocked) {
+        main.shortcut(keys)
+    } else {
+        main
+    }
+    .build(app);
     let chevron = quiet(Icon::ChevronDown, t(app, "Choose editor", &[]))
         .lead_el(icon(Icon::ChevronDown, 12.0).color(app.colors.text_faint))
         .build(app)

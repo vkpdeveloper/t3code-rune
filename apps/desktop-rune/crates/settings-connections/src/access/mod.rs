@@ -111,12 +111,17 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     match (shown.as_slice(), chosen) {
         ([], Some(_)) if !envs.is_empty() => page.child(gone(app)),
         ([], _) => page.child(nothing(app)),
-        ([env], _) => page
+        ([env], _) => {
+            page.children((env.scopes.is_some() && !env.can_write).then(|| {
+                crate::note(
+                    app,
+                    t(app, "Read-only. You need permission to manage access on this machine.", &[]),
+                )
+            }))
             .child(clients::view(app, cx, &shown, &rows))
             .children(approvals::section(app, env, now))
-            .child(
-                col().key("connections-environment").w_full().child(environment::view(app, env)),
-            ),
+            .child(col().key("connections-environment").w_full().child(environment::view(app, env)))
+        }
         _ => {
             page.child(clients::view(app, cx, &shown, &rows)).child(settings::view(app, cx, &shown))
         }

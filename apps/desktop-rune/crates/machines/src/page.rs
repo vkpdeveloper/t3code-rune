@@ -75,11 +75,13 @@ fn header(app: &App, cx: &Cx<App>) -> El {
             .item(MenuItem::new(t!(app, "T3 Code server")).on_select(|app, tx| {
                 app.emit(tx, Navigate(Route::Settings("connections")));
             }))
-            .item(
-                MenuItem::new(t!(app, "SSH machine"))
-                    .disabled(!add::can_add(app))
-                    .on_select(add::start),
-            )
+            .item({
+                let ssh = MenuItem::new(t!(app, "SSH machine"));
+                match add::blocked(app) {
+                    Some(why) => ssh.disabled_because(why),
+                    None => ssh.on_select(add::start),
+                }
+            })
     });
     let bar = row()
         .w_full()

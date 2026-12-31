@@ -11,6 +11,7 @@ impl App {
         match &self.route {
             Route::Thread(thread) => Some(thread.clone()),
             Route::Home => (self.try_get::<HomeThread>()?.0)(self),
+            Route::Page(_) => self.try_get::<PageThread>()?.0.clone(),
             _ => None,
         }
     }

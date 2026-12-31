@@ -19,6 +19,7 @@ fn entry(name: &str, created: i64, change: impl FnOnce(&mut Thread)) -> Entry {
         working: false,
         snoozed: false,
         returned: None,
+        groups_on: true,
     }
 }
 
@@ -188,6 +189,25 @@ fn groups_gather_above_lone_threads_and_join_a_pinned_member() {
     Arc::make_mut(&mut pin.shell).pinned_at = Some(Timestamp(1));
     let list = Setup::default().list(vec![in_group("b", 2, "g"), pin]);
     assert_eq!(keys(&list), ["group:Pinned:g", "a", "b"]);
+}
+
+#[test]
+fn threads_stand_alone_while_their_machine_has_groups_off() {
+    let off = |entry: Entry| Entry { groups_on: false, ..entry };
+    let mut busy = off(in_group("busy", 4, "g"));
+    busy.working = true;
+    let list = Setup::default().list(vec![
+        off(in_group("a", 1, "g")),
+        entry("lone", 2, |_| {}),
+        off(in_group("b", 3, "g")),
+        busy,
+    ]);
+    assert_eq!(keys(&list), ["b", "lone", "a", "shelf:Working"]);
+
+    // Another machine's members keep the group, and do not count the ones that left it.
+    let list = Setup::default().list(vec![off(in_group("a", 1, "g")), in_group("b", 2, "g")]);
+    assert_eq!(keys(&list), ["group:Active:g", "b", "a"]);
+    assert!(matches!(&list.rows[0].kind, Kind::Group(group) if !group.partial));
 }
 
 #[test]

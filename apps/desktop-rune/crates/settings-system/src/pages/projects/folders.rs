@@ -196,7 +196,11 @@ fn checkout(app: &App, member: &Member) -> Vec<El> {
             .lead(Icon::Plus)
             .kind(ButtonKind::GhostMuted)
             .size(ButtonSize::Sm)
-            .disabled(busy || folders.len() >= MOST_FOLDERS)
+            .disabled(busy)
+            .disabled_because(
+                (folders.len() >= MOST_FOLDERS)
+                    .then(|| t(app, "Remove a folder before adding another.", &[])),
+            )
             .on_press(move |app, tx| open(app, tx, &member))
             .build(app)
     };

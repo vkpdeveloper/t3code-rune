@@ -206,7 +206,13 @@ fn controls(app: &App, target: &Target, account: &Account, state: &State) -> Vec
     } else {
         let installed = account.install.as_ref().is_some_and(|i| i.installed_version.is_some());
         let known = account.install.is_some() && account.auth.is_some();
-        let can_start = known && (installed || state.can_install);
+        let reason = if !known {
+            Some(t!(app, "Waiting for Codex status."))
+        } else if !installed && !state.can_install {
+            Some(t!(app, "Install the Codex CLI on this machine first."))
+        } else {
+            None
+        };
         let connect = if account.pending {
             button("connect", "Setting up...", begin)
         } else if state.saved.is_empty() {
@@ -214,14 +220,15 @@ fn controls(app: &App, target: &Target, account: &Account, state: &State) -> Vec
         } else {
             button("connect", "Reconnect account", open_picker)
         };
-        buttons.push(connect.primary().disabled(busy || !can_start));
+        buttons.push(connect.primary().disabled(busy).disabled_because(reason.clone()));
         if !state.saved.is_empty() {
             let other =
                 |app: &mut App, tx: &mut Tx, to: &Target| set_up(app, tx, to, OTHER_ACCOUNT);
             buttons.push(
                 button("other", "Use a different account", other)
                     .ghost()
-                    .disabled(busy || !can_start),
+                    .disabled(busy)
+                    .disabled_because(reason),
             );
         }
         let existing = |app: &mut App, tx: &mut Tx, to: &Target| {

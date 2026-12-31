@@ -120,7 +120,19 @@ fn agent(scene: &Scene) -> Vec<MenuItem> {
     };
     let fix = if beside { "Fix findings in this thread" } else { "Fix findings in a thread" };
     let open = scene.detail.state == State::Open;
-    let ready = open && scene.pr.activity.get().is_some();
+    let fix = MenuItem::new(scene.t(fix)).icon(Icon::Wrench);
+    let fix = if !open {
+        fix.disabled_because(scene.t("Only available on open pull requests."))
+    } else if scene.pr.activity.get().is_none() {
+        let why = if scene.pr.activity.error.is_some() {
+            "Refresh to load pull request activity."
+        } else {
+            "Loading pull request activity…"
+        };
+        fix.disabled_because(scene.t(why))
+    } else {
+        fix.disabled(busy)
+    };
     let checkout = MenuItem::new(scene.t("Check out")).icon(Icon::GitBranch).submenu(|menu| {
         let to = |label: &str, icon: Icon, mode: Checkout| {
             MenuItem::new(scene.t(label)).icon(icon).disabled(busy).on_select(
@@ -137,15 +149,13 @@ fn agent(scene: &Scene) -> Vec<MenuItem> {
         checkout,
         hand("Ask a question", Icon::MessageCircleQuestion, prompt::ask),
         hand("Explain this PR", Icon::Eye, prompt::explain),
-        MenuItem::new(scene.t(fix)).icon(Icon::Wrench).disabled(busy || !ready).on_select(
-            scene.on(|app, tx, key| {
-                let activity = state::pr(app, key).and_then(|pr| pr.activity.value.clone());
-                let Some(activity) = activity else { return };
-                handoff::hand_off(app, tx, key, |detail, beside| {
-                    prompt::fix_all(detail, &activity, beside)
-                });
-            }),
-        ),
+        fix.on_select(scene.on(|app, tx, key| {
+            let activity = state::pr(app, key).and_then(|pr| pr.activity.value.clone());
+            let Some(activity) = activity else { return };
+            handoff::hand_off(app, tx, key, |detail, beside| {
+                prompt::fix_all(detail, &activity, beside)
+            });
+        })),
     ]
 }
 

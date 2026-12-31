@@ -340,13 +340,18 @@ impl Tools<'_> {
         let at = choices.iter().position(|(value, _)| Some(*value) == now);
         let values: Vec<&'static str> = choices.iter().map(|(value, _)| *value).collect();
         let thread = self.thread.clone();
-        Segmented::new(format!("tools-{key}"), &labels, at.unwrap_or(usize::MAX))
-            .disabled(self.live.controls_off() || now.is_none())
+        let why = self.live.setting_blocker(self.app, now.is_some());
+        let control = Segmented::new(format!("tools-{key}"), &labels, at.unwrap_or(usize::MAX))
+            .disabled(why.is_some())
             .on_change(move |app, index, _| {
                 let action = json!({ "type": action, "value": values[index] });
                 live::act(app, &thread, action, |_| {});
             })
-            .build(self.app)
+            .build(self.app);
+        match why {
+            Some(why) => control.help(why),
+            None => control,
+        }
     }
 
     fn select(
@@ -396,14 +401,22 @@ impl Tools<'_> {
 
     fn toggle(&self, label: &str, setting: &'static str, now: Option<bool>) -> El {
         let thread = self.thread.clone();
+        let why = self.live.setting_blocker(self.app, now.is_some());
         let toggle = Toggle::new(format!("tools-{setting}"), label, now.unwrap_or_default())
             .hide_label()
-            .disabled(self.live.controls_off() || now.is_none())
+            .disabled(why.is_some())
             .on_change(move |app, on, _| {
                 let action = json!({ "type": "setToggle", "setting": setting, "value": on });
                 live::act(app, &thread, action, |_| {});
             });
-        self.row(label, toggle.switch(self.app))
+        let toggle = toggle.switch(self.app);
+        self.row(
+            label,
+            match why {
+                Some(why) => toggle.help(why),
+                None => toggle,
+            },
+        )
     }
 
     fn settings(&self, ios: bool) -> El {
@@ -559,9 +572,18 @@ impl Tools<'_> {
             let action = json!({
                 "type": "setPermission", "appId": id, "permission": permission, "decision": decision,
             });
-            self.button(decision, label)
-                .disabled(self.live.controls_off() || id.is_empty())
-                .on_press(self.act(action))
+            let button = self.button(decision, label);
+            if id.is_empty() {
+                return button.disabled(true).tooltip(t(
+                    app,
+                    "Open an app or enter its App ID first.",
+                    &[],
+                ));
+            }
+            if let Some(why) = self.live.setting_blocker(app, true) {
+                return button.disabled(true).tooltip(why);
+            }
+            button.on_press(self.act(action))
         };
         let reset = t_in(app, "verb, resets the permission", "Reset", &[]);
         let decisions = row()

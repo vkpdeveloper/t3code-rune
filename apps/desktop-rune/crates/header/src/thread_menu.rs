@@ -124,12 +124,17 @@ pub fn fill(
                 .on_select(act(regenerate_title)),
         )
         .item(
-            MenuItem::new(say("Mark unread"))
-                .icon(Icon::MailOpen)
-                .disabled(thread.latest_run_completed_at.is_none())
-                .on_select(act(|app, tx, thread| {
-                    t3_store::mark_unread(app, tx, thread, report("Failed to mark thread unread"));
-                })),
+            {
+                let item = MenuItem::new(say("Mark unread")).icon(Icon::MailOpen);
+                if thread.latest_run_completed_at.is_none() {
+                    item.disabled_because(say("Wait for a turn to finish first."))
+                } else {
+                    item
+                }
+            }
+            .on_select(act(|app, tx, thread| {
+                t3_store::mark_unread(app, tx, thread, report("Failed to mark thread unread"));
+            })),
         )
         .maybe(t3_guest_share::can_share(app, &reference.environment).then(|| {
             MenuItem::new(say("Share with guest"))
@@ -140,27 +145,33 @@ pub fn fill(
         .item(auto_settle_item(app, reference, thread))
         .separator()
         .maybe(t3_machines::can_change_project(app, &reference.environment, thread).then(|| {
-            MenuItem::new(say("Move to project…"))
-                .icon(Icon::Folder)
-                .disabled(thread.is_working())
-                .on_select(act(t3_machines::open_change_project))
+            t3_sidebar_row::wait_for_turn(
+                app,
+                MenuItem::new(say("Move to project…")).icon(Icon::Folder),
+                thread.is_working(),
+            )
+            .on_select(act(t3_machines::open_change_project))
         }))
         .maybe(t3_machines::can_move(app, reference, thread).then(|| {
             // The server refuses to move a thread whose turn still runs.
-            MenuItem::new(say("Continue on another machine…"))
-                .icon(Icon::MonitorUp)
-                .disabled(thread.is_working())
-                .on_select(act(t3_machines::open_move))
+            t3_sidebar_row::wait_for_turn(
+                app,
+                MenuItem::new(say("Continue on another machine…")).icon(Icon::MonitorUp),
+                thread.is_working(),
+            )
+            .on_select(act(t3_machines::open_move))
         }))
         .item(copy_item(app, reference, thread))
     };
     let remove = |menu: Menu| {
         menu.separator()
             .item(
-                MenuItem::new(say("Archive thread"))
-                    .icon(Icon::Archive)
-                    .disabled(!thread.can_archive())
-                    .on_select(act(archive)),
+                t3_sidebar_row::wait_for_turn(
+                    app,
+                    MenuItem::new(say("Archive thread")).icon(Icon::Archive),
+                    !thread.can_archive(),
+                )
+                .on_select(act(archive)),
             )
             .item(MenuItem::new(say("Delete")).icon(Icon::Trash2).danger().on_select(act(delete)))
     };
@@ -196,8 +207,11 @@ fn snooze_item(app: &App, reference: &ThreadRef, thread: &Thread) -> MenuItem {
         });
     }
     let item = MenuItem::new(say("Snooze")).icon(Icon::Clock);
-    if !shell.is_some_and(|shell| shell.can_snooze(thread, now)) {
-        return item.disabled(true);
+    let Some(shell) = shell else {
+        return item.disabled_because(say("Waiting for thread details."));
+    };
+    if let Some(why) = shell.snooze_blocker(thread, now) {
+        return item.disabled_because(say(why));
     }
     let choices = snooze::choices(app, &reference.environment);
     item.submenu(|menu| {

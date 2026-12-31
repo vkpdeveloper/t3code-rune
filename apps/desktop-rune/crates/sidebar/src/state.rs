@@ -141,8 +141,14 @@ pub fn toggle(app: &mut App, tx: &mut Tx, key: &str) {
 
 fn stamp(app: &App) -> Stamp {
     let mut hasher = DefaultHasher::new();
-    // Scope identity already tracks every environment and shell revision.
-    (app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
+    // Scope identity already tracks every environment and shell revision, but not this setting.
+    let mut groups: Vec<_> = app
+        .get::<Store>()
+        .shells()
+        .map(|(id, _)| (id, t3_sidebar_row::shows_groups(app, id)))
+        .collect();
+    groups.sort_unstable();
+    (groups, app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
     Stamp { scope: t3_sidebar_chrome::scope(app), rest: hasher.finish() }
 }
 
@@ -183,6 +189,7 @@ fn gather(
     let mut until = sidebar.returns.next_deadline(now);
     let mut entries = Vec::new();
     for (environment, shell) in store.shells() {
+        let groups_on = t3_sidebar_row::shows_groups(app, environment);
         for thread in shell.threads() {
             if !scope.contains(environment, &thread.project_id) || !is_shown(store, thread) {
                 continue;
@@ -200,6 +207,7 @@ fn gather(
                 working: is_at_work(shell, thread) || sidebar.returns.is_waiting(&id, now),
                 returned: sidebar.returns.returned(&id, thread.active_order_at),
                 snoozed,
+                groups_on,
                 shell: thread.clone(),
                 thread: id,
             });
@@ -373,7 +381,7 @@ impl Returns {
                 || thread.latest_run_id != work.run
                 || thread.latest_run_quiet == Some(true)
                 || !thread.is_unread()
-                || thread.group.is_some()
+                || t3_sidebar_row::shown_group(app, environment, thread).is_some()
                 || shell.is_snoozed(thread, now)
                 || open == Some(id)
             {

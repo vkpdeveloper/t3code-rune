@@ -200,14 +200,20 @@ fn tracker_menu(app: &App, words: bool) -> Option<El> {
             .on_select(|app, tx| change_filters(app, tx, |it| it.host = None));
         menu.item(all).items(hosts.iter().map(|(kind, host, configured)| {
             let value = host.clone();
-            MenuItem::new(label(kind, host))
+            let item = MenuItem::new(label(kind, host))
                 .key(host.clone())
                 .lead(tracker_icon(app, kind, 14.0))
-                .radio(is_picked(host))
-                .disabled(!configured)
-                .on_select(move |app, tx| {
-                    change_filters(app, tx, |it| it.host = Some(value.clone()));
-                })
+                .radio(is_picked(host));
+            if !configured {
+                return item.detail(t(app, "Unavailable", &[])).disabled_because(t(
+                    app,
+                    "Configure this tracker in Source control settings first.",
+                    &[],
+                ));
+            }
+            item.on_select(move |app, tx| {
+                change_filters(app, tx, |it| it.host = Some(value.clone()));
+            })
         }))
     }))
 }

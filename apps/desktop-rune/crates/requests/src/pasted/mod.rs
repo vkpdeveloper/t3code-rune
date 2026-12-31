@@ -15,7 +15,7 @@ use rune_kit::Placement;
 use serde_json::json;
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t};
-use t3_store::{Id, is_secret_name, new_id, saved_secret_text, saved_secrets};
+use t3_store::{Id, new_id, saved_secret_text, saved_secrets};
 use t3_ui::{Button, ButtonKind, ButtonSize, FieldSize, Icon, Popover, Toast, font, icon, motion};
 
 use crate::state::Requests;
@@ -223,17 +223,24 @@ fn replace_existing(app: &mut App, tx: &mut Tx, target: &impl Target, id: &Id) {
     }
 }
 
-fn new_name(app: &App, target: &impl Target, details: &Details) -> Option<String> {
-    let (keys, edit) = target.draft(app)?;
-    let name = details.name.text.trim();
-    let taken = keys.taken(edit, name);
-    let good = is_secret_name(name) && detect::key(name).is_none() && !taken;
-    good.then(|| name.to_owned())
+fn rename_problem(app: &App, target: &impl Target, name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("Enter a key name.");
+    }
+    let Some((keys, edit)) = target.draft(app) else {
+        return Some("This draft is no longer available.");
+    };
+    add::problem(name, keys, edit)
 }
 
 fn rename(app: &mut App, tx: &mut Tx, target: &impl Target, id: &Id) {
     let details = app.get::<Requests>().key_details.as_ref().filter(|it| it.key == *id);
-    let Some(name) = details.and_then(|details| new_name(app, target, details)) else { return };
+    let Some(details) = details else { return };
+    let name = details.name.text.trim();
+    if rename_problem(app, target, name).is_some() {
+        return;
+    }
+    let name = name.to_owned();
     if let Some(keys) = target.keys_mut(app)
         && let Some(key) = keys.pending.iter_mut().find(|key| key.id == *id)
     {
@@ -260,9 +267,15 @@ pub fn row_of_keys(app: &App, target: &impl Target) -> El {
             .key("secure-keys")
             .primary()
             .size(ButtonSize::Sm)
-            .disabled(!twice.is_empty() || !can_store(app, target.thread()))
             .busy(busy)
             .on_press(move |app, tx| secure(app, tx, &of));
+        let button = if !can_store(app, target.thread()) {
+            button.disabled(true).tooltip(t(app, "This server cannot store pasted keys.", &[]))
+        } else if !twice.is_empty() {
+            button.disabled(true).tooltip(t(app, "Resolve duplicate key names first.", &[]))
+        } else {
+            button
+        };
         row()
             .key("keys")
             .w_full()
@@ -330,7 +343,9 @@ fn details<T: Target>(app: &App, target: &T, key: &PastedKey, twice: bool) -> El
             .child(small(warning).color(c.text))
             .child(buttons.child(back.build(app)).child(go.build(app)));
     }
-    let renamed = shown.name.text.trim() != key.name;
+    let name = shown.name.text.trim();
+    let renamed = name != key.name;
+    let problem = if renamed { rename_problem(app, target, name) } else { None };
     let field = t3_ui::input(&shown.name, t(app, "Key name", &[]), FieldSize::Sm)
         .on_edit_opt(|app: &mut App| {
             app.get_mut::<Requests>().key_details.as_mut().map(|it| &mut it.name)
@@ -340,7 +355,7 @@ fn details<T: Target>(app: &App, target: &T, key: &PastedKey, twice: bool) -> El
         .key("key-name");
     let rename = renamed.then(|| {
         button("Rename", ButtonKind::Outline)
-            .disabled(new_name(app, target, shown).is_none())
+            .disabled(problem.is_some())
             .on_press(act(rename))
             .build(app)
     });
@@ -384,6 +399,7 @@ fn details<T: Target>(app: &App, target: &T, key: &PastedKey, twice: bool) -> El
     let plain = plain.on_press(|app, tx| confirm(app, tx, true));
     content
         .child(row().w_full().gap(8.0).items_center().child(field).children(rename))
+        .children(problem.map(|why| small(why).color(c.error)))
         .child(row().w_full().gap(8.0).items_center().child(value).child(eye.build(app)))
         .children(twice)
         .child(small(note).color(c.text_muted))

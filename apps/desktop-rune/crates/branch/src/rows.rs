@@ -49,14 +49,14 @@ pub(crate) struct Row {
     pub lead: Option<Lead>,
     pub note: Option<String>,
     pub selected: bool,
-    pub disabled: bool,
+    pub disabled_reason: Option<&'static str>,
     pub act: Act,
 }
 
 impl Row {
     fn new(key: impl Into<String>, label: String, lead: Lead, act: Act) -> Self {
         let (key, lead) = (key.into(), Some(lead));
-        Self { key, label, lead, note: None, selected: false, disabled: false, act }
+        Self { key, label, lead, note: None, selected: false, disabled_reason: None, act }
     }
 }
 
@@ -89,10 +89,10 @@ pub(crate) fn column(app: &App, place: &Place, column: Column, query: &str) -> V
 }
 
 fn modes(app: &App, place: &Place) -> Vec<Row> {
-    let locked = place.mode_locked();
+    let disabled_reason = place.mode_lock();
     let mode = |key: &str, label, icon, mode| Row {
         selected: place.starts_worktree() == (mode == Mode::Worktree),
-        disabled: locked,
+        disabled_reason,
         ..Row::new(key, label, Lead::Icon(icon), Act::Mode(mode))
     };
     let folder = if place.worktree.is_some() { Icon::FolderGit } else { Icon::Folder };
@@ -134,7 +134,7 @@ pub(crate) fn refs(app: &App, place: &Place, query: &str) -> Vec<Row> {
         Row {
             note: badge(app, place, item),
             selected: shown.as_ref() == Some(&item.name),
-            disabled: actions::is_blocked(app, place, item),
+            disabled_reason: actions::ref_lock(app, place, item),
             ..Row::new(
                 format!("{kind}:{}", item.name),
                 item.name.clone(),
@@ -183,7 +183,7 @@ pub(crate) fn cycle_host(app: &mut App, tx: &mut Tx) {
         .into_iter()
         .filter_map(|row| match row.act {
             Act::Machine(id, project)
-                if !row.disabled
+                if row.disabled_reason.is_none()
                     && (&id == place.environment() || app.environments.contains_key(&id)) =>
             {
                 Some((id, project))
@@ -206,8 +206,15 @@ fn machines(app: &App, place: &Place) -> Vec<Row> {
     let balanced = can_balance && place.draft.is_some_and(|it| it.machine != Machine::Picked);
     let row = |(environment, project): (&EnvironmentId, Option<&Arc<Project>>)| Row {
         selected: !balanced && environment == place.environment(),
-        disabled: place.started
-            || ((place.server.is_some() || kept) && environment != place.environment()),
+        disabled_reason: if place.started {
+            Some("This thread has already started.")
+        } else if environment == place.environment() {
+            None
+        } else if place.server.is_some() {
+            Some("This thread already exists on the current machine.")
+        } else {
+            kept
+        },
         ..Row::new(
             &**environment,
             place::machine_label(app, environment),
@@ -223,7 +230,7 @@ fn machines(app: &App, place: &Place) -> Vec<Row> {
     let add = place::can_add_to_machine(app, place).then(|| {
         let label = t(app, "Add to another machine", &[]);
         let row = Row::new("add-to-machine", label, Lead::Icon(Icon::Plus), Act::AddToMachine);
-        Row { disabled: kept, ..row }
+        Row { disabled_reason: kept, ..row }
     });
     auto.into_iter().chain(all.into_iter().map(row)).chain(add).collect()
 }
@@ -260,6 +267,9 @@ fn projects(app: &App, place: &Place) -> Vec<Row> {
     groups.sort_by_key(|group| std::cmp::Reverse(group.latest));
     let kept = place::keeps_machine(app, place.thread);
     let pinned = place::keeps_project(app, place.thread);
+    let disabled_reason = |environment: &EnvironmentId, selected: bool| {
+        kept.filter(|_| environment != place.environment()).or(pinned.filter(|_| !selected))
+    };
     let row = |group: Group| {
         let here = |(environment, _): &&(&EnvironmentId, _)| *environment == place.environment();
         let is_own = |(environment, project): &&(&EnvironmentId, &std::sync::Arc<Project>)| {
@@ -274,17 +284,21 @@ fn projects(app: &App, place: &Place) -> Vec<Row> {
         let row = Row::new(key, project.title.to_string(), lead, act);
         Some(Row {
             selected: own.is_some(),
-            disabled: (kept && *environment != place.environment()) || (pinned && own.is_none()),
+            disabled_reason: disabled_reason(environment, own.is_some()),
             ..row
         })
     };
     let mut rows: Vec<Row> = groups.into_iter().filter_map(row).collect();
-    rows.extend(no_project(app, place));
+    rows.extend(no_project(app, place, disabled_reason));
     rows
 }
 
 /// The way back to a thread without a project: on this machine where it can, else the usual one.
-fn no_project(app: &App, place: &Place) -> Option<Row> {
+fn no_project(
+    app: &App,
+    place: &Place,
+    disabled_reason: impl FnOnce(&EnvironmentId, bool) -> Option<&'static str>,
+) -> Option<Row> {
     let own = place.environment();
     let primary = server::primary_environment(app);
     let others = app.environments.keys().filter(|id| server::has_scratch(app, id));
@@ -301,10 +315,10 @@ fn no_project(app: &App, place: &Place) -> Option<Row> {
         None => Act::Machine(environment.clone(), None),
     };
     let lead = Lead::Icon(Icon::MessageSquareDashed);
+    let selected = place.is_scratch(app);
     Some(Row {
-        selected: place.is_scratch(app),
-        disabled: (environment != own && place::keeps_machine(app, place.thread))
-            || (!place.is_scratch(app) && place::keeps_project(app, place.thread)),
+        selected,
+        disabled_reason: disabled_reason(environment, selected),
         ..Row::new("no-project", t(app, "No project", &[]), lead, act)
     })
 }
@@ -496,6 +510,86 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_lock_still_allows_local_projects_until_the_project_is_locked() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        crate::register(&mut app);
+        let shown = t3_store::fixtures::fill(&mut app);
+        let thread = ThreadRef { thread: "draft".into(), ..shown.long };
+        draft::begin_draft(&mut app, &mut Tx::default(), &thread, shown.project);
+        fill_machine(
+            &mut app,
+            "remote",
+            json!([{"id":"away", "title":"Away", "workspaceRoot":"/away"}]),
+        );
+        let reason = |app: &App, label: &str| {
+            let place = Place::of(app, &thread).unwrap();
+            projects(app, &place)
+                .into_iter()
+                .find(|row| row.label == label)
+                .unwrap()
+                .disabled_reason
+        };
+        crate::keep_machine_while(&mut app, |_, _| Some("Machine lock"));
+        assert_eq!(reason(&app, "Away"), Some("Machine lock"));
+        assert_eq!(reason(&app, "harbor"), None);
+        crate::keep_project_while(&mut app, |_, _| Some("Project lock"));
+        assert_eq!(reason(&app, "harbor"), Some("Project lock"));
+        assert_eq!(reason(&app, "atlas"), None);
+    }
+
+    #[test]
+    fn server_threads_explain_machine_and_checkout_locks() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        crate::register(&mut app);
+        let running = t3_store::fixtures::fill(&mut app).long;
+        let empty = ThreadRef { thread: "new".into(), ..running.clone() };
+        let tx = &mut Tx::default();
+        t3_store::fixtures::patch(&mut app, tx, "new", json!({"projectId":"atlas"}));
+        fill_machine(
+            &mut app,
+            "remote",
+            json!([{
+                "id":"clone", "title":"Atlas", "workspaceRoot":"/atlas",
+                "repositoryIdentity":{"canonicalKey":"github.com/acme/atlas"}
+            }]),
+        );
+        let place = Place::of(&app, &empty).unwrap();
+        let hosts = machines(&app, &place);
+        assert_eq!(hosts.iter().find(|row| row.selected).unwrap().disabled_reason, None);
+        assert_eq!(
+            hosts.iter().find(|row| row.key == "remote").unwrap().disabled_reason,
+            Some("This thread already exists on the current machine.")
+        );
+        assert!(modes(&app, &place).iter().all(|row| row.disabled_reason.is_none()));
+
+        t3_store::fixtures::patch(&mut app, tx, "new", json!({"worktreePath":"/tree"}));
+        let place = Place::of(&app, &empty).unwrap();
+        assert_eq!(
+            modes(&app, &place)[0].disabled_reason,
+            Some("This thread already has a worktree.")
+        );
+
+        let place = Place::of(&app, &running).unwrap();
+        assert!(
+            machines(&app, &place)
+                .iter()
+                .all(|row| row.disabled_reason == Some("This thread has already started."))
+        );
+        assert_eq!(
+            modes(&app, &place)[0].disabled_reason,
+            Some("You can’t change checkout mode after the thread starts.")
+        );
+        let base = Ref { is_default: true, ..Ref::default() };
+        assert_eq!(
+            actions::ref_lock(&app, &place, &base),
+            Some("Stop the current turn to switch worktrees.")
+        );
+        assert_eq!(actions::ref_lock(&app, &place, &Ref::default()), None);
+    }
+
+    #[test]
     fn only_a_local_checkout_that_differs_from_the_thread_warns_on_input() {
         use t3_store::fixtures;
         let mut app = App::default();
@@ -598,6 +692,11 @@ mod tests {
         assert_eq!(place::machines_to_add(&app, &on_atlas), [&EnvironmentId::from("new")]);
         // There is nothing to clone it from.
         assert_eq!(labels(&app, &on_notes), ["home"]);
+
+        crate::keep_machine_while(&mut app, |_, _| Some("Machine lock"));
+        let place = Place::of(&app, &on_atlas).unwrap();
+        assert_eq!(machines(&app, &place)[1].disabled_reason, Some("Machine lock"));
+        crate::keep_machine_while(&mut app, |_, _| None);
 
         fill_machine(&mut app, "new", json!([project("atlas-2", atlas)]));
         assert_eq!(labels(&app, &on_atlas), ["home", "new"]);

@@ -231,7 +231,7 @@ fn project_overrides(
     mut chain: El,
     env: &EnvironmentId,
     wire: &'static str,
-    locked: bool,
+    locked: Option<&str>,
 ) -> El {
     let overrides = &server::settings(app, env).project_settings_overrides;
     let mut entries: Vec<_> = overrides
@@ -249,7 +249,7 @@ fn project_overrides(
             .color(app.colors.text_muted)
             .grow(1.0);
         let mut header = row().w_full().items_center().gap(8.0).pt(8.0).child(label);
-        if entries.len() > 1 && !locked {
+        if entries.len() > 1 && locked.is_none() {
             let env = env.clone();
             let ids: Vec<_> = entries.iter().map(|(id, _, _)| (*id).clone()).collect();
             let reset = Button::new(t(app, "Reset all", &[]))
@@ -272,7 +272,7 @@ fn project_overrides(
         let reset = Button::new(t(app, "Reset", &[]))
             .key(format!("reset-{env}-{id}"))
             .size(ButtonSize::Xs)
-            .disabled(locked)
+            .disabled_because(locked.map(str::to_owned))
             .on_press(move |app, tx| server::clear_project_override(app, tx, &env, &id, wire))
             .build(app);
         chain = chain.child(row().w_full().gap(8.0).items_center().child(line).child(reset));
@@ -309,7 +309,7 @@ pub struct Setting<'a> {
     pub title: &'a str,
     pub wire: &'static str,
     pub targets: &'a Rc<[Target]>,
-    pub locked: bool,
+    pub locked: Option<&'a str>,
     pub mixed: bool,
     pub overrides: bool,
 }
@@ -323,10 +323,13 @@ pub fn source<T: 'static>(
     let Setting { id, title, wire, targets, locked, mixed, overrides } = setting;
     let key = format!("setting-source-{id}");
     Dialog::new(&key, title).width(468.0).build(app, |mut dialog| {
-        let locked = locked || !ready(app, targets, wire);
+        let locked = locked.map(str::to_owned).or_else(|| {
+            (!ready(app, targets, wire))
+                .then(|| t(app, "Wait for all environments to be ready.", &[]))
+        });
         for (i, target) in targets.iter().enumerate() {
             let mut chain = layers(app, target, wire).key(format!("layers-{i}"));
-            if !locked && mixed && targets.len() > 1 {
+            if locked.is_none() && mixed && targets.len() > 1 {
                 let all = targets.clone();
                 let from = target.clone();
                 let apply = Button::new(t(app, "Apply to all", &[]))
@@ -358,7 +361,7 @@ pub fn source<T: 'static>(
                 chain = chain.child(apply);
             }
             if target.project.is_none() && PROJECT_SETTINGS.contains(&wire) {
-                chain = project_overrides(app, chain, &target.environment, wire, locked);
+                chain = project_overrides(app, chain, &target.environment, wire, locked.as_deref());
             }
             dialog = dialog.child(chain);
         }

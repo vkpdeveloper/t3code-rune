@@ -235,7 +235,10 @@ fn filters(app: &App, filters: &[Filter]) -> El {
         .kind(ButtonKind::Outline)
         .size(ButtonSize::Sm)
         .lead(Icon::Plus)
-        .disabled(filters.len() >= MOST_FILTERS)
+        .disabled_because(
+            (filters.len() >= MOST_FILTERS)
+                .then(|| t(app, "Remove a filter before adding another.", &[])),
+        )
         .on_press(|app, tx| {
             if let Some(form) = form_mut(app) {
                 form.webhook.add_filter("", "equals", "");

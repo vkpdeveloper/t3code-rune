@@ -93,6 +93,19 @@ impl Live {
         }
     }
 
+    pub fn setting_blocker(&self, app: &App, supported: bool) -> Option<String> {
+        let why = if self.detail.is_none() {
+            "Waiting for device details."
+        } else if !supported {
+            "This device does not report this setting."
+        } else if self.acting {
+            "Wait for the current device action to finish."
+        } else {
+            return None;
+        };
+        Some(t(app, why, &[]))
+    }
+
     pub fn controls_off(&self) -> bool {
         self.acting || self.detail.is_none()
     }

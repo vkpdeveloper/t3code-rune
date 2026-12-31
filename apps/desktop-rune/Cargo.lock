@@ -5491,6 +5491,7 @@ dependencies = [
  "serde",
  "serde_json",
  "t3-attachments",
+ "t3-bots",
  "t3-branch",
  "t3-composer",
  "t3-composer-menus",

@@ -227,12 +227,23 @@ fn shown(app: &App, thread: &ThreadRef) -> Option<El> {
                 .kind(ButtonKind::Outline)
                 .size(ButtonSize::Sm)
                 .lead(Icon::RefreshCw)
-                .disabled(
-                    refreshing || permission(app, environment, "orchestration:read") != Some(true),
-                )
-                .on_press(move |app, tx| refresh(app, tx, &at))
-                .build(app)
-                .label(about("Refresh {provider} provider status"));
+                .disabled(refreshing)
+                .on_press(move |app, tx| refresh(app, tx, &at));
+            let refresh = match permission(app, environment, "orchestration:read") {
+                Some(true) => refresh,
+                Some(false) => refresh.disabled(true).tooltip(t(
+                    app,
+                    "You need read access to refresh provider status.",
+                    &[],
+                )),
+                None => refresh.disabled(true).tooltip(t(
+                    app,
+                    "Waiting for the connection and permissions.",
+                    &[],
+                )),
+            }
+            .build(app)
+            .label(about("Refresh {provider} provider status"));
             open.into_iter().chain([refresh]).collect()
         }
     };

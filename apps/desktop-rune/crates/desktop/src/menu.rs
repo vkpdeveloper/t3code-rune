@@ -183,7 +183,9 @@ fn can_run(app: &App, command: &str) -> bool {
     match command {
         "navigation.back" => app.modal.is_some() || chrome::can_go_back(app),
         "navigation.forward" => app.modal.is_some() || chrome::can_go_forward(app),
-        "terminal.toggle" | "rightPanel.toggle" | "diff.toggle" => app.workspace_thread().is_some(),
+        "terminal.toggle" | "rightPanel.toggle" => app.workspace_thread().is_some(),
+        // A bot's own details are where the changes would be.
+        "diff.toggle" => app.route != Route::Page("bots") && app.workspace_thread().is_some(),
         "threadPanel.toggle" | "preview.toggle" | "chat.find" => open.is_some(),
         "filePicker.toggle" | "projectSearch.toggle" => {
             matches!(app.route, Route::Home | Route::Thread(_))

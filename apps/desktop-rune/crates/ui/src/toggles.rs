@@ -38,6 +38,7 @@ pub struct Toggle {
     on: bool,
     mixed: bool,
     disabled: bool,
+    reason: Option<String>,
     hide_label: bool,
     description: Option<String>,
     change: Option<Change<bool>>,
@@ -51,6 +52,7 @@ impl Toggle {
             on,
             mixed: false,
             disabled: false,
+            reason: None,
             hide_label: false,
             description: None,
             change: None,
@@ -60,6 +62,12 @@ impl Toggle {
     /// The things it stands for disagree. Pressing it turns them all on.
     pub fn mixed(mut self, mixed: bool) -> Self {
         self.mixed = mixed;
+        self
+    }
+
+    /// Disable while a reason is present, keeping the explanation reachable by keyboard.
+    pub fn disabled_because(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
         self
     }
 
@@ -96,17 +104,18 @@ impl Toggle {
     pub fn switch(self, app: &App) -> El {
         let next = self.mixed || !self.on;
         let track = app.colors.accent.alpha(if self.mixed { 0.45 } else { 1.0 });
-        Switch::new(self.on || self.mixed)
+        let toggle = Switch::new(self.on || self.mixed)
             .key(self.key)
             .label(self.label)
             .hide_label()
             .flat()
             .track_on_color(track)
-            .disabled(self.disabled)
+            .disabled(self.disabled || self.reason.is_some())
             .on_toggle_tx(Self::handler(self.change, next))
             .build(&app.kit)
             // The track is 16 high, too little to hit easily.
-            .min_h(24.0)
+            .min_h(24.0);
+        crate::explain_disabled(toggle, self.reason)
     }
 
     pub fn checkbox(self, app: &App) -> El {
@@ -151,8 +160,8 @@ impl Toggle {
                 );
             line = line.child(words);
         }
-        if self.disabled {
-            return line.opacity(0.64);
+        if self.disabled || self.reason.is_some() {
+            return crate::explain_disabled(line.opacity(0.64), self.reason);
         }
         line.on_press(Self::handler(self.change, next))
     }

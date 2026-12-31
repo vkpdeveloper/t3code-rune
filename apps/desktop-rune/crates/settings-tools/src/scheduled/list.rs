@@ -35,7 +35,10 @@ fn sections(app: &App) -> Vec<(&'static str, El)> {
         return vec![("scheduled-tasks", SettingsSection::new(title).row(empty).build(app))];
     };
     let add = new_button(app, &environment);
-    let section = SettingsSection::new(title);
+    let mut section = SettingsSection::new(title);
+    if let Some(why) = super::operation_blocker(app, &environment) {
+        section = section.row(muted(app, t(app, why, &[])).px(16.0).py(10.0));
+    }
     let tasks = match feed(app, &environment) {
         None | Some(Load::Loading) => {
             let line = muted(app, t(app, "Loading scheduled tasks\u{2026}", &[]));

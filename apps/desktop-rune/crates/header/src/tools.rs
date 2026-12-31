@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rune::{Cx, El, Live, row};
-use t3_core::{App, ThreadRef};
+use t3_core::{App, Route, ThreadRef};
 use t3_files::open_in;
 use t3_prefs::t;
 use t3_store::{Project, ProjectScript};
@@ -175,7 +175,10 @@ fn more(
         let panel = t3_right_panel::is_open(app, reference);
         let menu = menu
             .placement(Placement::BottomEnd)
-            .item(toggle(Icon::SquareMenu, DETAILS, TOGGLE_DETAILS, details))
+            .maybe(
+                has_details(app)
+                    .then(|| toggle(Icon::SquareMenu, DETAILS, TOGGLE_DETAILS, details)),
+            )
             .item(toggle(Icon::PanelBottom, TERMINAL, TOGGLE_TERMINAL, t3_terminal::is_open(app)))
             .maybe(has_panel.then(|| toggle(Icon::PanelRight, PANEL, TOGGLE_PANEL, panel)))
             .separator();
@@ -203,6 +206,11 @@ pub fn details(app: &App, reference: &ThreadRef) -> El {
         .build(app)
 }
 
+/// The bots page has no card of details over the chat.
+fn has_details(app: &App) -> bool {
+    app.route != Route::Page("bots")
+}
+
 fn panels(app: &App, reference: &ThreadRef, has_panel: bool) -> El {
     let toggle = |icon: Icon, label: &str, command: &'static str, on: bool| {
         Button::icon(icon, t(app, label, &[]))
@@ -219,7 +227,7 @@ fn panels(app: &App, reference: &ThreadRef, has_panel: bool) -> El {
     let open = t3_right_panel::is_open(app, reference);
     row()
         .gap(GAP)
-        .child(details(app, reference))
+        .children(has_details(app).then(|| details(app, reference)))
         .child(toggle(Icon::PanelBottom, TERMINAL, TOGGLE_TERMINAL, t3_terminal::is_open(app)))
         .children(has_panel.then(|| toggle(Icon::PanelRight, PANEL, TOGGLE_PANEL, open)))
 }

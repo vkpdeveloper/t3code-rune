@@ -98,6 +98,7 @@ pub fn register(app: &mut App) {
     });
 
     app.insert(t3_right_panel::ButtonAbove(view::has_tools));
+    app.insert(t3_bots::ToolsAbove(view::has_tools));
     keys::when(app, "threadTabs", |app, _| is_on(app));
     app.command("tabs.new", new_tab);
     app.command("tabs.newIn", t3_palette::open_new_tab_in);

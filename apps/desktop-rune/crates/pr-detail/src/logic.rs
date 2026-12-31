@@ -349,16 +349,13 @@ pub fn can_react(detail: &Detail, comment: &Comment) -> bool {
             || Forge::from_kind(&detail.provider).reacts_to_reviews())
 }
 
-/// Layers a merge of this one takes with it, bottom first, or why none can.
-pub fn merge_scope(stack: &Stack, number: u64) -> (Vec<&Layer>, bool) {
+/// Layers a merge of this one takes with it, bottom first.
+pub fn merge_scope(stack: &Stack, number: u64) -> Vec<&Layer> {
     let upto = stack.layers.iter().position(|layer| layer.number == number);
-    let layers: Vec<&Layer> = stack.layers[..upto.map_or(0, |at| at + 1)]
+    stack.layers[..upto.map_or(0, |at| at + 1)]
         .iter()
         .filter(|layer| layer.state != State::Merged)
-        .collect();
-    let ready = !layers.is_empty()
-        && layers.iter().all(|it| it.head_sha.is_some() && it.state == State::Open && !it.is_draft);
-    (layers, ready)
+        .collect()
 }
 
 /// Text without the comments people hide in templates. None when nothing is left to read.

@@ -317,6 +317,10 @@ fn finish(app: &mut App, tx: &mut Tx) {
     }
     // Read before the moves change it.
     let group = joins.as_deref().and_then(|id| group_info(app, id));
+    // Its machine can turn groups off while a thread is held over one. Leave the thread as it was.
+    if joins.is_some() && group.is_none() {
+        return;
+    }
     if lift.from != section {
         leave(app, tx, &lift, section);
     }
@@ -402,14 +406,18 @@ fn write_order(
     }
 }
 
-fn group_of(app: &App, thread: &ThreadRef) -> Option<Id> {
-    app.get::<Store>().thread(thread)?.group.as_ref().map(|group| group.id.clone())
+pub fn group_of(app: &App, thread: &ThreadRef) -> Option<Id> {
+    let shell = app.get::<Store>().thread(thread)?;
+    t3_sidebar_row::shown_group(app, &thread.environment, shell).map(|group| group.id.clone())
 }
 
 /// A group as its members describe it, with the icon from whichever has one.
 pub fn group_info(app: &App, id: &str) -> Option<ThreadGroup> {
     let members = || {
-        let groups = app.get::<Store>().threads().filter_map(|(_, thread)| thread.group.as_ref());
+        let threads = app.get::<Store>().threads();
+        let groups = threads.filter_map(|(environment, thread)| {
+            t3_sidebar_row::shown_group(app, environment, thread)
+        });
         groups.filter(|group| &*group.id == id)
     };
     let mut group = members().next()?.clone();
