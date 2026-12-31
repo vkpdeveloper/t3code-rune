@@ -11,7 +11,7 @@ use rune::{
 use rune_kit::Placement;
 use t3_core::{App, ThreadRef};
 use t3_prefs::{t, t_in};
-use t3_ui::{FieldSize, Icon, MenuItem, Popover, Toggle, font, search_input};
+use t3_ui::{FieldSize, Icon, MenuItem, Popover, Toggle, font, keycaps, search_input};
 
 use crate::place::Place;
 use crate::rows::{self, Lead, Row};
@@ -45,6 +45,15 @@ impl Column {
             Column::Project => "branch-column-project",
             Column::Branch => "branch-column-branch",
             Column::Machine => "branch-column-machine",
+        }
+    }
+
+    /// What opens the picker at this column, or moves an open one to it.
+    fn command(self) -> &'static str {
+        match self {
+            Column::Project => "composer.workspace",
+            Column::Branch => "composer.branch",
+            Column::Machine => "composer.host",
         }
     }
 }
@@ -197,7 +206,8 @@ fn column_view(app: &App, place: &Place, column: Column, focused: bool, stacked:
         .px(8.0)
         .gap(8.0)
         .items_center()
-        .child(title.truncate().shrink().grow(1.0));
+        .child(title.truncate().shrink().grow(1.0))
+        .children(shortcut(app, column.command(), focused));
 
     let notes = match column {
         Column::Branch => branch_notes(app, place, query),
@@ -225,7 +235,16 @@ fn column_view(app: &App, place: &Place, column: Column, focused: bool, stacked:
         .child(ref_menu(app, column, list))
         .children(notes)
         .children(origin);
-    if stacked { part.w(280.0) } else { part.w(240.0) }
+    // "New worktree" shares its row with its keys and a check.
+    let wide = stacked || column == Column::Branch;
+    part.w(if wide { 280.0 } else { 240.0 })
+}
+
+/// The keys that run a command now, or nothing when it has none.
+fn shortcut(app: &App, command: &str, active: bool) -> Option<El> {
+    let caps = t3_prefs::keys::keycaps(app, command);
+    let rest = if active { 1.0 } else { 0.7 };
+    (!caps.is_empty()).then(|| keycaps(app, &caps.join("+")).opacity(rest))
 }
 
 /// The highlighted row: where the keys are, else the one in use.
@@ -308,6 +327,7 @@ fn row_view(app: &App, thread: &ThreadRef, item: &Row, active: bool, height: f32
     let words = item.note.as_ref().map(|words| {
         text(words.clone()).font(font::TINY).color(c.text_faint).truncate().max_w(110.0)
     });
+    let keys = item.command.and_then(|command| shortcut(app, command, active));
     let check = item.selected.then(|| t3_ui::icon(Icon::Check, 14.0).color(c.text_muted));
     let view = row()
         .h(height)
@@ -322,6 +342,7 @@ fn row_view(app: &App, thread: &ThreadRef, item: &Row, active: bool, height: f32
         .children(lead)
         .child(text(item.label.clone()).font(font::ROW).color(ink).truncate().shrink().grow(1.0))
         .children(words)
+        .children(keys)
         .children(check);
     if let Some(reason) = item.disabled_reason {
         return view.opacity(0.45).aria_disabled(true).help(t(app, reason, &[]));
@@ -555,23 +576,38 @@ fn search_key(app: &mut App, thread: &ThreadRef, event: &KeyEvent, tx: &mut Tx) 
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::time::Instant;
+
     use super::*;
-    use rune::{AppSpec, Env};
-    use serde_json::json;
+    use crate::Mode;
+    use rune::{AppSpec, Chord, Env, Mods, Runtime};
+    use serde_json::{Value, json};
+    use t3_core::Environment;
     use t3_store::fixtures::fill_machine;
 
-    #[test]
-    fn hovering_a_disabled_machine_explains_it_without_allowing_a_pick() {
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The picker of a new thread in Atlas, a project on the machines "home" and "remote".
+    fn stage(column: Column) -> (Runtime<App>, ThreadRef) {
         let size = (900.0, 600.0);
         let scene = rune::App::new(AppSpec::new("Picker", size, App::default, |app, cx| {
             let thread = app.get::<ThreadRef>();
             let body = col().w_full().h_full().justify_end().child(crate::toolbar(app, cx, thread));
             app.compose(body, cx)
-        }));
+        }))
+        .on_key_capture(t3_prefs::keys::on_key);
+        let handle = scene.handle();
         let mut rt = scene.headless_runtime(size, Env::default());
         let app = &mut rt.state;
+        app.handle = Some(handle);
         t3_ui::register(app);
         t3_store::register(app);
+        t3_prefs::register_in(app, &std::env::temp_dir().join(t3_store::new_id().as_ref()));
         crate::register(app);
         let project = json!([{
             "id": "atlas", "title": "Atlas", "workspaceRoot": "/atlas",
@@ -581,13 +617,113 @@ mod tests {
         fill_machine(app, "remote", project);
         let thread = ThreadRef { environment: "home".into(), thread: "draft".into() };
         app.insert(thread.clone());
-        crate::keep_machine_while(app, |_, _| Some("Pinned to home"));
+        app.route = t3_core::Route::Thread(thread.clone());
         let mut tx = Tx::default();
         crate::begin_draft(app, &mut tx, &thread, "atlas".into());
-        open_for(app, &mut tx, &thread, Some(Column::Machine));
-        for _ in 0..40 {
+        open_for(app, &mut tx, &thread, Some(column));
+        frames(&mut rt);
+        (rt, thread)
+    }
+
+    /// Connects "home" to a stand-in server with these shortcuts and no others.
+    fn connect(rt: &mut Runtime<App>, keybindings: Value) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            while let Ok(message) = socket.read() {
+                let Ok(request) = serde_json::from_slice::<Value>(&message.into_data()) else {
+                    continue;
+                };
+                if request["tag"] == "subscribeServerConfig" {
+                    let config = json!({
+                        "settings": { "botsEnabled": true }, "keybindings": keybindings,
+                    });
+                    let event = json!({ "version": 1, "type": "snapshot", "config": config });
+                    let chunk =
+                        json!({ "_tag": "Chunk", "requestId": request["id"], "values": [event] });
+                    let _ = socket.send(tungstenite::Message::text(chunk.to_string()));
+                }
+            }
+        });
+        let client = t3_rpc::Client::connect(&url, |_| {}).unwrap();
+        let (http_base, access_token) = (String::new(), String::new());
+        let machine = Environment { label: "home".into(), http_base, access_token, client };
+        rt.state.environments.insert("home".into(), machine);
+        rt.update(|app, tx| app.emit(tx, t3_core::intent::Connected("home".into())));
+        let started = Instant::now();
+        while !t3_prefs::server::is_loaded(&rt.state, "home") {
+            assert!(started.elapsed() < Duration::from_secs(10), "no config arrived");
             rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(2));
         }
+        frames(rt);
+    }
+
+    /// The words drawn on the same line as `label` in a column, left to right.
+    fn line(rt: &Runtime<App>, column: Column, label: &str) -> Vec<String> {
+        let all = rt.elements();
+        let inside = |outer: [f32; 4], [x, y, w, h]: [f32; 4]| {
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            x >= outer[0] && x <= outer[0] + outer[2] && y >= outer[1] && y <= outer[1] + outer[3]
+        };
+        let place = all.iter().find(|it| it.key.as_deref() == Some(column.key())).unwrap().rect;
+        let texts = || all.iter().filter(|it| it.text.is_some() && inside(place, it.rect));
+        let at = texts().find(|it| it.text.as_deref() == Some(label)).unwrap().rect;
+        let row = [place[0], at[1], place[2], at[3]];
+        let mut words: Vec<_> = texts().filter(|it| inside(row, it.rect)).collect();
+        words.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        words.into_iter().filter_map(|it| it.text.clone()).collect()
+    }
+
+    #[test]
+    fn shortcuts_follow_the_users_bindings_and_removed_ones_show_nothing() {
+        let (mut rt, _) = stage(Column::Project);
+        let rule = |command: &str, key: &str| json!({ "command": command, "shortcut": { "key": key, "altKey": true } });
+        let alt = Chord::parse("alt+j").unwrap().keycaps_on(rune::KeyPlatform::current());
+        let alt = alt[0].as_str();
+        connect(&mut rt, json!([rule("composer.host", "j"), rule("composer.toggleWorktree", "y")]));
+        assert_eq!(line(&rt, Column::Project, "Project"), ["Project"]);
+        assert_eq!(line(&rt, Column::Branch, "Branch"), ["Branch"]);
+        assert_eq!(line(&rt, Column::Machine, "Machine"), ["Machine", alt, "J"]);
+        assert_eq!(line(&rt, Column::Branch, "New worktree"), ["New worktree", alt, "Y"]);
+        assert_eq!(line(&rt, Column::Branch, "Current checkout"), ["Current checkout"]);
+    }
+
+    #[test]
+    fn shortcuts_work_while_the_picker_is_open() {
+        let (mut rt, thread) = stage(Column::Project);
+        let mac = cfg!(target_os = "macos");
+        let primary = Mods { cmd: true, ctrl: !mac, logo: mac, ..Mods::NONE };
+        let press = |rt: &mut Runtime<App>, key, mods| {
+            rt.key(KeyEvent { key, mods });
+            frames(rt);
+            assert!(is_open_for(&rt.state, &thread));
+            let picker = &rt.state.get::<Branches>().picker;
+            (picker.column, picker.typed.clone())
+        };
+        let shift = Mods { shift: true, ..primary };
+        let typed = press(&mut rt, Key::Text("a".into()), Mods::NONE);
+        assert_eq!(typed, (Column::Project, "a".into()));
+        for (key, column) in [('h', Column::Machine), ('g', Column::Branch), ('x', Column::Project)]
+        {
+            assert_eq!(press(&mut rt, Key::Command(key), shift), (column, String::new()));
+        }
+        for mode in [Mode::Worktree, Mode::Local] {
+            press(&mut rt, Key::Command('x'), Mods { alt: true, ..primary });
+            assert_eq!(crate::draft(&rt.state, &thread).unwrap().mode, mode);
+            let row =
+                rt.elements().into_iter().find(|it| it.text.as_deref() == Some("New worktree"));
+            assert!(!row.unwrap().text_cut, "the keys and the check leave room for the label");
+        }
+    }
+
+    #[test]
+    fn hovering_a_disabled_machine_explains_it_without_allowing_a_pick() {
+        let (mut rt, thread) = stage(Column::Machine);
+        crate::keep_machine_while(&mut rt.state, |_, _| Some("Pinned to home"));
+        rt.update(|_, tx| tx.animated());
+        frames(&mut rt);
         let remote = rt
             .elements()
             .into_iter()
@@ -597,9 +733,7 @@ mod tests {
         let [x, y, w, h] = remote.rect;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         rt.pointer_move(x, y);
-        for _ in 0..40 {
-            rt.frame(1.0 / 60.0);
-        }
+        frames(&mut rt);
         assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some("Pinned to home"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

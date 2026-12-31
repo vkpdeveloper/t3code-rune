@@ -48,6 +48,8 @@ pub(crate) struct Row {
     pub label: String,
     pub lead: Option<Lead>,
     pub note: Option<String>,
+    /// Its shortcut is shown on the row.
+    pub command: Option<&'static str>,
     pub selected: bool,
     pub disabled_reason: Option<&'static str>,
     pub act: Act,
@@ -56,7 +58,16 @@ pub(crate) struct Row {
 impl Row {
     fn new(key: impl Into<String>, label: String, lead: Lead, act: Act) -> Self {
         let (key, lead) = (key.into(), Some(lead));
-        Self { key, label, lead, note: None, selected: false, disabled_reason: None, act }
+        Self {
+            key,
+            label,
+            lead,
+            note: None,
+            command: None,
+            selected: false,
+            disabled_reason: None,
+            act,
+        }
     }
 }
 
@@ -96,8 +107,9 @@ fn modes(app: &App, place: &Place) -> Vec<Row> {
         ..Row::new(key, label, Lead::Icon(icon), Act::Mode(mode))
     };
     let folder = if place.worktree.is_some() { Icon::FolderGit } else { Icon::Folder };
+    let worktree = mode("worktree", t(app, "New worktree", &[]), Icon::FolderGit2, Mode::Worktree);
     let mut rows = vec![
-        mode("worktree", t(app, "New worktree", &[]), Icon::FolderGit2, Mode::Worktree),
+        Row { command: Some("composer.toggleWorktree"), ..worktree },
         mode("local", place.checkout_label(app), folder, Mode::Local),
     ];
     if let Some((branch, path)) = actions::previous_worktree(app, place) {
