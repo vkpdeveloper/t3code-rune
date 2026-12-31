@@ -6,7 +6,7 @@
 //! file work happens in order on one thread of its own.
 
 mod disk;
-pub(crate) use disk::replace;
+pub use disk::{file_name, replace};
 #[cfg(test)]
 mod tests;
 

@@ -13,9 +13,12 @@ mod items;
 mod limits;
 mod lineage;
 mod lineage_row;
+mod link_rows;
+mod links;
 mod live;
 mod machine;
 mod memory;
+mod page;
 mod prompts;
 mod pull_row;
 mod pulls;
@@ -38,6 +41,8 @@ pub fn register(app: &mut App) {
     t3_pr_detail::breakdown::register(app);
     app.insert_per_window::<state::Details>();
     memory::register(app);
+    // Before the card hears of a change, so that it finds the links already there.
+    links::register(app);
     app.fill(Slot::Overlay("thread-details"), card::overlay);
     app.command("threadPanel.toggle", |app, tx| {
         if let Route::Thread(thread) = app.route.clone() {

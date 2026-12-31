@@ -48,7 +48,7 @@ pub use live::{
     load_item, load_older, older_linked, open_linked, open_thread, read_via, transcript,
 };
 pub use model::*;
-pub use saved::{flush, keep_on_disk};
+pub use saved::{file_name, flush, keep_on_disk, replace as replace_file};
 pub use saved_secret::{SavedSecret, is_secret_name, saved_secret_text, saved_secrets};
 pub use shell::{Shell, is_background_work_refusal};
 pub use status::{ChildRequest, ThreadStatus};

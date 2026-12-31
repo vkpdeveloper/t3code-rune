@@ -5801,6 +5801,7 @@ dependencies = [
 name = "t3-thread-details"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "rune",
  "rune-kit",
  "serde",
@@ -5812,6 +5813,7 @@ dependencies = [
  "t3-core",
  "t3-files",
  "t3-images",
+ "t3-markdown",
  "t3-port-forward",
  "t3-pr-detail",
  "t3-prefs",
@@ -5821,6 +5823,8 @@ dependencies = [
  "t3-ui",
  "t3-workflows",
  "tungstenite",
+ "ureq",
+ "url",
 ]
 
 [[package]]

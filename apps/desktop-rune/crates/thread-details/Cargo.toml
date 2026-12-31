@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.23"
 rune = { workspace = true }
 rune-kit = { workspace = true }
 serde = { workspace = true }
@@ -17,11 +18,14 @@ t3-bots = { path = "../bots" }
 t3-composer-menus = { path = "../composer-menus" }
 t3-files = { path = "../files" }
 t3-images = { path = "../images" }
+t3-markdown = { path = "../markdown" }
 t3-port-forward = { path = "../port-forward" }
 t3-store = { path = "../store" }
 t3-ui = { path = "../ui" }
 t3-prefs = { path = "../prefs" }
 t3-workflows = { path = "../workflows" }
+ureq = "3"
+url = "2"
 
 # The scene answers the card's requests itself.
 [dev-dependencies]

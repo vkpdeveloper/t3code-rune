@@ -14,7 +14,7 @@ use crate::feed::{
     Checks, Folder, Host, IssueDetail, LocalServer, PullDetail, TaskFolder, Vcs, read, read_list,
 };
 use crate::state::{self, Details, state};
-use crate::{checks, issues, items, lineage, pulls, repositories, workspace};
+use crate::{checks, issues, items, lineage, links, pulls, repositories, workspace};
 
 const MINUTE: i64 = 60_000;
 
@@ -194,6 +194,9 @@ pub(crate) fn sync(app: &mut App) {
         if is_due {
             start(app, &thread, topic);
         }
+    }
+    if is_open && items::shows(app, "links") {
+        links::read_pages(app, &thread);
     }
     let ticks = is_open.then(|| lineage::next_tick(app, &thread, now)).flatten();
     wake_for(app, now, ticks);

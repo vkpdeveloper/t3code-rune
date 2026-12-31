@@ -146,7 +146,7 @@ impl Disk {
 
 /// Ids come from servers, so only plain characters stay as they are. Capitals do not, for disks
 /// that ignore case.
-fn file_name(id: &str) -> String {
+pub fn file_name(id: &str) -> String {
     let keep = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
     let escape =
         |byte| if keep(byte) { char::from(byte).to_string() } else { format!("%{byte:02x}") };
@@ -188,7 +188,8 @@ fn write(path: &Path, file: &impl Serialize, limit: usize) {
     report("save", path, replace(path, &text.bytes));
 }
 
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a file in one step, readable by this user only, with the folders it needs.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         let mut builder = DirBuilder::new();
         builder.recursive(true);

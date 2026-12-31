@@ -25,6 +25,10 @@ fn at(link: &IssueLink) -> IssueRef {
     }
 }
 
+pub(crate) fn addresses(app: &App, thread: &ThreadRef) -> impl Iterator<Item = String> {
+    links(app, thread).iter().map(|link| link.url.clone())
+}
+
 fn is_open_list(app: &App, thread: &ThreadRef) -> bool {
     is_unfolded(app, &fold(thread, "issues"), false)
 }
