@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use crate::model::{Project, Status, Thread};
+use crate::model::{Project, Status, Thread, VisibleMessage};
 use crate::next_revision;
 use crate::status::{ChildRequest, child_requests};
 use crate::wire::{Id, Timestamp, record};
@@ -81,6 +81,7 @@ pub(crate) enum ShellEvent {
     /// False when the thread now lives in the archive.
     Thread(u64, Box<Thread>, bool),
     Patched(u64, Id, Map<String, Value>),
+    Progress(u64, Id, Progress),
     ThreadRemoved(u64, Id),
     SnapshotRequired,
     /// Everything up to this place in the log has been sent.
@@ -183,6 +184,59 @@ fn index_threads(
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgressKind {
+    Counts,
+    Preview,
+}
+
+/// Frequent patches that cannot move a thread between runs or change a request.
+/// Decode on the socket thread. Mixed or malformed patches use the full record decoder.
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    items: Option<u64>,
+    visible: Option<u64>,
+    updated: Option<Timestamp>,
+    // Missing leaves the message alone, null clears it.
+    message: Option<Option<VisibleMessage>>,
+}
+
+impl Progress {
+    fn read(patch: &Map<String, Value>) -> Option<Self> {
+        let mut progress = Self::default();
+        for (key, value) in patch {
+            match key.as_str() {
+                "itemCount" => progress.items = Some(value.as_u64()?),
+                "visibleItemCount" => progress.visible = Some(value.as_u64()?),
+                "updatedAt" => progress.updated = Some(Timestamp::deserialize(value).ok()?),
+                "latestVisibleMessage" => progress.message = Some(Option::deserialize(value).ok()?),
+                _ => return None,
+            }
+        }
+        Some(progress)
+    }
+
+    fn apply(self, row: &mut Arc<Thread>) -> bool {
+        let items = self.items.unwrap_or(row.item_count);
+        let visible = self.visible.unwrap_or(row.visible_item_count);
+        let updated = self.updated.unwrap_or(row.updated_at);
+        if (items, visible, updated) == (row.item_count, row.visible_item_count, row.updated_at)
+            && self.message.as_ref().is_none_or(|msg| msg == &row.latest_visible_message)
+        {
+            return false;
+        }
+        let row = Arc::make_mut(row);
+        row.item_count = items;
+        row.visible_item_count = visible;
+        row.updated_at = updated;
+        if let Some(message) = self.message {
+            row.latest_visible_message = message;
+        }
+        row.revision = next_revision();
+        true
+    }
+}
+
 impl ShellEvent {
     pub(crate) fn read(mut value: Value) -> Option<Self> {
         let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
@@ -224,7 +278,10 @@ impl ShellEvent {
             "thread.patched" if active => {
                 let id = id("threadId")?;
                 let Value::Object(patch) = value.get_mut("patch")?.take() else { return None };
-                Self::Patched(sequence, id, patch)
+                match Progress::read(&patch) {
+                    Some(progress) => Self::Progress(sequence, id, progress),
+                    None => Self::Patched(sequence, id, patch),
+                }
             }
             "thread.patched" | "thread.removed" => Self::ThreadRemoved(sequence, id("threadId")?),
             "snapshot-required" => Self::SnapshotRequired,
@@ -480,12 +537,32 @@ impl Shell {
         Some(self.archived.as_ref()?.values())
     }
 
+    /// Even a cursor can confirm an optimistic change. Notify those immediately.
+    pub(crate) fn progress_kind(&self, events: &[ShellEvent]) -> Option<ProgressKind> {
+        if !self.overlays.is_empty() {
+            return None;
+        }
+        let mut kind = ProgressKind::Counts;
+        for event in events {
+            match event {
+                ShellEvent::Progress(_, _, patch) if patch.message.is_some() => {
+                    kind = ProgressKind::Preview;
+                }
+                ShellEvent::Progress(..) | ShellEvent::Cursor(_) => {}
+                _ => return None,
+            }
+        }
+        Some(kind)
+    }
+
     /// Takes in what arrived together. The server sends word of every event in its log, most of
     /// which change no row, so [`Shell::revision`] stays the same unless one did.
     pub(crate) fn apply(&mut self, events: impl IntoIterator<Item = ShellEvent>) -> Applied {
         let mut changed = false;
         let mut end = Applied::Yes;
+        let mut progress_only = self.overlays.is_empty();
         for event in events {
+            progress_only &= matches!(event, ShellEvent::Progress(..) | ShellEvent::Cursor(_));
             end = self.take(event, &mut changed);
             if end == Applied::Resync {
                 break;
@@ -493,7 +570,10 @@ impl Shell {
         }
         let caught_up =
             |it: &Overlay| it.sequence.is_some_and(|sequence| sequence <= self.sequence);
-        if changed || self.overlays.iter().any(caught_up) {
+        if changed && progress_only {
+            // Counts and previews cannot change ancestry or outstanding requests.
+            self.revision = next_revision();
+        } else if changed || self.overlays.iter().any(caught_up) {
             self.settle_overlays();
         }
         end
@@ -508,6 +588,7 @@ impl Shell {
             | ShellEvent::ProjectRemoved(sequence, _)
             | ShellEvent::Thread(sequence, ..)
             | ShellEvent::Patched(sequence, ..)
+            | ShellEvent::Progress(sequence, ..)
             | ShellEvent::ThreadRemoved(sequence, _) => *sequence,
         };
         if sequence <= self.sequence {
@@ -550,6 +631,10 @@ impl Shell {
                 if let Some(archived) = &mut self.archived {
                     *changed |= put!(archived, *thread);
                 }
+            }
+            ShellEvent::Progress(_, id, progress) => {
+                let Some(row) = self.threads.get_mut(&id) else { return Applied::Resync };
+                *changed |= progress.apply(row);
             }
             ShellEvent::Patched(_, id, patch) => {
                 let Some(old) = self.threads.get(&id) else { return Applied::Resync };

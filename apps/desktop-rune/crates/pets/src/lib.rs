@@ -37,6 +37,7 @@ pub fn register(app: &mut App) {
     app.insert(screen::Screen::default());
     bots::register(app);
     drift::register(app);
+    app.on::<t3_store::ShellProgress>(|app, tx, _| publisher::refresh(app, tx));
     app.on::<ShellChanged>(|app, tx, _| publisher::refresh(app, tx));
     app.on::<ClientSettingsChanged>(|app, tx, _| publisher::refresh(app, tx));
     app.on::<ServerSettingsChanged>(|app, tx, _| publisher::refresh(app, tx));

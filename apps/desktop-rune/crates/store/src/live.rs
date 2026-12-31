@@ -1,6 +1,7 @@
 //! Follows the servers' streams and fetches what they leave out. Decoding happens on the socket's
 //! thread; only finished records reach the UI thread.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rune::Tx;
@@ -12,7 +13,7 @@ use crate::detail::{
 };
 use crate::model::Item;
 use crate::saved::{self, Key};
-use crate::shell::{Applied, ShellEvent, read_archived};
+use crate::shell::{Applied, ProgressKind, ShellEvent, read_archived};
 use crate::wire::{Id, take_list};
 use crate::{DetailChanged, EnvironmentForgotten, ShellChanged, Store, detail, next_revision};
 
@@ -63,7 +64,7 @@ fn follow<T: Send + 'static>(
     method: &str,
     payload: Value,
     read: fn(Value) -> Option<T>,
-    on: impl Fn(&mut App, &mut Tx, u64, Update<T>) + Clone + Send + 'static,
+    on: impl Fn(&mut App, &mut Tx, u64, Update<T>) -> bool + Clone + Send + 'static,
 ) -> Option<Stream> {
     let client = &app.environments.get(environment)?.client;
     let handle = app.handle.clone()?;
@@ -74,7 +75,7 @@ fn follow<T: Send + 'static>(
             StreamEvent::End(end) => Err(end),
         };
         let on = on.clone();
-        handle.update(move |app: &mut App, tx: &mut Tx| on(app, tx, generation, update));
+        handle.update_if(move |app: &mut App, tx: &mut Tx| on(app, tx, generation, update));
     });
     Some(Stream { generation, _subscription: subscription })
 }
@@ -106,10 +107,7 @@ pub(crate) fn later(
     then: impl FnOnce(&mut App, &mut Tx) + Send + 'static,
 ) {
     if let Some(handle) = app.handle.clone() {
-        std::thread::spawn(move || {
-            std::thread::sleep(wait);
-            handle.update(then);
-        });
+        let _ = rune::task::spawn_after("store-retry", wait, move || handle.update(then));
     }
 }
 
@@ -130,6 +128,7 @@ pub(crate) fn connected(app: &mut App, environment: &EnvironmentId) {
 pub(crate) fn disconnected(app: &mut App, environment: &EnvironmentId) {
     let store = app.get_mut::<Store>();
     store.streams.remove(environment);
+    store.progress.changed.remove(environment);
     if let Some(view) = store.linked.as_mut().filter(|view| view.via == *environment) {
         view.stream = None;
         view.detail.state = DetailState::Stale;
@@ -153,6 +152,7 @@ pub fn forget_environment(app: &mut App, tx: &mut Tx, environment: &EnvironmentI
     }
     let store = app.get_mut::<Store>();
     store.streams.remove(environment);
+    store.progress.changed.remove(environment);
     store.environments.remove(environment);
     store.triage.forget(environment);
     store.details.retain(|thread, _| thread.environment != *environment);
@@ -165,7 +165,7 @@ pub fn forget_environment(app: &mut App, tx: &mut Tx, environment: &EnvironmentI
 fn follow_shell(app: &mut App, environment: &EnvironmentId) {
     let id = environment.clone();
     let on = move |app: &mut App, tx: &mut Tx, generation: u64, update: Update<ShellEvent>| {
-        on_shell(app, tx, &id, generation, update);
+        on_shell(app, tx, &id, generation, update)
     };
     let build = app.server_builds.get(environment).cloned();
     let Some(shell) = app.get_mut::<Store>().environments.get_mut(environment) else { return };
@@ -185,12 +185,12 @@ fn on_shell(
     environment: &EnvironmentId,
     generation: u64,
     update: Update<ShellEvent>,
-) {
+) -> bool {
     let store = app.get_mut::<Store>();
     if store.streams.get(environment).is_none_or(|stream| stream.generation != generation) {
-        return;
+        return false;
     }
-    let Some(shell) = store.environments.get_mut(environment) else { return };
+    let Some(shell) = store.environments.get_mut(environment) else { return false };
     match update {
         Ok(events) => {
             // A thread launched from here may be open before the server has it, and then the
@@ -202,6 +202,7 @@ fn on_shell(
                     && shell.thread(&thread.thread).is_none()
             });
             let mut awaited: Vec<_> = awaited.map(|(thread, _)| thread.clone()).collect();
+            let progress = shell.progress_kind(&events);
             let before = shell.revision();
             let loaded = shell.is_loaded();
             let synchronized =
@@ -227,14 +228,20 @@ fn on_shell(
             }
             if changed {
                 saved::save_later(app, Key::List(environment.clone()));
+                if !resync
+                    && let Some(kind) = progress
+                    && defer_progress(app, environment, kind)
+                {
+                    return false;
+                }
             } else if !synchronized && !resync {
-                return;
+                return false;
             }
         }
         // `Disconnected` follows and says so itself.
         Err(Err(RpcError::Disconnected(_))) => {
             shell.synchronized = false;
-            return;
+            return false;
         }
         Err(end) => {
             shell.set_stale();
@@ -252,7 +259,56 @@ fn on_shell(
             });
         }
     }
+    app.get_mut::<Store>().progress.changed.remove(environment);
     app.emit(tx, ShellChanged(environment.clone()));
+    true
+}
+
+/// Both timers drain the same set. A preview can bring a pending count forward
+/// without scheduling a separate timer for every machine.
+#[derive(Default)]
+pub(crate) struct PendingProgress {
+    changed: BTreeSet<EnvironmentId>,
+    counts: bool,
+    preview: bool,
+}
+
+impl PendingProgress {
+    fn scheduled(&mut self, kind: ProgressKind) -> &mut bool {
+        match kind {
+            ProgressKind::Counts => &mut self.counts,
+            ProgressKind::Preview => &mut self.preview,
+        }
+    }
+}
+
+/// Only sidebar notifications wait. The store already has every patch in wire
+/// order. Live conversation text is delivered independently by the detail stream.
+fn defer_progress(app: &mut App, environment: &EnvironmentId, kind: ProgressKind) -> bool {
+    let Some(handle) = app.handle.clone() else { return false };
+    let pending = &mut app.get_mut::<Store>().progress;
+    pending.changed.insert(environment.clone());
+    if *pending.scheduled(kind) {
+        return true;
+    }
+    let delay = match kind {
+        ProgressKind::Counts => Duration::from_millis(200),
+        ProgressKind::Preview => Duration::from_millis(8),
+    };
+    let timer = rune::task::spawn_after("shell-progress", delay, move || {
+        handle.update_if(move |app: &mut App, tx: &mut Tx| {
+            let pending = &mut app.get_mut::<Store>().progress;
+            *pending.scheduled(kind) = false;
+            let changed = std::mem::take(&mut pending.changed);
+            let redraw = !changed.is_empty();
+            if redraw {
+                app.emit(tx, crate::ShellProgress(changed));
+            }
+            redraw
+        });
+    });
+    *pending.scheduled(kind) = timer.is_ok();
+    timer.is_ok()
 }
 
 /// Starts following a conversation, or adds a view to one already followed. Pair each call with
@@ -356,6 +412,7 @@ fn follow_detail(app: &mut App, thread: &ThreadRef) {
     let id = thread.clone();
     let on = move |app: &mut App, tx: &mut Tx, generation: u64, update: Update<DetailEvent>| {
         on_detail(app, tx, &id, generation, update, requested_log.as_ref());
+        true
     };
     let stream = follow(app, server, method, payload, DetailEvent::read, on);
     if let Some(open) = app.get_mut::<Store>().details.get_mut(thread) {
@@ -392,6 +449,11 @@ fn on_detail(
                     }
                     other => other,
                 };
+                // The last text change and the run status often arrive together.
+                // An idle window can draw them in one frame. Input releases the hold.
+                if matches!(&event, DetailEvent::Delta(delta) if delta.done) {
+                    tx.hold_frame(Duration::from_millis(2));
+                }
                 open.detail.apply(event) == Applied::Resync
             });
             if open.detail.state == DetailState::Live {
@@ -743,7 +805,7 @@ pub fn open_linked(app: &mut App, via: EnvironmentId, target: ThreadRef) {
         payload,
         DetailEvent::read,
         move |app, tx, generation, update| {
-            let Some(view) = current_link(app, generation) else { return };
+            let Some(view) = current_link(app, generation) else { return false };
             match update {
                 Ok(events) => {
                     for event in events {
@@ -765,6 +827,7 @@ pub fn open_linked(app: &mut App, via: EnvironmentId, target: ThreadRef) {
                 }
             }
             tx.animated();
+            true
         },
     );
     // Keep the last readable snapshot during a retry, only for the exact same link.

@@ -141,10 +141,8 @@ pub fn toggle(app: &mut App, tx: &mut Tx, key: &str) {
 
 fn stamp(app: &App) -> Stamp {
     let mut hasher = DefaultHasher::new();
-    let mut shells: Vec<_> =
-        app.get::<Store>().shells().map(|(id, shell)| (id, shell.revision())).collect();
-    shells.sort_unstable();
-    (shells, app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
+    // Scope identity already tracks every environment and shell revision.
+    (app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
     Stamp { scope: t3_sidebar_chrome::scope(app), rest: hasher.finish() }
 }
 

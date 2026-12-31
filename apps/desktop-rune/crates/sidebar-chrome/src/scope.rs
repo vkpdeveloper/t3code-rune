@@ -24,7 +24,6 @@ struct Filter {
 }
 
 /// Everything a [`Scope`] is made from.
-#[derive(PartialEq)]
 struct Stamp {
     shells: Vec<(EnvironmentId, u64)>,
     mode: ProjectGrouping,
@@ -114,18 +113,27 @@ pub fn register(app: &mut App) {
 pub fn scope(app: &App) -> Rc<Scope> {
     let (filter, store) = (app.get::<Filter>(), app.get::<Store>());
     let settings = client::settings(app);
+    let primary = server::primary_environment(app);
+    if let Some((from, scope)) = &*filter.cache.borrow()
+        && from.mode == settings.sidebar_project_grouping_mode
+        && from.overrides == settings.sidebar_project_grouping_overrides
+        && from.sort == settings.sidebar_project_sort_order
+        && from.primary == primary
+        && from
+            .shells
+            .iter()
+            .map(|(id, rev)| (id, *rev))
+            .eq(store.shells().map(|(id, shell)| (id, shell.revision())))
+    {
+        return scope.clone();
+    }
     let stamp = Stamp {
         shells: store.shells().map(|(id, shell)| (id.clone(), shell.revision())).collect(),
         mode: settings.sidebar_project_grouping_mode,
         overrides: settings.sidebar_project_grouping_overrides.clone(),
         sort: settings.sidebar_project_sort_order,
-        primary: server::primary_environment(app),
+        primary,
     };
-    if let Some((from, scope)) = &*filter.cache.borrow()
-        && *from == stamp
-    {
-        return scope.clone();
-    }
     let rules =
         Rules { mode: stamp.mode, overrides: &stamp.overrides, primary: stamp.primary.as_deref() };
     let projects = store

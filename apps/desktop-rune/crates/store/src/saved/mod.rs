@@ -135,14 +135,23 @@ pub(crate) fn save_later(app: &mut App, key: Key) {
     }
 }
 
-fn wait(app: &App, key: Key) {
-    live::later(app, SAVE_AFTER, move |app, _| {
-        if is_working(app, &key) {
-            wait(app, key);
-        } else {
-            save_now(app, &key);
-        }
+fn wait(app: &mut App, key: Key) {
+    let Some(handle) = app.handle.clone() else { return };
+    // One shared timer for all machines. A disk write never needs a new frame.
+    let pending = key.clone();
+    let timer = rune::task::spawn_after("save-threads", SAVE_AFTER, move || {
+        handle.update_if(move |app: &mut App, _| {
+            if is_working(app, &key) {
+                wait(app, key);
+            } else {
+                save_now(app, &key);
+            }
+            false
+        });
     });
+    if timer.is_err() {
+        save_now(app, &pending);
+    }
 }
 
 /// A thread at work changes many times a second, so it is written once it rests, is closed or

@@ -34,16 +34,8 @@ pub fn list_row(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, laid: &Laid, in
     let below = gap(app, thread, it, laid.row(index + 1));
     let pane = ChatPane::of(app, thread);
     let timeline = pane.get::<Timeline>(app);
-    let streaming = match &it.kind {
-        RowKind::Assistant { item: id, .. } => app
-            .get::<Store>()
-            .timeline(thread)
-            .filter(|detail| detail.item(id).is_some_and(|item| item.is_streaming()))
-            .map(|detail| detail.revision),
-        _ => None,
-    };
-    // Rune keeps feathering a streaming row even in an instant transaction.
-    let snap = streaming.is_some() && streaming == timeline.snap_revision;
+    let streaming = matches!(&it.kind, RowKind::Assistant { item: id, .. }
+        if item(app, thread, id).is_some_and(|item| item.is_streaming()));
     let mark = (timeline.marked.as_ref() == Some(&it.key)).then(|| {
         el().key("mark")
             .pin(Some(-10.0), Some(-6.0), Some(-10.0), Some(below - 6.0))
@@ -56,10 +48,11 @@ pub fn list_row(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, laid: &Laid, in
         .w_full()
         .pb(below)
         .hover_group()
-        .streaming(streaming.is_some() && !snap)
         .children(mark)
         .child(draw(app, cx, thread, it));
-    if snap {
+    // An incoming reply already advances on each delta. Keep the viewport
+    // pinned to its actual height without animating between successive lines.
+    if streaming {
         whole.instant_changes()
     } else if timeline.arrived.contains(&it.key) {
         whole.transition(motion::rise())
