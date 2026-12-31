@@ -45,7 +45,7 @@ pub fn follow(app: &mut App, tx: &mut Tx, look: &std::rc::Rc<Look>, href: &str) 
         }
         let look = look.clone();
         let path = file.path.clone();
-        return crate::with_workspace_file(app, tx, thread, &path, move |app, tx| {
+        return crate::with_linked_file(app, tx, thread, &path, move |app, tx| {
             dispatch(app, tx, &look, target);
         });
     }
@@ -289,9 +289,6 @@ fn file_items(app: &App, thread: Option<ThreadRef>, file: FileLink, menu: Menu) 
     };
     let reveal = full.clone();
     let menu = match (thread, app.try_get::<FileMenu>()) {
-        (Some(_), _) if !paths::in_workspace(&relative) => {
-            menu.label(t(app, "The requested path is outside the workspace.", &[])).separator()
-        }
         (Some(thread), Some(actions)) => (actions.0)(app, &thread, &relative, file.line, menu),
         (Some(thread), None) if paths::is_absolute(&full) => menu
             .item(
@@ -309,7 +306,8 @@ fn file_items(app: &App, thread: Option<ThreadRef>, file: FileLink, menu: Menu) 
         .item(copy(t!(app, "Copy full path"), full))
 }
 
-fn reveal_file(app: &App, thread: &ThreadRef, path: &str) {
+/// Shows a file by its full path, wherever it is on the thread's machine.
+pub fn reveal_file(app: &App, thread: &ThreadRef, path: &str) {
     let how = json!({ "cwd": path, "editor": "file-manager", "position": {}, "reveal": true });
     let failed = t!(app, "Unable to reveal file");
     app.call(&thread.environment, "shell.openInEditor", how, move |app, tx, reply| match reply {
