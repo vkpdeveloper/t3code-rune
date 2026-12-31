@@ -1,5 +1,7 @@
 //! Icons in front of links, and pictures inside table cells.
 
+use std::rc::Rc;
+
 use rune::{Color, Cursor, El, InlineAlign, InlineBox, PointerPress, SurfaceFit, Tx, el, icon};
 use rune_kit::{InlineBoxItem, InlineDecorations, InlineTextCtx};
 use t3_core::App;
@@ -14,7 +16,7 @@ const SIZE: f32 = 14.0;
 const SPACE: f32 = 3.5;
 const THUMB: [f32; 2] = [180.0, 96.0];
 
-pub fn decorate(look: &Look, ctx: &InlineTextCtx<'_>, text: &str) -> InlineDecorations {
+pub fn decorate(look: &Rc<Look>, ctx: &InlineTextCtx<'_>, text: &str) -> InlineDecorations {
     let mut out = InlineDecorations::new();
     if ctx.heading_level().is_some() {
         let mark = el().key(place(&look.key, &slug(text))).size(1.0, 1.0);
@@ -96,12 +98,19 @@ fn site(look: &Look, url: &str) -> Option<El> {
     })
 }
 
-fn thumbnail(look: &Look, source: &str) -> Option<(InlineBox, El)> {
+fn thumbnail(look: &Rc<Look>, source: &str) -> Option<(InlineBox, El)> {
     let image = look.media.get(&look.picture_key(source))?;
     let [w, h] = image.size()?.map(|side| side.max(1) as f32);
     let scale = (THUMB[0] / w).min(THUMB[1] / h).min(1.0);
     let (w, h) = (w * scale, h * scale);
-    let picture = el().size(w, h).pixels(image.pixels()).radius(4.0);
+    let (look, source) = (look.clone(), source.to_owned());
+    // It takes the place of the link's words, and with them of what pressing them did.
+    let picture = el()
+        .size(w, h)
+        .pixels(image.pixels())
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
+        .on_press(move |app: &mut App, tx: &mut Tx| open::enlarge(app, tx, &look, &source, ""));
     Some((InlineBox::new(w, h).align(InlineAlign::TextCenter), picture))
 }
 
