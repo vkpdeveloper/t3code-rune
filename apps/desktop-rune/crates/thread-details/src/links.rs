@@ -29,7 +29,7 @@ pub(crate) struct Link {
     pub url: String,
     /// What the agent called it. None when it wrote only the address.
     words: Option<String>,
-    /// When the newest message with it began, and its place in that message.
+    /// When the newest message with it began, and its last place in that message.
     posted: (i64, usize),
     /// None until the page has answered.
     page: Option<Page>,
@@ -45,7 +45,7 @@ impl Link {
 
 #[derive(Default)]
 struct Known {
-    /// Newest first.
+    /// The newest message first, and of one message the last link first: that is often the result.
     links: Vec<Link>,
     /// The newest change to the thread's items that was looked at.
     revision: u64,
@@ -98,7 +98,7 @@ fn register_in(app: &mut App, folder: PathBuf) {
     app.on::<EnvironmentForgotten>(|app, _, forgotten| forget(app, &forgotten.0));
 }
 
-/// The thread's links, newest first.
+/// The thread's links, the last one posted first.
 pub(crate) fn of<'a>(app: &'a App, thread: &ThreadRef) -> &'a [Link] {
     app.get::<Links>().threads.get(thread).map_or(&[], |known| &known.links)
 }
@@ -156,7 +156,7 @@ fn remember(app: &mut App, thread: &ThreadRef) {
     }
 }
 
-/// Whether a message added or moved a link. One that is known moves up to its newest mention.
+/// Whether a message added or moved a link. One that is known moves up to its last mention.
 fn add(links: &mut Vec<Link>, began: i64, found: Vec<WebLink>) -> bool {
     let before = links.clone();
     for (place, link) in found.into_iter().enumerate() {
@@ -165,7 +165,7 @@ fn add(links: &mut Vec<Link>, began: i64, found: Vec<WebLink>) -> bool {
         let posted = (began, place);
         match links.iter_mut().find(|known| known.url == url) {
             Some(known) => {
-                if began > known.posted.0 {
+                if posted > known.posted {
                     known.posted = posted;
                     known.words = words.or(known.words.take());
                 }
@@ -173,7 +173,7 @@ fn add(links: &mut Vec<Link>, began: i64, found: Vec<WebLink>) -> bool {
             None => links.push(Link { url, words, posted, page: None }),
         }
     }
-    links.sort_by_key(|link| (Reverse(link.posted.0), link.posted.1));
+    links.sort_by_key(|link| Reverse(link.posted));
     *links != before
 }
 
@@ -321,7 +321,7 @@ mod tests {
             3,
             reply("Here: https://a.dev/report and https://b.dev", false),
         );
-        let both = [("a.dev", "https://a.dev/report"), ("b.dev", "https://b.dev/")];
+        let both = [("b.dev", "https://b.dev/"), ("a.dev", "https://a.dev/report")];
         let both = both.map(|(title, url)| (title.to_owned(), url.to_owned()));
         assert_eq!(shown(&app, &thread), both);
 
@@ -331,17 +331,34 @@ mod tests {
             &thread,
             "second",
             4,
-            reply("[B, again](https://b.dev/) https://b.dev", false),
+            reply("[A, again](https://a.dev/report) https://a.dev/report", false),
         );
-        let moved = [("B, again", "https://b.dev/"), ("a.dev", "https://a.dev/report")];
+        let moved = [("A, again", "https://a.dev/report"), ("b.dev", "https://b.dev/")];
         let moved = moved.map(|(title, url)| (title.to_owned(), url.to_owned()));
         assert_eq!(shown(&app, &thread), moved);
 
         // A message from before, as when older ones load, goes under them.
         put(&mut app, &thread, "older", 0, reply("[C](http://c.dev/) [B](https://b.dev/)", false));
         let urls: Vec<_> = of(&app, &thread).iter().map(|link| link.url.as_str()).collect();
-        assert_eq!(urls, ["https://b.dev/", "https://a.dev/report", "http://c.dev/"]);
-        assert_eq!(of(&app, &thread)[0].title(), "B, again");
+        assert_eq!(urls, ["https://a.dev/report", "https://b.dev/", "http://c.dev/"]);
+        assert_eq!(of(&app, &thread)[1].title(), "b.dev");
+    }
+
+    #[test]
+    fn a_link_counts_from_its_last_mention_in_a_message() {
+        let mut links = Vec::new();
+        let mut read = || {
+            let text = "[Report](https://a.dev/) from [B](https://b.dev/) and [C](https://c.dev/). \
+                        Again: https://a.dev/";
+            let is_new = add(&mut links, 1, web_links(text));
+            let urls: Vec<_> = links.iter().map(|link| link.url.clone()).collect();
+            assert_eq!(urls, ["https://a.dev/", "https://c.dev/", "https://b.dev/"]);
+            assert_eq!(links[0].title(), "Report");
+            is_new
+        };
+        assert!(read());
+        // Nothing to save when the same message is read once more, as after a restart.
+        assert!(!read());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The pages agents linked to in the thread, newest first.
+//! The pages agents linked to in the thread, the last one posted first.
 
 use rune::{El, PointerButton, SurfaceFit, Tx, col, el, row, text};
 use t3_core::{App, ThreadRef};
