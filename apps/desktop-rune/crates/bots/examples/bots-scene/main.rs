@@ -226,6 +226,38 @@ fn jump_buttons_follow_the_end_and_the_waiting_card() {
 }
 
 #[test]
+fn the_tabs_above_have_the_only_buttons() {
+    use std::time::{Duration, Instant};
+
+    let mut rt = chat_runtime((1280.0, 860.0), HOME);
+    let started = Instant::now();
+    while rt.find("bot-details").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(20), "waiting for the bot");
+        std::thread::sleep(Duration::from_millis(4));
+        rt.frame(0.016);
+    }
+    let handle = rt.state.handle.clone().unwrap();
+    let mut update = |change: fn(&mut App, &mut Tx)| {
+        handle.update(move |app, tx| {
+            change(app, tx);
+            tx.animated();
+        });
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        let details = t3_bots::details_open(&rt.state);
+        let shown = |key: &str| rt.find(key).is_some();
+        assert_eq!(details, Some(shown("bot-details-panel")));
+        (shown("bot-details"), shown("details-close"), details == Some(true))
+    };
+    // A window without tabs keeps its own.
+    assert_eq!(update(|_, _| {}), (true, true, true));
+    assert_eq!(update(|app, _| app.insert(t3_bots::ToolsAbove(|_| true))), (false, false, true));
+    assert_eq!(update(t3_bots::toggle_details), (false, false, false));
+    assert_eq!(update(t3_bots::toggle_details), (false, false, true));
+}
+
+#[test]
 fn a_draft_stays_with_its_bot_and_a_reply_names_its_message() {
     use rune::{Ime, Key, KeyEvent};
     use std::time::{Duration, Instant};

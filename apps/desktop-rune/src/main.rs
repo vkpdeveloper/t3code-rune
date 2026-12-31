@@ -161,6 +161,7 @@ fn window(app: &App, cx: &mut Cx<App>) -> El {
         Route::Thread(id) => {
             thread(app, cx).key(format!("thread:{}:{}", id.environment, id.thread))
         }
+        Route::Page("bots") => bots(app, cx),
         Route::Page(page) => slot(Slot::Page(page), cx),
         // Drawn over the page by `modal`.
         Route::Settings(_) => el(),
@@ -197,6 +198,18 @@ fn modal(app: &App, cx: &mut Cx<App>) -> El {
         }
         _ => el().absolute(0.0, 0.0).w_full().h_full(),
     }
+}
+
+/// A bot's chat has the terminal that every chat has.
+fn bots(app: &App, cx: &mut Cx<App>) -> El {
+    let slot = |slot: Slot, cx: &mut Cx<App>| app.slot(&slot, cx).unwrap_or_else(el);
+    let page = slot(Slot::Page("bots"), cx);
+    col()
+        .key("bots")
+        .w_full()
+        .h_full()
+        .child(col().w_full().grow(1.0).min_h(0.0).child(page))
+        .child(slot(Slot::Terminal, cx))
 }
 
 fn thread(app: &App, cx: &mut Cx<App>) -> El {
