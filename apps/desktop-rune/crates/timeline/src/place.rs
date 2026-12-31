@@ -104,7 +104,6 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
     // A pending first send can be on screen before the thread itself exists.
     let Some(detail) = app.get::<Store>().timeline(&thread) else { return };
     let cached = detail.is_loaded() && !matches!(detail.state, DetailState::Live);
-    let revision = detail.revision;
     let timeline = pane.get_mut::<Timeline>(app);
     let was_cached = std::mem::replace(&mut timeline.catching_up, cached);
     if let Some(before) = before
@@ -114,7 +113,6 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
             None => {
                 // Let stick_bottom settle the new layout without moving a detached reader.
                 timeline.arrived.clear();
-                timeline.snap_revision = Some(revision);
                 tx.instant();
             }
             Some(rows) if !rows.is_empty() => {
@@ -123,9 +121,6 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
             }
             _ => {}
         }
-    } else if cached || was_cached {
-        // Appending text can leave the row keys and even the cached layout unchanged.
-        timeline.snap_revision = Some(revision);
     }
     seek(app, tx, &thread, &after);
     if pane.get::<Timeline>(app).near_top {

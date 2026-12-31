@@ -33,6 +33,7 @@ pub struct Overview {
 pub fn register(app: &mut App) {
     app.insert(Due::default());
     if MAC {
+        app.on::<t3_store::ShellProgress>(|app, _, _| soon(app));
         app.on::<ShellChanged>(|app, _, _| soon(app));
         app.on::<LanguageChanged>(|app, _, _| soon(app));
     }

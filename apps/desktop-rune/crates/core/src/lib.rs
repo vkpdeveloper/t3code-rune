@@ -301,6 +301,20 @@ impl App {
         payload: Value,
         on: impl Fn(&mut App, &mut Tx, StreamEvent) + Send + Sync + 'static,
     ) -> Option<Subscription> {
+        self.subscribe_if(environment, method, payload, move |app, tx, event| {
+            on(app, tx, event);
+            true
+        })
+    }
+
+    /// Like [`Self::subscribe`], but the handler can skip a frame for ignored events.
+    pub fn subscribe_if(
+        &self,
+        environment: &str,
+        method: &str,
+        payload: Value,
+        on: impl Fn(&mut App, &mut Tx, StreamEvent) -> bool + Send + Sync + 'static,
+    ) -> Option<Subscription> {
         let client = &self.environments.get(environment)?.client;
         let handle = self.handle.clone()?;
         let on = Arc::new(on);
@@ -310,8 +324,8 @@ impl App {
             // Goes when the socket's thread lets go of this callback.
             let _ = &watched;
             let (on, window) = (Arc::clone(&on), window.clone());
-            handle.update(move |app: &mut App, tx: &mut Tx| {
-                app.within(window.as_ref(), |app| on(app, tx, event));
+            handle.update_if(move |app: &mut App, tx: &mut Tx| {
+                app.within(window.as_ref(), |app| on(app, tx, event))
             });
         }))
     }

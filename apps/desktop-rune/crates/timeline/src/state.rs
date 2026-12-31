@@ -67,8 +67,6 @@ pub struct Timeline {
     pub goal: Option<Goal>,
     /// The rows on screen predate the server's synchronization marker.
     pub catching_up: bool,
-    /// A catch-up commit lands even an answer that is still streaming.
-    pub snap_revision: Option<u64>,
     pub sync: Cell<crate::sync::Status>,
     /// The end is out of sight.
     pub far: bool,
@@ -116,7 +114,6 @@ impl Timeline {
         self.whole = 0..0;
         self.arrived.clear();
         self.catching_up = false;
-        self.snap_revision = None;
         self.sync.set(crate::sync::Status::Idle);
         self.marked = None;
         self.citation = None;

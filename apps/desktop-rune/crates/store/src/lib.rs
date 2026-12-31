@@ -15,7 +15,7 @@
 //! ```
 //!
 //! Every record has a `revision` that is unique across the store and changes with the record, so
-//! it can key a `rune::memo`. After each change the store emits [`ShellChanged`] or
+//! it can key a `rune::memo`. After each change the store emits [`ShellChanged`], [`ShellProgress`] or
 //! [`DetailChanged`], for features that act on news rather than draw it.
 
 mod commands;
@@ -30,7 +30,7 @@ mod shell;
 mod status;
 mod wire;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,8 +54,12 @@ pub use shell::{Shell, is_background_work_refusal};
 pub use status::{ChildRequest, ThreadStatus};
 pub use wire::{Id, Timestamp, new_id};
 
-/// An environment's projects or threads changed.
+/// An environment's projects or threads changed beyond ordinary streaming progress.
 pub struct ShellChanged(pub EnvironmentId);
+
+/// Only counts, timestamps or last-message previews changed. One event covers
+/// all machines in this frame without rerunning project and lifecycle handlers.
+pub struct ShellProgress(pub BTreeSet<EnvironmentId>);
 
 /// The user removed an environment, so what was kept of it on disk has to go.
 pub struct EnvironmentForgotten(pub EnvironmentId);
@@ -80,6 +84,7 @@ pub struct Store {
     /// Messages on their way, shown until the thread has them.
     sending: HashMap<ThreadRef, Vec<SendingMessage>>,
     streams: HashMap<EnvironmentId, live::Stream>,
+    progress: live::PendingProgress,
     lanes: lanes::Lanes,
     triage: commands::triage::Outbox,
     saved: saved::Saved,

@@ -312,6 +312,9 @@ fn the_thread_status_action_targets_the_open_thread() {
         let commands = after::connect(&mut rt.state, &thread);
         handle.update(move |app, tx| {
             app.emit(tx, Connected(thread.environment.clone()));
+            // Connecting marks the old list stale. The mock only handles commands,
+            // so supply the fresh snapshot before testing the status actions.
+            fixtures::fill(app);
             after::leave(app, tx, &thread, show);
             app.emit(tx, Navigate(Route::Thread(thread)));
         });

@@ -42,6 +42,28 @@ def rss(pid):
         return int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
 
 
+def desktop_stats(pid, suffix=""):
+    """Only the window process and its own threads. No child CPU or resident pages."""
+    proc = Path("/proc") / str(pid)
+    fields = {}
+    for name in ("status", "smaps_rollup"):
+        for line in (proc / name).read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in {"Threads", "Rss", "Pss", "Pss_File", "Private_Dirty", "Private_Clean"}:
+                fields[key] = int(value.split()[0])
+    # Linux MAKE_PROCESS_CPUCLOCK(pid, CPUCLOCK_SCHED), nanoseconds since launch.
+    cpu_ns = time.clock_gettime_ns((~pid << 3) | 2)
+    return {
+        f"desktop{suffix}_kib": fields["Rss"],
+        f"desktop_pss{suffix}_kib": fields["Pss"],
+        f"desktop_pss_file{suffix}_kib": fields["Pss_File"],
+        f"desktop_private{suffix}_kib": fields["Private_Clean"] + fields["Private_Dirty"],
+        f"desktop_private_dirty{suffix}_kib": fields["Private_Dirty"],
+        f"desktop_threads{suffix}": fields["Threads"],
+        f"desktop_cpu{suffix}_ms": round(cpu_ns / 1e6, 3),
+    }
+
+
 def opening(root, name, region, action):
     # Sample changes in the text itself. A small area keeps the capture cheap.
     # Sampling misses frames faster than the polling interval.
@@ -129,6 +151,10 @@ def seed_thread(state):
                 VALUES (?, ?, ?, ?, 'completed', ?, ?)""", (item["id"], selected, i, item["type"], now, json.dumps(item)))
             db.execute("""INSERT INTO orchestration_v2_turn_item_positions
                 (thread_id, turn_item_id, ordinal) VALUES (?, ?, ?)""", (selected, item["id"], i))
+    # The setup launch can cache an empty list at the same log sequence as
+    # this seed. Let the first restore fetch the actual rows from SQLite.
+    for cache in (state / "rune-threads").glob("*/list.json"):
+        cache.unlink()
     ui = state / "rune-ui-state.json"
     saved = json.loads(ui.read_text())
     saved["sidebar.openThread"] = [(state / "environment-id").read_text().strip(), selected]
@@ -191,7 +217,7 @@ def measure(program, home, screen, run, cycles, thread=False):
                 "title_ms": round(title * 1000, 1),
                 "server_ready_ms": round((spans["server.startup.ready.publish"] - epoch_ns) / 1e6, 1),
                 "connected_ms": round((connected - epoch_ns) / 1e6, 1),
-                "desktop_kib": rss(app.pid),
+                **desktop_stats(app.pid),
                 "server_kib": rss(server),
             }
             for cycle in range(cycles):
@@ -199,7 +225,7 @@ def measure(program, home, screen, run, cycles, thread=False):
                 time.sleep(0.6)
                 sample.update(
                     cycle=cycle,
-                    desktop_after_close_kib=rss(app.pid),
+                    **desktop_stats(app.pid, "_after_close"),
                     server_after_close_kib=rss(server),
                 )
                 print(json.dumps({**result, **sample}), flush=True)

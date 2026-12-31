@@ -78,6 +78,8 @@ pub fn register(app: &mut App) {
         }
     });
     app.on::<ShellChanged>(|app, _, _| refresh(app, false));
+    // Progress alone can reorder the recent threads.
+    app.on::<t3_store::ShellProgress>(|app, _, _| refresh(app, false));
     t3_settings_connections::bots::on_change(app, |app, _, environment| {
         if !t3_bots::enabled(app, environment) {
             palette_mut(app).bots.remove(environment);

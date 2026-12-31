@@ -7,8 +7,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, LinkPaint, PointerPress, Span, Spring, TextStyle, Transition, Tx,
-    col, el, growth, row, text,
+    Color, Cx, El, GrowthSpec, LinkPaint, PointerPress, Span, Spring, TextStyle, Tx, col, el,
+    growth, row, text,
 };
 use rune_kit::markdown::{
     Dialect, Highlight, Markdown, MarkdownStyle, MissingImage, StreamSourceKey,
@@ -414,12 +414,7 @@ impl Painter<'_> {
                 Part::Alert(alert) => self.alert(alert, growing),
                 Part::Attached(attached) => self.attached(attached),
             };
-            let shown = shown.key(format!("part-{index}"));
-            column = column.child(if self.streaming {
-                shown.transition(Transition::opacity())
-            } else {
-                shown
-            });
+            column = column.child(shown.key(format!("part-{index}")));
         }
         column
     }
@@ -491,7 +486,9 @@ impl Painter<'_> {
         let previews = thread.is_some();
         let (pictures, frames) = (look.clone(), look.clone());
         let image_links = Rc::clone(&self.doc.found.image_links);
+        // Parse the open tail incrementally, but present each change once.
         dress(markdown.dialect(self.dialect), look)
+            .streaming_motion(false)
             .on_inline_text_key(version)
             .stable_block_paths(true)
             .selectable(true)

@@ -40,16 +40,10 @@ pub fn register(app: &mut App) {
         }
     });
     app.on_per_window::<ShellChanged>(|app, tx, ShellChanged(environment)| {
-        for pane in [ChatPane::Main, ChatPane::Side] {
-            if pane
-                .get::<state::Timeline>(app)
-                .open
-                .as_ref()
-                .is_some_and(|thread| thread.environment == *environment)
-            {
-                place::refresh(app, tx, pane);
-            }
-        }
+        refresh_panes(app, tx, |thread| thread.environment == *environment);
+    });
+    app.on_per_window::<t3_store::ShellProgress>(|app, tx, progress| {
+        refresh_panes(app, tx, |thread| progress.0.contains(&thread.environment));
     });
     app.on_per_window::<SetupChanged>(|app, tx, SetupChanged(thread)| {
         if let Some(pane) = showing(app, thread) {
@@ -178,4 +172,12 @@ pub fn embedded(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
         t3_thread_find::bar(app, ChatPane::Side)
             .map(|bar| rune::el().absolute(0.0, 12.0).w_full().px(12.0).child(bar)),
     )
+}
+
+fn refresh_panes(app: &mut App, tx: &mut rune::Tx, changed: impl Fn(&t3_core::ThreadRef) -> bool) {
+    for pane in [ChatPane::Main, ChatPane::Side] {
+        if pane.get::<state::Timeline>(app).open.as_ref().is_some_and(&changed) {
+            place::refresh(app, tx, pane);
+        }
+    }
 }

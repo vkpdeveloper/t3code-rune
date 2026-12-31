@@ -85,6 +85,7 @@ struct Feed {
     running: OnceCell<HashMap<Arc<str>, usize>>,
 }
 
+#[derive(PartialEq)]
 struct Summary {
     label: String,
     busy: bool,
@@ -187,16 +188,23 @@ pub fn connect(app: &mut App, environment: &EnvironmentId) {
     let id = environment.clone();
     let hear = move |app: &mut App, tx: &mut Tx, event| {
         let feed = app.get_mut::<Terminals>().feeds.get_mut(&id);
-        let Some(feed) = feed.filter(|feed| feed.connection == connection) else { return };
-        match event {
+        let Some(feed) = feed.filter(|feed| feed.connection == connection) else { return false };
+        let changed = match event {
             StreamEvent::Values(values) => {
-                values.iter().for_each(|value| heard(app, &id, value));
+                let mut changed = false;
+                for value in values {
+                    changed |= heard(app, &id, &value);
+                }
+                changed
             }
-            StreamEvent::End(_) => feed.fresh = false,
+            StreamEvent::End(_) => std::mem::take(&mut feed.fresh),
+        };
+        if changed {
+            tx.animated();
         }
-        tx.animated();
+        changed
     };
-    let stream = app.subscribe(environment, "subscribeTerminalMetadata", json!({}), hear);
+    let stream = app.subscribe_if(environment, "subscribeTerminalMetadata", json!({}), hear);
     if let Some(feed) = app.get_mut::<Terminals>().feeds.get_mut(environment) {
         feed.stream = stream;
     }
@@ -222,10 +230,10 @@ fn summary(environment: &EnvironmentId, value: &Value) -> Option<(Key, Summary)>
         .then(|| (Key { thread, id: text("terminalId").into() }, summary))
 }
 
-fn heard(app: &mut App, environment: &EnvironmentId, event: &Value) {
+fn heard(app: &mut App, environment: &EnvironmentId, event: &Value) -> bool {
     let terminals = app.get_mut::<Terminals>();
-    let Some(feed) = terminals.feeds.get_mut(environment) else { return };
-    feed.running.take();
+    let Some(feed) = terminals.feeds.get_mut(environment) else { return false };
+
     let before;
     let mut threads: HashSet<ThreadRef> = HashSet::new();
     match event.get("type").and_then(Value::as_str) {
@@ -248,29 +256,35 @@ fn heard(app: &mut App, environment: &EnvironmentId, event: &Value) {
         }
         Some("upsert") => {
             let found = event.get("terminal").and_then(|value| summary(environment, value));
-            let Some((key, summary)) = found else { return };
+            let Some((key, summary)) = found else { return false };
             // A prompt or busy-state change does not alter the layout.
             if let Some(current) = feed.terminals.get_mut(&key) {
+                if *current == summary {
+                    return false;
+                }
+                feed.running.take();
                 let ended = current.busy && !summary.busy;
                 *current = summary;
                 if ended {
                     crate::session::program_ended(app, &key);
                 }
-                return;
+                return true;
             }
             before = feed.terminals.keys().cloned().collect();
             threads.insert(key.thread.clone());
             feed.terminals.insert(key, summary);
         }
         Some("remove") => {
-            let Some((key, _)) = summary(environment, event) else { return };
+            let Some((key, _)) = summary(environment, event) else { return false };
             before = feed.terminals.keys().cloned().collect();
             feed.terminals.remove(&key);
             threads.insert(key.thread);
         }
-        _ => return,
+        _ => return false,
     }
+    feed.running.take();
     threads.iter().for_each(|thread| reconcile(app, thread, &before));
+    true
 }
 
 pub fn is_closing(app: &App, key: &Key) -> bool {
@@ -442,6 +456,11 @@ mod tests {
             ] }),
         );
         assert!(is_busy(&app, &thread, &"term-1".into()));
+        let same = json!({"type":"upsert","terminal":{
+            "threadId":"a", "terminalId":"term-1", "hasRunningSubprocess":true
+        }});
+        assert!(!heard(&mut app, env, &same));
+        assert!(!heard(&mut app, env, &json!({"type":"unknown"})));
         assert_eq!(&*script_terminal(&app, &thread, false), "term-2");
         heard(
             &mut app,

@@ -78,12 +78,69 @@ pub fn register(app: &mut App) {
     app.insert(Keys(previous));
 }
 
+/// A firmware framebuffer cannot accelerate Rune. Probing Vulkan on these hosts
+/// loads a software rasterizer that stays resident even when Rune keeps painting
+/// on the CPU. Keep automatic selection for unknown devices and driver overrides.
+#[cfg(target_os = "linux")]
+fn simple_framebuffer_only() -> bool {
+    if [
+        "RUNE_CPU_FIRST",
+        "RUNE_GPU_BACKEND",
+        "WGPU_ADAPTER_NAME",
+        "WGPU_BACKEND",
+        "VK_DRIVER_FILES",
+        "VK_ADD_DRIVER_FILES",
+        "VK_ICD_FILENAMES",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+        || ["/dev/nvidiactl", "/dev/dxg"].iter().any(|path| std::path::Path::new(path).exists())
+    {
+        return false;
+    }
+    let Ok(devices) = std::fs::read_dir("/sys/class/drm") else { return false };
+    let mut found = false;
+    for device in devices {
+        let Ok(device) = device else { return false };
+        let name = device.file_name();
+        let Some(name) = name.to_str() else { return false };
+        if name.starts_with("renderD") {
+            return false;
+        }
+        if name.strip_prefix("card").is_some_and(|n| n.parse::<u32>().is_ok()) {
+            if !std::fs::read_link(device.path().join("device/driver"))
+                .is_ok_and(|path| path.ends_with("simple-framebuffer"))
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
 /// Window-level wiring that has to happen before the app starts. A second copy of the app ends
 /// here, after handing its links to the first.
 pub fn configure(app: rune::App<App>) -> rune::App<App> {
+    // Short-lived connection threads otherwise leave many glibc arenas
+    // resident after handing off their sockets. Leave room for the four RPC
+    // workers to decode snapshots alongside the UI and renderer.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none()
+        && std::env::var_os("GLIBC_TUNABLES").is_none()
+    {
+        // SAFETY: arena configuration is process-wide and set before spawning threads.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, 8) };
+    }
     // Before anything here starts a thread.
     #[cfg(target_os = "linux")]
     xauth::prepare();
+    #[cfg(target_os = "linux")]
+    let app = if !rune::is_headless() && simple_framebuffer_only() {
+        app.cpu_first(rune::CpuFirst::Only)
+    } else {
+        app
+    };
     #[cfg(target_os = "macos")]
     updates::before_launch();
     #[cfg(windows)]
@@ -175,11 +232,14 @@ fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     if !focused && !app.is_front() {
         return;
     }
-    app.get_mut::<window::Window>().focused = focused;
+    let was_focused = std::mem::replace(&mut app.get_mut::<window::Window>().focused, focused);
     if focused {
         app.set_front();
         app.emit(tx, WindowFocused);
-        t3_backend::wake(app);
+        // The initial focus event would cancel connections still opening at launch.
+        if !was_focused {
+            t3_backend::wake(app);
+        }
     } else {
         #[cfg(target_os = "macos")]
         secure_input::window_blurred();

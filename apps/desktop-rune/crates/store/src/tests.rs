@@ -2,7 +2,7 @@ use rune::Tx;
 use serde_json::{Value, json};
 use t3_core::{App, RpcError, ThreadRef};
 
-use crate::shell::{Applied, Shell, ShellEvent};
+use crate::shell::{Applied, ProgressKind, Shell, ShellEvent};
 use crate::*;
 
 fn shell(events: impl IntoIterator<Item = Value>) -> Shell {
@@ -538,4 +538,53 @@ fn children_follow_live_moves_and_optimistic_archives() {
     assert_eq!(&*shell.children("q")[0].id, "t1");
     apply(&mut shell, json!({"kind":"thread.removed","threadId":"t1","sequence":3}));
     assert!(shell.children("q").is_empty());
+}
+
+#[test]
+fn progress_preserves_omitted_fields_and_clears_an_explicit_null() {
+    let mut shell = demo();
+    let previous = shell.thread("t1").unwrap().clone();
+    let update = json!({
+        "itemCount": 12, "visibleItemCount": 7, "updatedAt": Timestamp(500),
+        "latestVisibleMessage": {"id":"m", "role":"assistant", "text":"Here", "updatedAt":Timestamp(500)}
+    });
+    let event = ShellEvent::read(patched(3, update.clone())).unwrap();
+    assert_eq!(shell.progress_kind(std::slice::from_ref(&event)), Some(ProgressKind::Preview));
+    assert_eq!(shell.apply([event]), Applied::Yes);
+    assert_eq!(previous.item_count, 0);
+    let row = shell.thread("t1").unwrap();
+    assert_eq!((row.item_count, row.visible_item_count, row.updated_at), (12, 7, Timestamp(500)));
+    assert_eq!(row.title, previous.title);
+    let revision = row.revision;
+    apply(&mut shell, patched(4, update));
+    assert_eq!(shell.thread("t1").unwrap().revision, revision);
+
+    let counts = ShellEvent::read(patched(5, json!({"itemCount":13}))).unwrap();
+    assert_eq!(shell.progress_kind(std::slice::from_ref(&counts)), Some(ProgressKind::Counts));
+    shell.apply([counts]);
+    assert_eq!(shell.thread("t1").unwrap().latest_visible_message.as_ref().unwrap().text, "Here");
+    apply(&mut shell, patched(6, json!({"latestVisibleMessage":null})));
+    let row = shell.thread("t1").unwrap();
+    assert!(row.latest_visible_message.is_none());
+    assert_eq!((row.item_count, row.visible_item_count), (13, 7));
+    assert_eq!(apply(&mut shell, patched(7, json!({"itemCount":null}))), Applied::Resync);
+    assert_eq!(shell.sequence(), 6);
+}
+
+#[test]
+fn run_changes_and_optimistic_edits_bypass_progress_batching() {
+    let mut shell = demo();
+    let run = ShellEvent::read(patched(3, json!({"status":"running","itemCount":2}))).unwrap();
+    assert_eq!(shell.progress_kind(std::slice::from_ref(&run)), None);
+    shell.apply([run]);
+    shell.show(1, "t1".into(), |row, _, _| row.title = "Pending".into());
+    shell.settled(1, Some(5));
+    let count = ShellEvent::read(patched(4, json!({"itemCount":3}))).unwrap();
+    assert_eq!(shell.progress_kind(std::slice::from_ref(&count)), None);
+    shell.apply([count]);
+    assert_eq!(shell.thread("t1").unwrap().title, "Pending");
+    assert_eq!(shell.progress_kind(&[ShellEvent::Cursor(5)]), None);
+    shell.apply([ShellEvent::Cursor(5)]);
+    let row = shell.thread("t1").unwrap();
+    assert_eq!((row.status, row.item_count, row.title.as_str()), (Status::Running, 3, "First"));
 }
