@@ -59,6 +59,9 @@ pub fn watch_checkout<'a>(
     Some((toolbar::watch(environment, cwd), branch))
 }
 
+/// The picker translates the reason only for rows it draws.
+type LockReason = fn(&App, &ThreadRef) -> Option<&'static str>;
+
 #[derive(Default)]
 pub(crate) struct Branches {
     pub drafts: HashMap<ThreadRef, Draft>,
@@ -75,8 +78,8 @@ pub(crate) struct Branches {
     /// Drafts whose base branch is being looked for on the machine they moved to.
     pub carrying: HashSet<ThreadRef>,
     pub balancing: HashMap<ThreadRef, Balancing>,
-    pub keeps_project: Option<fn(&App, &ThreadRef) -> bool>,
-    pub keeps_machine: Option<fn(&App, &ThreadRef) -> bool>,
+    pub keeps_project: Option<LockReason>,
+    pub keeps_machine: Option<LockReason>,
     pub picker: picker::Picker,
     /// The thread whose toolbar is drawn. The home page has no thread in its route.
     pub shown: Option<ThreadRef>,

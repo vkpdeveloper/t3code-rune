@@ -93,8 +93,10 @@ pub(crate) fn target(app: &App, place: &Place, item: &Ref) -> Option<logic::Targ
 }
 
 /// A thread at work keeps its folder.
-pub(crate) fn is_blocked(app: &App, place: &Place, item: &Ref) -> bool {
-    place.is_running() && target(app, place, item).is_some_and(|target| !target.stays)
+pub(crate) fn ref_lock(app: &App, place: &Place, item: &Ref) -> Option<&'static str> {
+    let blocked =
+        place.is_running() && target(app, place, item).is_some_and(|target| !target.stays);
+    blocked.then_some("Stop the current turn to switch worktrees.")
 }
 
 pub(crate) fn pick_ref(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Ref) {
@@ -136,8 +138,8 @@ pub(crate) fn pick_ref(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Ref
 
 fn switch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: &Ref, pick: u64) {
     let Some(place) = Place::of(app, thread) else { return };
-    if is_blocked(app, &place, item) {
-        let title = t(app, "Stop the current turn to switch worktrees.", &[]);
+    if let Some(reason) = ref_lock(app, &place, item) {
+        let title = t(app, reason, &[]);
         return toast(app, tx, Toast::warning(title));
     }
     let Some(target) = target(app, &place, item) else { return };
@@ -336,7 +338,7 @@ fn apply(app: &mut App, tx: &mut Tx, thread: &ThreadRef, branch: &str, worktree:
 
 pub(crate) fn set_mode(app: &mut App, tx: &mut Tx, thread: &ThreadRef, mode: Mode) {
     let Some(place) = Place::of(app, thread) else { return };
-    if place.mode_locked() || !place.offers_modes(app) {
+    if place.mode_lock().is_some() || !place.offers_modes(app) {
         return;
     }
     let (environment, root) = (place.environment().clone(), place.root().to_owned());
@@ -366,7 +368,7 @@ pub(crate) fn set_start_from_origin(app: &mut App, tx: &mut Tx, thread: &ThreadR
 
 /// The worktree another thread of the project used last.
 pub(crate) fn previous_worktree(app: &App, place: &Place) -> Option<(Option<String>, String)> {
-    if place.server.is_some() || place.mode_locked() {
+    if place.server.is_some() || place.mode_lock().is_some() {
         return None;
     }
     let threads = app.get::<Store>().threads_of(place.environment(), &place.project.id);
