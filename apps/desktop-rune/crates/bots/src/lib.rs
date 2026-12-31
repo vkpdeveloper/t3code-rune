@@ -72,8 +72,26 @@ pub fn chat_threads(app: &App) -> BTreeSet<ThreadRef> {
     data::all(app).map(|(at, bot)| data::thread_of(&at, bot)).collect()
 }
 
+/// Supplied by the tabs, whose bar has the tools of every chat while this is true.
+pub struct ToolsAbove(pub fn(&App) -> bool);
+
+fn has_tools_above(app: &App) -> bool {
+    app.try_get::<ToolsAbove>().is_some_and(|above| (above.0)(app))
+}
+
+/// Whether the details beside a bot's chat are open, where every other chat has its right panel.
+/// None when the bots page is not on screen.
+pub fn details_open(app: &App) -> Option<bool> {
+    (app.route == Route::Page("bots")).then(|| details::is_open(app))
+}
+
+pub fn toggle_details(app: &mut App, tx: &mut Tx) {
+    let open = details::is_open(app);
+    details::set_open(app, tx, !open);
+}
+
 /// The bar above a bot's thread while it shows everything the bot did. `details` is the button for
-/// the thread's details.
+/// the thread's details, for a window without tabs.
 pub fn work_header(app: &App, thread: &ThreadRef, details: El) -> Option<El> {
     let at = data::bot_of_thread(app, thread)?;
     let bot = data::bot(app, &at)?;

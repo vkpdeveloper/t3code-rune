@@ -31,9 +31,13 @@ impl Target for Message {
     }
 }
 
-pub(crate) fn has_any(app: &App, thread: &ThreadRef) -> bool {
-    let draft = app.get::<Composer>().drafts.get(thread);
-    draft.is_some_and(|it| !it.keys.is_empty() || !saved_secrets(&it.prompt()).is_empty())
+pub(crate) fn machine_lock(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    let draft = app.get::<Composer>().drafts.get(thread)?;
+    if !draft.keys.is_empty() {
+        return Some("Remove pending keys from this draft to switch machines.");
+    }
+    (!saved_secrets(&draft.prompt()).is_empty())
+        .then_some("This draft uses secrets saved on the current machine.")
 }
 
 pub(crate) fn blocks(app: &App, thread: &ThreadRef) -> Option<String> {

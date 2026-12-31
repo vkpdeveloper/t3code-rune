@@ -494,7 +494,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_links_stay_inside_the_sending_workspace() {
+    fn only_a_path_below_the_workspace_is_inside_it() {
         for path in [
             "/other/a.txt",
             "/work/app2/a.txt",

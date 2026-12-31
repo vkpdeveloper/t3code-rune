@@ -23,8 +23,8 @@ mod table;
 mod view;
 mod workspace;
 
-pub use open::FileMenu;
-pub use workspace::with_workspace_file;
+pub use open::{FileMenu, reveal_file};
+pub use workspace::with_linked_file;
 
 pub use attached::{Video, VideoPlayer};
 pub use links::{bare_issue, push_address};

@@ -220,10 +220,10 @@ fn bot(app: &App) -> bool {
 
 /// Whether the bar has the tools of the thread on screen.
 pub fn has_tools(app: &App) -> bool {
-    visible(app) && !bot(app) && !app.is_elsewhere()
+    visible(app) && !app.is_elsewhere()
 }
 
-/// A bot's work bar has its own controls. All other threads use the strip as their header.
+/// A bot's work has a bar with the bot in it. All other threads use the strip as their header.
 pub fn header(app: &App, cx: &mut Cx<App>) -> Option<El> {
     if visible(app) && !bot(app) { None } else { app.slot(&Slot::Header, cx) }
 }
@@ -322,7 +322,7 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
             .key("rightPanel.toggle")
             .kind(ButtonKind::GhostMuted)
             .size(ButtonSize::Compact)
-            .pressed(t3_right_panel::is_open_beside(app, thread))
+            .pressed(t3_right_panel::is_toggled(app, thread))
             .on_press(|app, tx| {
                 app.run_command("rightPanel.toggle", tx);
             });

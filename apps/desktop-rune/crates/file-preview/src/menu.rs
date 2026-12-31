@@ -91,7 +91,7 @@ fn run(
     action: Action,
 ) {
     let (owner, file) = (thread.clone(), key.clone());
-    t3_markdown::with_workspace_file(app, tx, thread, &key.path, move |app, tx| {
+    t3_markdown::with_linked_file(app, tx, thread, &key.path, move |app, tx| {
         let (thread, key) = (owner, file);
         if locate(app, &thread, &key.path).as_ref() != Some(&key) {
             return t3_ui::toast(
@@ -116,7 +116,10 @@ fn run(
                 open_in::open(app, tx, &target, editor);
             }
             Action::Browser => actions::open_in_browser(app, &thread, &key),
-            Action::Download => t3_files::download(app, tx, &root, vec![path.into()]),
+            Action::Download => t3_files::download_file(app, tx, &root, &path),
+            Action::Reveal if key.is_host() => {
+                t3_markdown::reveal_file(app, &thread, &key.absolute());
+            }
             Action::Reveal => t3_files::reveal_in_file_manager(app, &root, &path),
             Action::Copy => t3_files::copy_file(app, tx, &thread, &path),
         }

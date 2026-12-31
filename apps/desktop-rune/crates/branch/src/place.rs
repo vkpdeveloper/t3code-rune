@@ -105,8 +105,14 @@ impl<'a> Place<'a> {
         !self.started && (self.server.is_none() || self.worktree.is_none() || self.draft.is_some())
     }
 
-    pub fn mode_locked(&self) -> bool {
-        self.started || self.server.is_some_and(|thread| thread.worktree_path.is_some())
+    pub fn mode_lock(&self) -> Option<&'static str> {
+        if self.started {
+            Some("You can’t change checkout mode after the thread starts.")
+        } else if self.server.is_some_and(|thread| thread.worktree_path.is_some()) {
+            Some("This thread already has a worktree.")
+        } else {
+            None
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -198,12 +204,12 @@ pub(crate) fn can_add_to_machine(app: &App, place: &Place) -> bool {
 }
 
 /// A running terminal keeps its draft in this project.
-pub(crate) fn keeps_project(app: &App, thread: &ThreadRef) -> bool {
-    app.get::<Branches>().keeps_project.is_some_and(|reason| reason(app, thread))
+pub(crate) fn keeps_project(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    app.get::<Branches>().keeps_project?(app, thread)
 }
 
-pub(crate) fn keeps_machine(app: &App, thread: &ThreadRef) -> bool {
-    app.get::<Branches>().keeps_machine.is_some_and(|reason| reason(app, thread))
+pub(crate) fn keeps_machine(app: &App, thread: &ThreadRef) -> Option<&'static str> {
+    app.get::<Branches>().keeps_machine?(app, thread)
 }
 
 /// Load balancing is on, and could find this thread another machine.
@@ -214,7 +220,7 @@ pub(crate) fn can_balance(app: &App, place: &Place) -> bool {
         && place.worktree.is_none()
         && !place.is_scratch(app)
         && crate::pending_machine(app, place.thread).is_none()
-        && !keeps_machine(app, place.thread)
+        && keeps_machine(app, place.thread).is_none()
         && machines(app, place).len() > 1
 }
 
