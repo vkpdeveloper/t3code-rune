@@ -86,10 +86,13 @@ fn theirs(app: &App, cx: &mut Cx<App>, chat: &Chat, item: &Item, bubble: &Bubble
         .gap(8.0);
     if !words.text.trim().is_empty() {
         let thread = Some(&chat.thread);
-        let markdown = t3_markdown::markdown(app, cx, &key, words.text, words.streaming, thread);
+        let markdown =
+            t3_markdown::markdown(app, cx, &item.id, words.text, words.streaming, thread);
         body = body.child(markdown);
     }
-    body = body.children(attachments(app, &chat.thread, words.attachments)).children(tapback);
+    body = body
+        .children(attachments(app, &chat.thread, &item.id, words.attachments))
+        .children(tapback);
 
     let (react_to, over) = (words.message.clone(), key.clone());
     let react = Button::icon(Icon::SmilePlus, t(app, "Add reaction", &[])).key("react").on_press(
@@ -122,14 +125,14 @@ fn mine(app: &App, chat: &Chat, item: &Item, bubble: &Bubble) -> El {
     let said = t3_timeline_user::own_words(said);
     let key = anchor(&item.id);
     let formatted =
-        words(app, &chat.thread, &key, said, message.context.as_ref(), &message.attachments);
+        words(app, &chat.thread, &item.id, said, message.context.as_ref(), &message.attachments);
     let said = reply::plain(said);
     let tapback = reactions::tapback(app, chat, &message.message_id, true, &key);
     let gap =
         if bubble.joins_below { 4.0 } else { 12.0 } + if tapback.is_some() { 12.0 } else { 0.0 };
     let buttons = (!said.trim().is_empty()).then(|| reply_button(app, chat, bubble, &said));
     let actions = actions(app, &key, said_at, buttons.into_iter().collect(), &said);
-    let pictures = attachments(app, &chat.thread, &message.attachments);
+    let pictures = attachments(app, &chat.thread, &item.id, &message.attachments);
     // Another thread's agent wrote this one, so it says which.
     let sender = message.sender_thread_id.as_ref().filter(|_| !rules::is_typed(message));
     let sender = sender.and_then(|sender| {
@@ -180,7 +183,7 @@ pub fn sending(app: &App, chat: &Chat, sending: &SendingMessage, above: bool) ->
             sending.context.as_ref(),
             &sending.attachments,
         ),
-        pictures: attachments(app, &chat.thread, &sending.attachments),
+        pictures: attachments(app, &chat.thread, &sending.id, &sending.attachments),
         sender: None,
     };
     let line =
@@ -321,12 +324,9 @@ fn actions(app: &App, key: &str, said_at: i64, buttons: Vec<Button>, words: &str
         .children(copies)
 }
 
-fn attachments(app: &App, thread: &ThreadRef, files: &[Attachment]) -> Vec<El> {
+fn attachments(app: &App, thread: &ThreadRef, key: &str, files: &[Attachment]) -> Vec<El> {
     let is_picture = |file: &&Attachment| file.mime_type.starts_with("image/");
-    let media = |file: &Attachment| {
-        let source = Source::attachment(&thread.environment, file);
-        Media::image(format!("bot-{}", file.id), source, file.name.clone())
-    };
+    let media = |file| t3_timeline_user::attached(thread, key, file);
     let pictures: Vec<Media> = files.iter().filter(is_picture).map(media).collect();
     let mut out = Vec::new();
     if !pictures.is_empty() {
@@ -335,8 +335,7 @@ fn attachments(app: &App, thread: &ThreadRef, files: &[Attachment]) -> Vec<El> {
             let (all, thread) = (pictures.clone(), thread.clone());
             t3_timeline_user::thumbnail(app, item, side, 10.0).on_press(
                 move |app: &mut App, tx: &mut Tx| {
-                    let thread = Some(thread.clone());
-                    t3_timeline_user::open_media(app, tx, all.clone(), index, thread);
+                    t3_timeline_user::open_in_thread(app, tx, all.clone(), index, &thread);
                 },
             )
         });

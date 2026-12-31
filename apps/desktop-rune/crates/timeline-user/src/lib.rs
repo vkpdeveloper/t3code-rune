@@ -28,6 +28,7 @@ mod preview;
 mod row;
 pub mod select;
 mod text;
+mod thread_media;
 mod viewer;
 mod zoom;
 
@@ -42,10 +43,12 @@ use t3_store::{DetailChanged, EnvironmentForgotten};
 pub use actions::fork_from_run;
 use folds::Folds;
 pub use media::{Picture, Source, fetch, image, natural_size, retry};
+pub use note::attached;
 pub use preview::fetch_html;
 pub use row::{revision, sending_row, words};
 pub use text::own_words;
-pub use viewer::{Media, open_media, thumbnail, thumbnail_side};
+pub use thread_media::{CardMedia, ShownItems};
+pub use viewer::{Media, open_in_thread, open_media, thumbnail, thumbnail_side, written};
 
 pub fn register(app: &mut App) {
     app.insert_per_window::<select::Selected>();

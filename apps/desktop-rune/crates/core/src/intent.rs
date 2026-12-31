@@ -122,6 +122,8 @@ pub struct AttachedFile {
 /// Shows a picture that has already loaded over the whole window.
 pub struct OpenPicture {
     pub thread: Option<ThreadRef>,
+    /// The key of the message it is in.
+    pub message: String,
     pub name: String,
     pub from: PictureSource,
     pub image: rune::image::Image,
@@ -131,6 +133,8 @@ pub struct OpenPicture {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenVideo {
     pub thread: Option<ThreadRef>,
+    /// The key of the message it is in. None for a link anywhere else.
+    pub message: Option<String>,
     pub from: PictureSource,
 }
 

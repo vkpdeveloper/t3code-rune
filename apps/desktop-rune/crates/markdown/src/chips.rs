@@ -70,7 +70,7 @@ fn change_icon(icon: El, look: &Look, href: &str) -> El {
         .cursor(Cursor::Pointer)
         .help(href)
         .pointer_buttons([rune::PointerButton::Middle])
-        .on_press(move |app: &mut App, tx: &mut Tx| open::web(app, tx, thread.as_ref(), &url))
+        .on_press(move |app: &mut App, tx: &mut Tx| open::web(app, tx, thread.as_ref(), None, &url))
         .on_secondary_press(move |app: &mut App, at: PointerPress, tx: &mut Tx| {
             open::link_menu(app, tx, menu_thread.as_ref(), &key, &menu_url, [at.x, at.y]);
         })

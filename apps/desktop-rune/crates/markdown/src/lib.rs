@@ -22,6 +22,7 @@ mod style;
 mod table;
 mod view;
 mod workspace;
+mod written;
 
 pub use open::{FileMenu, reveal_file};
 pub use workspace::with_linked_file;
@@ -40,6 +41,7 @@ use t3_core::intent::{Connected, Navigate, OpenPanel, PanelRevision};
 use t3_core::{App, Slot, ThreadRef};
 use t3_thread_find::Marks;
 use view::Source;
+pub use written::{WrittenMedia, written_media};
 
 /// Lets the Pull requests page handle links in its description and comments without a thread.
 pub struct PullRequestPage(pub fn(&mut App, &mut Tx, &str) -> bool);
@@ -264,7 +266,7 @@ pub fn open_address(app: &mut App, tx: &mut Tx, thread: &ThreadRef, url: &str) {
             let target = ThreadRef { environment, thread: link.thread.into() };
             open::open_thread(app, tx, Some(thread), target);
         }
-        None => open::web(app, tx, Some(thread), url),
+        None => open::web(app, tx, Some(thread), None, url),
     }
 }
 

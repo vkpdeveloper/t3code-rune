@@ -62,12 +62,7 @@ impl<'a> Note<'a> {
     }
 
     pub fn media(&self, file: &Attachment) -> Media {
-        let source = Source::attachment(&self.thread.environment, file);
-        let key = format!("{}-{}", self.key, file.id);
-        match kind(file) {
-            FileKind::Video => Media::video(key, source, &file.name),
-            _ => Media::image(key, source, &file.name),
-        }
+        attached(self.thread, self.key, file)
     }
 
     pub fn split(&self) -> Files<'a> {
@@ -93,6 +88,16 @@ impl<'a> Note<'a> {
             }
         }
         split
+    }
+}
+
+/// A picture or video sent with the message `key`.
+pub fn attached(thread: &ThreadRef, key: &str, file: &Attachment) -> Media {
+    let source = Source::attachment(&thread.environment, file);
+    let key = format!("{key}-{}", file.id);
+    match kind(file) {
+        FileKind::Video => Media::video(key, source, &file.name),
+        _ => Media::image(key, source, &file.name),
     }
 }
 

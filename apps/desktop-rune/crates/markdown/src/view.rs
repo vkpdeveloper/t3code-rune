@@ -661,7 +661,9 @@ impl Painter<'_> {
             .press_on_return()
             .focus_ring(1.5, 0.0, c.focus)
             .pointer_buttons([rune::PointerButton::Middle])
-            .on_press(move |app: &mut App, tx: &mut Tx| open::web(app, tx, thread.as_ref(), &url))
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                open::web(app, tx, thread.as_ref(), None, &url)
+            })
             .child(t3_ui::icon(Icon::Paperclip, 14.0).color(c.text_muted))
             .child(text(words).font(font::BODY).color(c.text).truncate().grow(1.0).w(0.0))
             .child(t3_ui::icon(Icon::ExternalLink, 12.0).color(c.text_muted))

@@ -16,7 +16,7 @@ struct Dialog(Option<OpenFileLink>);
 pub fn register(app: &mut App) {
     app.insert_per_window::<Dialog>();
     app.on::<OpenFileLink>(|app, tx, file| {
-        if t3_markdown::open_video(app, tx, &file.thread, &file.path) {
+        if t3_markdown::open_video(app, tx, &file.thread, None, &file.path) {
             return;
         }
         if settings(app).file_link_open_target == FileLinkTarget::Panel

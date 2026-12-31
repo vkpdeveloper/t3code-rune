@@ -68,7 +68,7 @@ fn copies(label: String, value: &str) -> MenuItem {
     MenuItem::new(label).icon(Icon::Copy).on_select(move |_, tx| t3_ui::copy(tx, value.clone()))
 }
 
-fn save_media(app: &mut App, tx: &mut Tx, item: &Media) {
+pub(crate) fn save_media(app: &mut App, tx: &mut Tx, item: &Media) {
     let (title, busy, failed) = if item.video {
         (
             t!(app, "Save video"),

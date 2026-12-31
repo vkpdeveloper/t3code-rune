@@ -128,7 +128,10 @@ fn a_video_plays_over_the_window_and_everything_else_opens_as_before() {
         let panels = std::mem::take(rt.state.get_mut::<Vec<Panel>>());
         (videos, panels.len(), rt.take_url_requests())
     };
-    let plays = |from| (vec![OpenVideo { thread: Some(thread.clone()), from }], 0, vec![]);
+    let plays = |from| {
+        let message = Some("message".to_owned());
+        (vec![OpenVideo { thread: Some(thread.clone()), message, from }], 0, vec![])
+    };
     let relative = PictureSource::Host { path: format!("{root}/docs/a clip.mp4"), relative: true };
     let outside = PictureSource::Host { path: "/tmp/clip.webm".into(), relative: false };
     assert_eq!(click("relative", Mods::NONE), plays(relative));
