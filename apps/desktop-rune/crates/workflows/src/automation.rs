@@ -243,10 +243,21 @@ fn change(app: &mut App, environment: &str, id: &str, edit: impl FnOnce(&mut Aut
     }
 }
 
+pub fn operation_blocker(app: &App, environment: &str) -> Option<&'static str> {
+    if !crate::common::is_connected(app, environment) {
+        return Some("Reconnect this environment before saving.");
+    }
+    match t3_settings_connections::permission(app, environment, "orchestration:operate") {
+        Some(true) => None,
+        Some(false) => {
+            Some("Read-only. You need permission to manage automations on this machine.")
+        }
+        None => Some("Checking permissions…"),
+    }
+}
+
 pub fn can_operate(app: &App, environment: &str) -> bool {
-    crate::common::is_connected(app, environment)
-        && t3_settings_connections::permission(app, environment, "orchestration:operate")
-            == Some(true)
+    operation_blocker(app, environment).is_none()
 }
 
 fn begin(app: &mut App, environment: &str, id: &Id) -> bool {

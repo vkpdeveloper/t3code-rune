@@ -158,7 +158,12 @@ fn item(app: &App, key: &str, line: &Line) -> El {
         item.child(icon(Icon::Check, 14.0).color(c.accent).transition(motion::pop()))
     };
     if line.usable().next().is_none() {
-        return item.opacity(0.5);
+        let why = if line.members.iter().any(|member| member.connected) {
+            "This project is linked to another tracker account."
+        } else {
+            "Connect this project to Plane first."
+        };
+        return item.opacity(0.5).focusable(true).aria_disabled(true).help(t(app, why, &[]));
     }
     let binds = line.usable().filter(|member| member.linked != link);
     let binds: Vec<_> =

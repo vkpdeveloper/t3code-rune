@@ -281,8 +281,21 @@ impl View<'_> {
             .kind(ButtonKind::Outline)
             .size(ButtonSize::Xs)
             .lead(Icon::Plus)
-            .disabled(locked || nothing || group.selectable.len() < 2)
-            .build(app);
+            .disabled(locked || nothing || group.selectable.len() < 2);
+        let why = if !choice.enabled {
+            Some("Turn on this integration first.")
+        } else if group.selectable.len() < 2 {
+            Some("Sign in to a second account first.")
+        } else if nothing {
+            Some("No more owners or repositories to override.")
+        } else {
+            None
+        };
+        let trigger = match why {
+            Some(why) => trigger.tooltip(t(app, why, &[])),
+            None => trigger,
+        }
+        .build(app);
         let item = |rule: Rule, name: &String| {
             let (owned, group_of) = (name.clone(), group.clone());
             let add = self.set(group, move |choice, _| {
@@ -480,5 +493,11 @@ pub fn project_row(app: &App) -> Option<El> {
         .build(app);
     let control = row().gap(4.0).items_center().child(reveal).children(clear);
     let row = SettingsRow::new("project-login-row", title).description(about);
-    Some(row.control(control.child(select.build(app))).build(app))
+    let select = select.build(app);
+    let select = if choice.enabled {
+        select
+    } else {
+        select.help(t(app, "Turn on this integration first.", &[]))
+    };
+    Some(row.control(control.child(select)).build(app))
 }

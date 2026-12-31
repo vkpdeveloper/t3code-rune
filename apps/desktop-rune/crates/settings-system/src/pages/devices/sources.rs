@@ -167,8 +167,17 @@ pub fn write<T: Kept>(
     }
 }
 
-fn is_locked(app: &App, scoped: &Scoped) -> bool {
-    scoped.in_project() || devices(app).batch.is_some() || scoped.targets.is_empty()
+fn source_button(app: &App, scoped: &Scoped, button: Button) -> Button {
+    let why = if scoped.in_project() {
+        "Select All projects to change device sources."
+    } else if devices(app).batch.is_some() {
+        "Wait for the device sources to update."
+    } else if scoped.targets.is_empty() {
+        "Connect a machine first."
+    } else {
+        return button;
+    };
+    button.disabled(true).tooltip(t(app, why, &[]))
 }
 
 /// Servers whose organization does not manage the pools itself.
@@ -188,9 +197,8 @@ fn add(app: &App, scoped: &Scoped, expo: bool, pools: bool) -> El {
         .kind(ButtonKind::GhostMuted)
         .size(ButtonSize::Sm)
         .lead(Icon::Plus)
-        .trail(Icon::ChevronDown)
-        .disabled(is_locked(app, scoped))
-        .build(app);
+        .trail(Icon::ChevronDown);
+    let trigger = source_button(app, scoped, trigger).build(app);
     let pools = pools && !open_to_pools(app, &scoped.environments()).is_empty();
     menu(app, "device-source-menu", trigger, |menu| {
         let machine = MenuItem::new(t(app, "Machine over SSH", &[]));
@@ -437,19 +445,17 @@ fn actions(
     edit: impl Fn(&mut App, &mut Tx) + 'static,
     remove: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
-    let off = is_locked(app, scoped);
     let edit = Button::new(t(app, "Edit", &[]))
         .key(format!("{key}-edit"))
         .kind(ButtonKind::Outline)
         .size(ButtonSize::Sm)
-        .disabled(off)
         .on_press(edit);
+    let edit = source_button(app, scoped, edit);
     let more = Button::icon(Icon::Ellipsis, t(app, "More", &[]))
         .key(format!("{key}-more"))
         .kind(ButtonKind::GhostMuted)
-        .size(ButtonSize::Sm)
-        .disabled(off)
-        .build(app);
+        .size(ButtonSize::Sm);
+    let more = source_button(app, scoped, more).build(app);
     let more = menu(app, &format!("{key}-menu"), more, |menu| {
         let removes = t_in(app, "verb, removes a device source", "Remove", &[]);
         menu.placement(Placement::BottomEnd)

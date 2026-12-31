@@ -13,6 +13,20 @@ use crate::{machine, share};
 pub const APPROVAL: &str = "Require approval for new devices";
 pub const PREVIEW: &str = "Preview tunnel";
 
+fn write_blocker(app: &App, env: &Env) -> Option<String> {
+    if env.can_write {
+        return None;
+    }
+    let why = if env.scopes.is_some() {
+        "You need permission to manage access on this machine."
+    } else if env.failure.is_some() {
+        "Could not check permissions. Try reconnecting."
+    } else {
+        "Checking permissions…"
+    };
+    Some(t(app, why, &[]))
+}
+
 pub fn view(app: &App, env: &Env) -> El {
     let more = machine::more_button(app, "access-environment");
     let more = t3_ui::menu(app, "access-environment-menu", more, |menu| {
@@ -68,6 +82,7 @@ fn approval(app: &App, env: &Env) -> Option<El> {
         .switch(app);
     let row = SettingsRow::new("connect-device-approval", title)
         .description(t(app, words, &[]))
+        .locked(write_blocker(app, env))
         .control(switch);
     Some(row.build(app))
 }
@@ -109,7 +124,7 @@ fn preview_tunnel(app: &App, env: &Env) -> Option<El> {
             .switch(app);
     let row = SettingsRow::new("preview-tunnel", t(app, PREVIEW, &[]))
         .description(t(app, words, &[]))
-        .locked(denied)
+        .locked(denied.or_else(|| write_blocker(app, env)))
         .control(switch);
     Some(row.build(app))
 }

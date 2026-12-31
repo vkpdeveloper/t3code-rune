@@ -232,7 +232,13 @@ pub fn rename_dialog(app: &App) {
             .primary()
             .disabled(blocked.is_some() || new_name(app).is_none())
             .on_press(save_name);
-        let why = blocked.map(|why| crate::note(app, t(app, why, &[])));
+        let why = blocked.map(|why| crate::note(app, t(app, why, &[]))).or_else(|| {
+            (state.name.text.trim().chars().count() > NAME_MAX).then(|| {
+                let message =
+                    t(app, "Use at most {limit} characters.", &[("limit", NAME_MAX.into())]);
+                crate::note(app, message).color(app.colors.error)
+            })
+        });
         let field = t3_ui::labelled(app, t(app, "Name", &[]), field, None);
         dialog
             .child(col().w_full().gap(8.0).child(field).children(why))

@@ -513,9 +513,18 @@ fn projects(app: &App, trackers: &Trackers, tracker: &Tracker) -> Vec<El> {
                 let item = MenuItem::new(format!("{} ({})", scope.name, scope.key))
                     .key(&*scope.key)
                     .checked(on)
-                    .disabled(full && !on)
                     .keep_open()
                     .on_select(move |app, tx| pick(app, tx, &tracker, &project, &key));
+                let item = if full && !on {
+                    let limit = (MAX_MORE_SCOPES + 1).to_string();
+                    item.disabled_because(t(
+                        app,
+                        "Limit of {limit} scopes. Deselect one first.",
+                        &[("limit", &limit)],
+                    ))
+                } else {
+                    item
+                };
                 menu.item(item)
             })
         });
