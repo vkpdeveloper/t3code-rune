@@ -68,7 +68,7 @@ pub fn section(app: &App) -> El {
         let about = "Inherited by every project on this environment unless overridden.";
         section = section.description(t(app, about, &[]));
     }
-    if let Some(import) = import(app, &scoped, &scripts, locked.is_some()) {
+    if let Some(import) = import(app, &scoped, &scripts, locked.as_deref()) {
         section = section.action(import);
     }
     if mixed {
@@ -84,7 +84,7 @@ pub fn section(app: &App) -> El {
         let words = text(words).font(font::SMALL).color(app.colors.text_muted);
         section = section.row(row().w_full().px(16.0).py(12.0).child(words));
     } else {
-        let one = |script| listed(app, &scoped, script, locked.is_some());
+        let one = |script| listed(app, &scoped, script, locked.as_deref());
         section = section.rows(scripts.iter().map(one));
     }
     section = section.row(add(app, &scoped, locked));
@@ -122,7 +122,7 @@ fn add(app: &App, scoped: &Scoped, locked: Option<String>) -> El {
     row.build(app)
 }
 
-fn listed(app: &App, scoped: &Scoped, script: &ProjectScript, locked: bool) -> El {
+fn listed(app: &App, scoped: &Scoped, script: &ProjectScript, locked: Option<&str>) -> El {
     let c = &app.colors;
     let mut badges = Vec::new();
     if script.run_on_worktree_create {
@@ -149,7 +149,7 @@ fn listed(app: &App, scoped: &Scoped, script: &ProjectScript, locked: bool) -> E
             .key(format!("edit-action:{}", script.id))
             .ghost()
             .size(ButtonSize::Xs)
-            .disabled(locked)
+            .disabled_because(locked.map(str::to_owned))
             .on_press(move |app, tx| action_editor::open(app, tx, targets.clone(), Some(&own)));
     row()
         .key(format!("action:{}", script.id))
@@ -165,7 +165,7 @@ fn listed(app: &App, scoped: &Scoped, script: &ProjectScript, locked: bool) -> E
         .child(edit.build(app))
 }
 
-fn import(app: &App, scoped: &Scoped, have: &[ProjectScript], locked: bool) -> Option<El> {
+fn import(app: &App, scoped: &Scoped, have: &[ProjectScript], locked: Option<&str>) -> Option<El> {
     let c = &app.colors;
     let offered = scripts::importable(&app.get::<File>().scripts, have);
     if offered.is_empty() || !scoped.in_project() {
@@ -176,7 +176,7 @@ fn import(app: &App, scoped: &Scoped, have: &[ProjectScript], locked: bool) -> O
         .ghost()
         .size(ButtonSize::Xs)
         .trail(Icon::ChevronDown)
-        .disabled(locked)
+        .disabled_because(locked.map(str::to_owned))
         .build(app);
     Some(menu(app, "import-scripts-menu", trigger, |menu| {
         let about = "Add actions declared by this checkout without editing them first.";

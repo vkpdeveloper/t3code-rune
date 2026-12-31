@@ -133,12 +133,17 @@ fn model(app: &App) -> El {
             .on_change(move |app, model, tx| scoped.set(app, tx, selection, Some(model)))
             .build(app)
     });
+    let reason = (!on && !able).then(|| t(app, "No text generation providers available.", &[]));
+    let row = match &reason {
+        Some(why) => row.status(quiet(app, why.clone())),
+        None => row,
+    };
     let toggle = {
         let scoped = scoped.clone();
         let label = t(app, "Use a separate cleanup model", &[]);
         Toggle::new(format!("{id}-switch"), label, on)
             .hide_label()
-            .disabled(!on && !able)
+            .disabled_because(reason)
             .on_change(move |app, on, tx| {
                 scoped.update(app, tx, |settings| {
                     let usual = settings.text_generation_model_selection.clone();

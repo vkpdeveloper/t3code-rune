@@ -625,4 +625,34 @@ pub mod tests {
         engine.find("");
         assert_eq!(engine.found(), (0, None));
     }
+
+    #[test]
+    fn clear_wipes_the_screen_and_scrollback_after_binary_output() {
+        let mut engine = engine();
+        let mut cache = crate::rows::RowCache::default();
+        let metrics = crate::rows::Metrics {
+            w: 8.0,
+            h: 16.0,
+            px: 1.0,
+            style: rune::TextStyle::new(12.0, 400.0),
+        };
+        let marks = crate::rows::Marks::default();
+        engine.fit(Size { cols: 80, rows: 14 }, (8, 16));
+        engine.advance(b"$ ls\r\nicon.png\r\n$ cat icon.png\r\n");
+        // Reproduce the exact PNG tail triggers: 7-bit SPA (`ESC V`), stray `ESC )` + UTF-8
+        // continuation byte `0x96` (C1 SPA) and `0x9a` (C1 DECID), and multi-line output.
+        for _ in 0..20 {
+            let effects = engine.advance(
+                b"\x1bVbinary\r\n\x1b\xef\xbf\xbd)\xef\xbf\xbd\xcd\x96\xcd\x9agarbage\r\n",
+            );
+            assert!(effects.reply.is_empty());
+            cache.frame(&mut engine, metrics, &marks);
+        }
+        engine.advance(b"\x1b[H\x1b[2J\x1b[3J$ ");
+        let frame = cache.frame(&mut engine, metrics, &marks);
+        assert_eq!(engine.scrollbar(), Scrollbar { total: 14, offset: 0, rows: 14 });
+        assert_eq!(engine.all_text(), "$");
+        assert_eq!(frame.caret, Some((2, 0)));
+        assert_eq!(frame.rows.len(), 14);
+    }
 }

@@ -34,6 +34,7 @@ pub struct Select {
     width: Option<f32>,
     inline: bool,
     disabled: bool,
+    reason: Option<String>,
     invalid: bool,
     choose: Option<Choose>,
 }
@@ -50,6 +51,7 @@ impl Select {
             width: Some(160.0),
             inline: false,
             disabled: false,
+            reason: None,
             invalid: false,
             choose: None,
         }
@@ -103,6 +105,12 @@ impl Select {
         self
     }
 
+    /// Disable while a reason is present, keeping the explanation reachable by keyboard.
+    pub fn disabled_because(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -137,7 +145,7 @@ impl Select {
             .match_trigger_width()
             .surface_fill(app.colors.overlay)
             .placement(Placement::BottomStart)
-            .disabled(self.disabled)
+            .disabled(self.disabled || self.reason.is_some())
             .invalid(self.invalid);
         select = if self.inline {
             select.appearance(SelectAppearance::Inline)
@@ -156,7 +164,7 @@ impl Select {
                 select.on_choose(move |app: &mut App, id: &str, tx: &mut Tx| choose(app, id, tx));
         }
         show(app, Vec::new(), |layer| {
-            let trigger = select.build(&app.kit, layer);
+            let trigger = crate::explain_disabled(select.build(&app.kit, layer), self.reason);
             fade_popups(layer);
             let trigger = trigger.h(height).radius(8.0);
             if inline { trigger } else { trigger.px(inset) }

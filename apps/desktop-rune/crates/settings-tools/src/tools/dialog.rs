@@ -374,7 +374,9 @@ fn variable_row(
     let value = if variable.sensitive { value.secure() } else { value };
     let secret = Toggle::new(format!("secret-{id}"), t(app, "Secret", &[]), variable.sensitive)
         // A saved secret becomes plain text only once its value is typed again.
-        .disabled(kept)
+        .disabled_because(
+            kept.then(|| t(app, "Enter a new value before switching to plain text.", &[])),
+        )
         .on_change(move |app, on, _| {
             if let Some(variable) = of(app, id) {
                 variable.sensitive = on;
