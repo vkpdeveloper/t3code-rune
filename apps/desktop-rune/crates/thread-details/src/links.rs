@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
 
 use rune::{Image, ImageCache, Tx};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ use url::Url;
 
 use crate::link_rows;
 use crate::page::{self, Page};
+
+/// How long quitting waits for the last writes.
+const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Link {
@@ -61,6 +65,8 @@ pub(crate) struct Links {
 enum Write {
     Thread(PathBuf, Vec<u8>),
     Forget(PathBuf),
+    /// Answers once everything before it is written.
+    Flush(Sender<()>),
 }
 
 pub(crate) fn register(app: &mut App) {
@@ -195,6 +201,10 @@ fn write(state: &mut Links, job: Write) {
                 let done = match &job {
                     Write::Thread(path, bytes) => replace_file(path, bytes),
                     Write::Forget(folder) => fs::remove_dir_all(folder),
+                    Write::Flush(done) => {
+                        let _ = done.send(());
+                        continue;
+                    }
                 };
                 if let Err(error) = done
                     && error.kind() != std::io::ErrorKind::NotFound
@@ -206,6 +216,14 @@ fn write(state: &mut Links, job: Write) {
         writes
     });
     let _ = writes.send(job);
+}
+
+/// Waits for the links that are still being written, two seconds at most. Call before quitting.
+pub fn flush(app: &App) {
+    let Some(writes) = &app.get::<Links>().writes else { return };
+    let (done, written) = channel();
+    let _ = writes.send(Write::Flush(done));
+    let _ = written.recv_timeout(FLUSH_LIMIT);
 }
 
 /// Asks the pages of the rows on screen for their titles and icons, once each.
@@ -244,7 +262,6 @@ fn keep(app: &mut App, thread: &ThreadRef, url: &str, page: Page) {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use std::time::{Duration, Instant};
     use t3_store::fixtures;
 
     /// The thread's messages are only there when it is `open`.
@@ -337,17 +354,11 @@ mod tests {
         let expected = [("Q3 report".to_owned(), "https://a.dev/report".to_owned())];
         assert_eq!(shown(&first, &thread), expected);
 
-        // Written on another thread. This app never saw the message.
-        let start = Instant::now();
-        loop {
-            let (mut next, thread) = app(&folder, false);
-            next.emit(&mut Tx::default(), intent::Navigate(Route::Thread(thread.clone())));
-            if shown(&next, &thread) == expected {
-                break;
-            }
-            assert!(start.elapsed() < Duration::from_secs(10), "{:?}", shown(&next, &thread));
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // As when it quits right away. The next one never saw the message.
+        flush(&first);
+        let (mut next, thread) = app(&folder, false);
+        next.emit(&mut Tx::default(), intent::Navigate(Route::Thread(thread.clone())));
+        assert_eq!(shown(&next, &thread), expected);
         let _ = fs::remove_dir_all(folder);
     }
 }

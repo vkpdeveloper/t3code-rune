@@ -114,6 +114,7 @@ fn connect(app: &mut App) {
         web_links::register(app);
     }
     app.on::<t3_desktop::Quitting>(|app, _, _| t3_store::flush(app));
+    app.on::<t3_desktop::Quitting>(|app, _, _| t3_thread_details::flush(app));
     app.on::<t3_backend::Removed>(|app, tx, removed| {
         t3_store::forget_environment(app, tx, &removed.0);
     });

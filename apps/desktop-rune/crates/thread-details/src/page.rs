@@ -43,10 +43,6 @@ impl Page {
 /// None when nothing answered, so it is worth asking again another day.
 pub(crate) fn read(address: &str) -> Option<Page> {
     let address = Url::parse(address).ok()?;
-    // Asking would send the name and password in it.
-    if !address.username().is_empty() || address.password().is_some() {
-        return None;
-    }
     let agent = agent(PublicOnly::default());
     let answer = get(&agent, &address, "text/html,application/xhtml+xml")?;
     let head =
@@ -89,7 +85,8 @@ fn get(agent: &Agent, address: &Url, accept: &str) -> Option<Answer> {
     Some(Answer { address, is_page, body })
 }
 
-/// Leaves out addresses that are not on the public internet, for every redirect too.
+/// Refuses what is not on the public internet, and addresses with a name and password in them, which
+/// would be sent. It sees every request: the page, its icon and each redirect.
 #[derive(Debug, Default)]
 struct PublicOnly(DefaultResolver);
 
@@ -100,6 +97,9 @@ impl Resolver for PublicOnly {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        if uri.authority().is_some_and(|authority| authority.as_str().contains('@')) {
+            return Err(ureq::Error::HostNotFound);
+        }
         let found = self.0.resolve(uri, config, timeout)?;
         let mut public = self.empty();
         for address in found.iter().filter(|address| is_public(address.ip())) {
@@ -349,6 +349,17 @@ mod tests {
         for outside in ["1.1.1.1", "172.32.0.1", "100.63.0.1", "2606:4700::1111"] {
             assert!(is_public(outside.parse().unwrap()), "{outside}");
         }
+    }
+
+    #[test]
+    fn a_name_and_password_are_never_sent() {
+        let is_asked = |address: &str| {
+            let (uri, config) = (address.parse().unwrap(), ureq::config::Config::default());
+            PublicOnly::default().resolve(&uri, &config, NextTimeout::default()).is_ok()
+        };
+        assert!(is_asked("https://1.1.1.1/@name"));
+        assert!(!is_asked("https://name:secret@1.1.1.1/"));
+        assert!(!is_asked("https://name@1.1.1.1/"));
     }
 
     #[test]

@@ -192,7 +192,8 @@ pub fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let known = rest.find(';').filter(|end| *end < 10).and_then(|end| {
+        // Only this far, or a page full of `&` would be searched to its end for each of them.
+        let known = rest.bytes().take(10).position(|byte| byte == b';').and_then(|end| {
             let name = &rest[1..end];
             let number =
                 |digits: &str, radix| char::from_u32(u32::from_str_radix(digits, radix).ok()?);
@@ -287,5 +288,19 @@ mod tests {
         assert_eq!(tag.attribute("src").as_deref(), Some("x.png?a=1&b=2"));
         assert_eq!(tag.attribute("href"), None);
         assert!(TAGS.is_sorted());
+    }
+
+    #[test]
+    fn a_reference_ends_soon_or_is_text() {
+        for (written, read) in [
+            ("a &amp; b &lt;c&gt; &#39;&#x1F600;&#x10FFFF;", "a & b <c> '\u{1f600}\u{10ffff}"),
+            ("&&amp;&", "&&&"),
+            ("&#0000065; &#00000065;", "A &#00000065;"),
+            ("&bogus; &amp and later;", "&bogus; &amp and later;"),
+            // The search stops inside a letter.
+            ("&éééééé; &amp;", "&éééééé; &"),
+        ] {
+            assert_eq!(unescape(written), read);
+        }
     }
 }

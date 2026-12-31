@@ -201,7 +201,10 @@ pub fn is_safe_address(href: &str) -> bool {
 
 /// The host of a web address, without its port.
 pub fn web_host(href: &str) -> Option<&str> {
-    let rest = href.strip_prefix("https://").or_else(|| href.strip_prefix("http://"))?;
+    let (scheme, rest) = href.split_once("://")?;
+    if !["http", "https"].iter().any(|web| scheme.eq_ignore_ascii_case(web)) {
+        return None;
+    }
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?.split(':').next()?;
     (!host.is_empty()).then_some(host)
@@ -422,6 +425,7 @@ mod tests {
         );
         assert_eq!(change("https://github.com/a/b/issues/7#x"), Some(Change::Issue));
         assert_eq!(change("https://github.com/a/b/pulls"), None);
+        assert_eq!(change("HTTPS://github.com/a/b/pull/12"), Some(Change::PullRequest));
     }
 
     #[test]

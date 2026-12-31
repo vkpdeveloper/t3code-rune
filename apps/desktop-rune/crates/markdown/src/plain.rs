@@ -103,8 +103,9 @@ pub struct WebLink {
 /// The web pages a message links to, in reading order. Addresses in code and those of the pictures
 /// it shows are not links.
 pub fn web_links(markdown: &str) -> Vec<WebLink> {
-    // Reading a message costs far more than this, and most have no address.
-    if !markdown.contains("://") && !markdown.contains("www.") {
+    // Reading a message costs far more than this, and most have no address. One can also be written
+    // in character codes, as `https:&#47;&#47;`.
+    if !["://", "www.", "&#"].iter().any(|sign| markdown.contains(sign)) {
         return Vec::new();
     }
     let doc = read(markdown, None);
@@ -175,7 +176,7 @@ fn push_web(url: String, words: String, out: &mut Vec<WebLink>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_text, web_links};
+    use super::{WebLink, plain_text, web_links};
 
     #[test]
     fn only_what_chat_renders_as_a_web_link_counts() {
@@ -195,6 +196,12 @@ mod tests {
             ("https://d.dev", "cell"),
         ];
         assert_eq!(found, expected.map(|(url, words)| (url.to_owned(), words.to_owned())));
+        for (source, url) in [
+            ("[Docs](HTTPS://a.dev/Path)", "HTTPS://a.dev/Path"),
+            ("<a href=\"https:&#47;&#47;a.dev\">Docs</a>", "https://a.dev"),
+        ] {
+            assert_eq!(web_links(source), [WebLink { url: url.into(), words: "Docs".into() }]);
+        }
     }
 
     #[test]

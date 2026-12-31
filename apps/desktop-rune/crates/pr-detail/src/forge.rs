@@ -160,8 +160,11 @@ fn origin(url: &str) -> Option<&str> {
 
 /// Reads a pull request's address. Forges that share a path shape are told apart by host.
 pub fn parse(url: &str) -> Option<Link> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let scheme = &url[..url.len() - rest.len()];
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
     let rest = rest.split(['?', '#']).next()?;
     let (authority, path) = rest.split_once('/')?;
     let authority = authority.to_lowercase();
@@ -181,7 +184,7 @@ pub fn parse(url: &str) -> Option<Link> {
             host: host.to_owned(),
             repository,
             number,
-            repository_url: format!("{scheme}{authority}/{page}"),
+            repository_url: format!("{scheme}://{authority}/{page}"),
         })
     };
     if matches!(host.as_str(), "git.cafe" | "staging.git.cafe") {
@@ -284,6 +287,8 @@ mod tests {
             read("https://git.cafe/acme/web/pulls/4"),
             is(Forge::GitCafe, "git.cafe", "acme/web", 4)
         );
+        let capitals = parse("HTTPS://github.com/acme/web/pull/12").unwrap();
+        assert_eq!(capitals.repository_url, "https://github.com/acme/web");
         assert_eq!(parse("https://github.com/acme/web/issues/12"), None);
         assert_eq!(parse("https://github.com/acme/web/pull/new"), None);
     }
