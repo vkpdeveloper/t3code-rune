@@ -72,7 +72,7 @@ fn generator(app: &App, env: &EnvironmentId, id: &str, saved: Saved) -> El {
             .on_select(move |app, tx| generators::edit(app, tx, &to, Some(&own)));
         let (to, own) = (env.clone(), id.to_owned());
         let show = MenuItem::new(t!(app, "Show models"))
-            .disabled(!saved.is_on())
+            .disabled_reason((!saved.is_on()).then(|| t!(app, "Turn on this generator first.")))
             .on_select(move |app, tx| generators::show_models(app, tx, &to, &own));
         let (to, own, name) = (env.clone(), id.to_owned(), name.clone());
         let remove = MenuItem::new(t!(app, "Remove"))

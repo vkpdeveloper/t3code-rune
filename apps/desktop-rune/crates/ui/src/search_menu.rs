@@ -21,7 +21,7 @@ const ROW: f32 = 32.0;
 #[derive(Default)]
 pub(crate) struct Search {
     edit: TextEdit,
-    /// Among the rows that can be chosen.
+    /// Among the options, including unavailable ones with explanations.
     at: usize,
     /// The submenus gone into, by their labels.
     path: Vec<String>,
@@ -69,10 +69,13 @@ fn content(app: &App, key: &str, placeholder: String, menu: Menu) -> El {
     let lines = lines(entries, search.edit.text.trim());
     let list_key = format!("{key}-list");
 
-    let choices = lines.iter().filter(|line| matches!(line, Line::Row(row) if row.is_choice()));
+    let choices = lines
+        .iter()
+        .filter(|line| matches!(line, Line::Row(row) if row.item.disabled != Some(None)));
     let count = choices.count();
     let at = search.at.min(count.saturating_sub(1));
     let mut chosen = None;
+    let mut reason = None;
     let mut index = 0;
     let rows: Vec<El> = lines
         .into_iter()
@@ -82,14 +85,18 @@ fn content(app: &App, key: &str, placeholder: String, menu: Menu) -> El {
                 let label = text(label).font(font::LABEL).color(c.text_faint).truncate();
                 row().key(format!("heading-{place}")).w_full().px(10.0).pt(8.0).pb(4.0).child(label)
             }
-            Line::Row(line) if !line.is_choice() => draw(app, *line).opacity(0.5),
+            Line::Row(line) if line.item.disabled == Some(None) => {
+                draw(app, *line).aria_disabled(true).opacity(0.5)
+            }
             Line::Row(line) => {
-                let (mine, run) = (index, line.choose(key, &path));
+                let mine = index;
+                let run = line.is_choice().then(|| line.choose(key, &path));
                 index += 1;
                 if mine == at {
-                    chosen = Some(run.clone());
+                    chosen = run.clone();
+                    reason = line.item.disabled.clone().flatten();
                 }
-                draw(app, *line)
+                let option = draw(app, *line)
                     .key(row_key(mine))
                     .fill(if mine == at { c.hover() } else { c.hover().alpha(0.0) })
                     .a11y_selected(mine == at)
@@ -100,8 +107,11 @@ fn content(app: &App, key: &str, placeholder: String, menu: Menu) -> El {
                             tx.live_only();
                         }
                         search.at = mine;
-                    })
-                    .on_press(move |app: &mut App, tx: &mut Tx| run(app, tx))
+                    });
+                match run {
+                    Some(run) => option.on_press(move |app: &mut App, tx: &mut Tx| run(app, tx)),
+                    None => option.aria_disabled(true).opacity(0.5),
+                }
             }
         })
         .collect();
@@ -181,7 +191,9 @@ fn content(app: &App, key: &str, placeholder: String, menu: Menu) -> El {
         .role("listbox")
         .children(rows)
         .children(none);
-    col().w_full().min_h(0.0).child(head).child(list)
+    let hint =
+        reason.map(|why| text(why).font(font::SMALL).color(c.text_muted).wrap().px(12.0).pb(8.0));
+    col().w_full().min_h(0.0).child(head).child(list).children(hint)
 }
 
 fn field_key(key: &str) -> String {

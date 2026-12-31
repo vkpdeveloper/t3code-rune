@@ -58,7 +58,13 @@ fn summary(app: &App, environment: &EnvironmentId) -> El {
     let logs = Button::icon(Icon::FolderOpen, t!(app, "Open logs folder"))
         .key("open-logs")
         .size(ButtonSize::Micro)
-        .disabled(diagnostics.opening_logs || folder(app, environment).is_none())
+        .disabled_because(if diagnostics.opening_logs {
+            Some(t!(app, "Opening logs folder…"))
+        } else {
+            folder(app, environment)
+                .is_none()
+                .then(|| t!(app, "The logs folder or an editor is unavailable on this machine."))
+        })
         .on_press(open_logs);
     let action = row()
         .gap(8.0)

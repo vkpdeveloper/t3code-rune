@@ -182,7 +182,7 @@ impl Scoped {
                 title,
                 wire,
                 targets: &self.targets,
-                locked: locked.is_some(),
+                locked: locked.as_deref(),
                 mixed: shown.mixed,
                 overrides,
             };

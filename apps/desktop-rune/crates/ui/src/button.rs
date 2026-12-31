@@ -129,6 +129,7 @@ pub struct Button {
     pressed: Option<bool>,
     expanded: Option<bool>,
     disabled: bool,
+    reason: Option<String>,
     busy: bool,
     tooltip: Option<String>,
     shortcut: Option<String>,
@@ -154,6 +155,7 @@ impl Button {
             pressed: None,
             expanded: None,
             disabled: false,
+            reason: None,
             busy: false,
             tooltip: None,
             shortcut: None,
@@ -251,6 +253,12 @@ impl Button {
         self
     }
 
+    /// Disable while a reason is present, keeping the explanation reachable by keyboard.
+    pub fn disabled_because(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -296,6 +304,7 @@ impl Button {
     }
 
     pub fn build(self, app: &App) -> El {
+        let disabled = self.disabled || self.reason.is_some();
         let shape = self.size.shape();
         let look = skin(app, self.kind);
         let on = self.pressed == Some(true);
@@ -303,7 +312,7 @@ impl Button {
         let muted_icon = matches!(self.kind, ButtonKind::Ghost | ButtonKind::Outline) && !on;
         let icon_ink = if muted_icon { app.colors.text_muted } else { ink };
         // A lone icon answers the pointer itself. One beside words keeps still.
-        let lift = if self.icon_only && !self.disabled { 1.1 } else { 1.0 };
+        let lift = if self.icon_only && !disabled { 1.1 } else { 1.0 };
         let glyph = |which: Icon, size: f32| {
             icon(which, size).color(icon_ink).group_color(look.hover_ink).group_scale(lift)
         };
@@ -319,14 +328,14 @@ impl Button {
             .focusable(true)
             .press_on_return()
             .label(self.label.clone())
-            .disabled(self.disabled || self.busy);
+            .disabled((self.disabled || self.busy) && self.reason.is_none());
         if look.border.a > 0.0 {
             button = button.border(1.0, look.border);
         }
-        if self.disabled {
+        if disabled {
             button = button.opacity(0.64);
         }
-        if !self.disabled && !self.busy {
+        if !disabled && !self.busy {
             button = button
                 .hover_fill(if on { app.colors.accent_soft() } else { look.hover })
                 .press_scale(if self.icon_only { 0.9 } else { 0.96 });
@@ -368,7 +377,9 @@ impl Button {
         if let Some(expanded) = self.expanded {
             button = button.expanded(expanded);
         }
-        if let Some(tip) = self.tooltip {
+        if let Some(why) = self.reason {
+            button = button.aria_disabled(true).help(why).help_side(self.side);
+        } else if let Some(tip) = self.tooltip {
             button = button.help(tip).help_side(self.side);
             if let Some(keys) = self.shortcut {
                 button = button.help_keys(split_keys(&keys));
@@ -380,7 +391,7 @@ impl Button {
         if let Some(key) = self.key {
             button = button.key(key);
         }
-        if let Some(press) = self.on_press.filter(|_| !self.disabled && !self.busy) {
+        if let Some(press) = self.on_press.filter(|_| !disabled && !self.busy) {
             button = button.on_press(move |app: &mut App, tx: &mut Tx| press(app, tx));
         }
         button
