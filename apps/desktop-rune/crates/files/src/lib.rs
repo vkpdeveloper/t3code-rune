@@ -17,7 +17,7 @@ mod state;
 mod tree;
 mod view;
 
-pub use actions::{copy_file, download, drag_file, reveal_in_file_manager};
+pub use actions::{copy_file, download, download_file, drag_file, reveal_in_file_manager};
 pub use breadcrumbs::breadcrumbs;
 use rune::{Cx, El, Tx};
 pub use state::Root;
