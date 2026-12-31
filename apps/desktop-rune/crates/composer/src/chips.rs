@@ -101,7 +101,10 @@ pub(crate) fn show(
         else {
             return false;
         };
-        app.emit(tx, intent::OpenFileLink { thread: thread.clone(), path, line: None });
+        app.emit(
+            tx,
+            intent::OpenFileLink { thread: thread.clone(), path, line: None, as_file: false },
+        );
         return true;
     }
     let mut preview = Preview {

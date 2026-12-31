@@ -9,7 +9,7 @@ use crate::inline::Rules;
 use crate::links::{self, Target};
 use crate::open;
 
-/// A picture drawn in a message, or a video it links to.
+/// A picture drawn in a message, or a picture or video it links to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrittenMedia {
     pub from: PictureSource,
@@ -21,9 +21,8 @@ pub struct WrittenMedia {
 pub fn written_media(app: &App, thread: &ThreadRef, text: &str) -> Vec<WrittenMedia> {
     let lower = text.to_ascii_lowercase();
     // Most messages have neither, and reading every one would be slow in a long thread.
-    if !["![", "<img"].iter().any(|mark| lower.contains(mark))
-        && !links::VIDEOS.iter().any(|ending| lower.contains(ending))
-    {
+    let mut marks = ["![", "<img"].iter().chain(&links::VIDEOS).chain(&links::IMAGES);
+    if !marks.any(|mark| lower.contains(mark)) {
         return Vec::new();
     }
     let root = open::root(app, Some(thread));
@@ -75,10 +74,10 @@ impl Reader<'_> {
                     cells.for_each(|cell| self.links(cell));
                 }
                 Block::Image { src, alt, .. } => {
-                    // A still that links to its video opens the video.
+                    // A still that links to its video, or to a larger picture, opens that.
                     let link = self.doc.found.image_links.get(src);
                     let link = link.and_then(|href| links::destination(href));
-                    if !link.is_some_and(|href| self.video(&href)) {
+                    if !link.is_some_and(|href| self.linked(&href)) {
                         self.picture(src, alt);
                     }
                 }
@@ -92,7 +91,7 @@ impl Reader<'_> {
             if let Target::Image(source) = links::target(href) {
                 self.picture(&source, "");
             } else {
-                self.video(href);
+                self.linked(href);
             }
         }
     }
@@ -104,17 +103,20 @@ impl Reader<'_> {
         }
     }
 
-    fn video(&mut self, href: &str) -> bool {
-        let from = match links::target(href) {
+    /// False for a link that leads to anything but a picture or video.
+    fn linked(&mut self, href: &str) -> bool {
+        let found = match links::target(href) {
             // `/tmp/*.mp4` reads as a path but is no file.
             Target::File(file) | Target::NamedFile(file) if !file.path.contains('*') => {
-                open::video_file(&file.path, self.root)
+                open::media_file(&file.path, self.root)
             }
-            Target::Web(url) => open::web_video(self.app, Some(self.thread), &url),
+            Target::Web(url) => {
+                open::web_video(self.app, Some(self.thread), &url).map(|from| (from, true))
+            }
             _ => None,
         };
-        let Some(from) = from else { return false };
-        self.shown.push(WrittenMedia { name: from.file_name(), from, video: true });
+        let Some((from, video)) = found else { return false };
+        self.shown.push(WrittenMedia { name: from.file_name(), from, video });
         true
     }
 }

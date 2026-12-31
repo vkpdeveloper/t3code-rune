@@ -1,7 +1,7 @@
 //! What can be done with a picture or video: copy it, save it, or find its file.
 
 use rune::{El, Tx};
-use t3_core::intent::{OpenFileLink, OpenPanel, Panel};
+use t3_core::intent::{OpenPanel, Panel};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
 use t3_ui::{Icon, MenuItem, Toast, context_menu, dismiss_toast, toast};
@@ -33,16 +33,11 @@ pub(crate) fn with_menu(
         }
         if let Some((path, thread)) = item.path.clone().zip(thread.cloned()) {
             let open = MenuItem::new(t!(app, "Open in file viewer")).icon(Icon::PanelRight);
-            let video = item.video;
             menu = menu.item(open.on_select(move |app, tx| {
                 viewer::close(app, tx);
-                let (thread, path) = (thread.clone(), path.clone());
-                if video {
-                    // A link to a video would come straight back here.
-                    app.emit(tx, OpenPanel { thread, panel: Panel::File { path, line: None } });
-                } else {
-                    app.emit(tx, OpenFileLink { thread, path, line: None });
-                }
+                // A file link would come straight back here.
+                let panel = Panel::File { path: path.clone(), line: None };
+                app.emit(tx, OpenPanel { thread: thread.clone(), panel });
             }));
         }
         let (saved, copied) = (item.clone(), item.clone());

@@ -132,33 +132,31 @@ pub fn stream_text(app: &mut App, tx: &mut Tx, thread: &ThreadRef, chunk: &str) 
 /// Ends the thread with a page an agent drew, 600 points tall in a narrow chat and 300 in a wide
 /// one.
 pub fn add_page(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    let Some(open) = app.get_mut::<Store>().details.get_mut(thread) else { return };
+    let Some(last) = open.detail.items().next_back() else { return };
+    let now = Timestamp::now();
     let page = json!({
         "attachmentId": "drawn", "title": "Drawn", "height": 600,
         "heights": [[728, 600], [1152, 300]],
     });
     let item = json!({
-        "id": "drawn", "type": "dynamic_tool", "toolName": "mcp__t3-code__html_render",
-        "input": {}, "output": { "htmlRender": page },
+        "id": "drawn", "threadId": thread.thread, "runId": last.run_id, "ordinal": last.ordinal + 1,
+        "type": "dynamic_tool", "status": "completed", "startedAt": now, "completedAt": now,
+        "updatedAt": now, "toolName": "mcp__t3-code__html_render", "input": {},
+        "output": { "htmlRender": page },
     });
-    add_item(app, tx, thread, item);
+    put_item(app, tx, thread, item);
 }
 
-/// Ends the thread with an item, of which `item` gives the id, the type and what that type needs.
-pub fn add_item(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Value) {
+/// Adds an item to the thread, or changes the one with its id, as the server's stream would.
+pub fn put_item(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Value) {
     let Some(open) = app.get_mut::<Store>().details.get_mut(thread) else { return };
-    let Some(last) = open.detail.items().next_back() else { return };
-    let now = Timestamp::now();
-    let base = json!({
-        "threadId": thread.thread, "runId": last.run_id, "ordinal": last.ordinal + 1,
-        "status": "completed", "startedAt": now, "completedAt": now, "updatedAt": now,
-    });
-    let item = with(base, item);
     let event = json!({
         "kind": "event",
         "sequence": open.detail.sequence() + 1,
         "event": {
             "id": item["id"], "threadId": thread.thread, "type": "turn-item.updated",
-            "occurredAt": now, "payload": item,
+            "occurredAt": Timestamp::now(), "payload": item,
         },
     });
     if let Some(event) = DetailEvent::read(event) {

@@ -4,7 +4,7 @@ use rune::{Cx, El, Mods, PointerButton, Tx, el};
 use rune_kit::{ImageZoom, Preview};
 use serde_json::json;
 use t3_core::intent::{
-    Navigate, OpenPanel, OpenPicture, OpenVideo, Panel, PanelRevision, PictureSource,
+    Navigate, OpenFileLink, OpenMedia, OpenPanel, OpenPicture, Panel, PanelRevision, PictureSource,
 };
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::client::BrowserLinkTarget;
@@ -40,7 +40,7 @@ pub fn follow(app: &mut App, tx: &mut Tx, look: &std::rc::Rc<Look>, href: &str) 
     let target = links::target(href);
     if let Target::File(file) | Target::NamedFile(file) = &target {
         let Some(thread) = look.thread.as_ref() else { return };
-        if open_video(app, tx, thread, Some(&look.key), &file.path) {
+        if open_media(app, tx, thread, Some(&look.key), &file.path) {
             return;
         }
         let look = look.clone();
@@ -60,10 +60,9 @@ fn dispatch(app: &mut App, tx: &mut Tx, look: &Look, target: Target) {
             let root = root(app, Some(thread));
             let path = paths::in_panel(&file.path, root.as_deref());
             if look.message {
-                app.emit(
-                    tx,
-                    t3_core::intent::OpenFileLink { thread: thread.clone(), path, line: file.line },
-                );
+                let (thread, line) = (thread.clone(), file.line);
+                // `follow` has already left it out of the media viewer.
+                app.emit(tx, OpenFileLink { thread, path, line, as_file: true });
             } else {
                 show(app, tx, thread, Panel::File { path, line: file.line });
             }
@@ -75,10 +74,10 @@ fn dispatch(app: &mut App, tx: &mut Tx, look: &Look, target: Target) {
     }
 }
 
-/// Plays a video file over the window, wherever it is on the thread's machine. False leaves the
-/// click to whoever asked: the path is not a video, or a modifier or the middle button was held.
-/// `message` is the key of the message the link is in.
-pub fn open_video(
+/// Shows a picture or video file over the window, wherever it is on the thread's machine. False
+/// leaves the click to whoever asked: the path is neither, or a modifier or the middle button was
+/// held. `message` is the key of the message the link is in.
+pub fn open_media(
     app: &mut App,
     tx: &mut Tx,
     thread: &ThreadRef,
@@ -88,27 +87,20 @@ pub fn open_video(
     if external_click(tx) {
         return false;
     }
-    let Some(from) = video_file(path, root(app, Some(thread)).as_deref()) else { return false };
-    play(app, tx, Some(thread), message, from);
+    let found = media_file(path, root(app, Some(thread)).as_deref());
+    let Some((from, video)) = found else { return false };
+    let message = message.map(str::to_owned);
+    app.emit(tx, OpenMedia { thread: Some(thread.clone()), message, from, video });
     true
 }
 
-fn play(
-    app: &mut App,
-    tx: &mut Tx,
-    thread: Option<&ThreadRef>,
-    message: Option<&str>,
-    from: PictureSource,
-) {
-    let message = message.map(str::to_owned);
-    app.emit(tx, OpenVideo { thread: thread.cloned(), message, from });
-}
-
-/// The video a path leads to on the thread's machine.
-pub fn video_file(path: &str, root: Option<&str>) -> Option<PictureSource> {
+/// The picture or video a path leads to on the thread's machine, and whether it is a video.
+pub fn media_file(path: &str, root: Option<&str>) -> Option<(PictureSource, bool)> {
     let full = paths::join(root?, path);
-    (links::is_video(path) && paths::is_absolute(&full))
-        .then(|| PictureSource::Host { path: full, relative: !paths::is_absolute(path) })
+    let video = links::is_video(path);
+    let shown = (video || links::is_image(path)) && paths::is_absolute(&full);
+    let relative = !paths::is_absolute(path);
+    shown.then_some((PictureSource::Host { path: full, relative }, video))
 }
 
 /// The video a web address leads to, when this machine can reach it.
@@ -144,7 +136,8 @@ pub fn web(
     if !external_click(tx)
         && let Some(from) = web_video(app, thread, url)
     {
-        return play(app, tx, thread, message, from);
+        let (thread, message) = (thread.cloned(), message.map(str::to_owned));
+        return app.emit(tx, OpenMedia { thread, message, from, video: true });
     }
     let Some(thread) = thread else {
         if tx.mods() == rune::Mods::NONE

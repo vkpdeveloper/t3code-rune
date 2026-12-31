@@ -30,7 +30,7 @@ pub use workspace::with_linked_file;
 pub use attached::{Video, VideoPlayer};
 pub use links::{bare_issue, push_address};
 pub use media::{ImagePreview, OpenUpload, written_out};
-pub use open::{link_menu, open_video};
+pub use open::{link_menu, open_media};
 pub use page::Page;
 pub use plain::{comment_preview, plain_text};
 pub use preview::{IssueInput, PullRequestInput};

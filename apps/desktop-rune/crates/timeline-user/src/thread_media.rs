@@ -50,8 +50,8 @@ fn in_item(app: &App, thread: &ThreadRef, item: &Item) -> Vec<Media> {
 mod tests {
     use rune::Tx;
     use serde_json::{Value, json};
-    use t3_core::intent::{OpenPicture, OpenVideo, PictureSource};
-    use t3_store::fixtures;
+    use t3_core::intent::{OpenPicture, PictureSource};
+    use t3_store::{Timestamp, fixtures};
 
     use super::*;
     use crate::viewer::{open_in_thread, shown, step};
@@ -67,8 +67,17 @@ mod tests {
         (app, thread)
     }
 
+    /// Ends the thread with an item, of which `item` gives the id, the type and what that needs.
     fn say(app: &mut App, thread: &ThreadRef, item: Value) {
-        fixtures::add_item(app, &mut Tx::default(), thread, item);
+        let timeline = app.get::<Store>().timeline(thread).unwrap();
+        let last = timeline.items().next_back().unwrap();
+        let now = Timestamp::now();
+        let mut whole = json!({
+            "threadId": thread.thread, "runId": last.run_id, "ordinal": last.ordinal + 1,
+            "status": "completed", "startedAt": now, "completedAt": now, "updatedAt": now,
+        });
+        whole.as_object_mut().unwrap().extend(item.as_object().unwrap().clone());
+        fixtures::put_item(app, &mut Tx::default(), thread, whole);
     }
 
     fn reply(app: &mut App, thread: &ThreadRef, id: &str, text: &str) {
@@ -86,6 +95,10 @@ mod tests {
         let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, [0; 4]);
         let (thread, message) = (Some(thread.clone()), message.to_owned());
         app.emit(&mut Tx::default(), OpenPicture { thread, message, name, from, image });
+    }
+
+    fn press_link(app: &mut App, thread: &ThreadRef, message: Option<&str>, path: &str) {
+        assert!(t3_markdown::open_media(app, &mut Tx::default(), thread, message, path));
     }
 
     #[test]
@@ -131,10 +144,29 @@ mod tests {
         }
         press_picture(&mut app, &thread, "two", "/tmp/same.png");
         assert_eq!(shown(&app), Some(("same.png", 2, 6)));
-        let from = PictureSource::Host { path: "/tmp/clip.mp4".into(), relative: false };
-        let message = Some("three".to_owned());
-        app.emit(&mut Tx::default(), OpenVideo { thread: Some(thread), message, from });
+        press_link(&mut app, &thread, Some("three"), "/tmp/clip.mp4");
         assert_eq!(shown(&app), Some(("clip.mp4", 5, 6)));
+    }
+
+    #[test]
+    fn a_linked_picture_is_a_step_away_and_one_that_is_also_shown_counts_once() {
+        let (mut app, thread) = chat();
+        reply(&mut app, &thread, "one", "![Shown](docs/shown.png)");
+        let root = "/home/dev/atlas";
+        let text = format!(
+            "See [the plan](/tmp/plan.png).\n\n![Shown](docs/shown.png)\n\n\
+             It is [this file]({root}/docs/shown.png), after [the clip](/tmp/clip.mp4)."
+        );
+        reply(&mut app, &thread, "two", &text);
+        press_link(&mut app, &thread, Some("two"), "/tmp/plan.png");
+        assert_eq!(shown(&app), Some(("plan.png", 1, 4)));
+        step(&mut app, &mut Tx::default(), 1);
+        assert_eq!(shown(&app), Some(("shown.png", 2, 4)));
+        press_link(&mut app, &thread, Some("two"), &format!("{root}/docs/shown.png"));
+        assert_eq!(shown(&app), Some(("shown.png", 2, 4)));
+        // From a row or chip outside any message, the picture opens by itself.
+        press_link(&mut app, &thread, None, "/tmp/plan.png");
+        assert_eq!(shown(&app), Some(("plan.png", 0, 1)));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use rune::{
     ChromeInsets, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, Player, PlayerState,
     SurfaceFit, Transition, Tx, WheelEvent, col, el, row, text,
 };
-use t3_core::intent::{AttachFiles, OpenPicture, OpenVideo, PictureSource};
+use t3_core::intent::{AttachFiles, OpenMedia, OpenPicture, PictureSource};
 use t3_core::{App, ChatPane, ThreadRef, motion};
 use t3_markdown::WrittenMedia;
 use t3_prefs::t;
@@ -136,7 +136,11 @@ fn in_message(
         }
     };
     let mut hasher = DefaultHasher::new();
-    source.hash(&mut hasher);
+    // A file is the same one whether its path was written in full or not.
+    match &path {
+        Some(path) => path.hash(&mut hasher),
+        None => source.hash(&mut hasher),
+    }
     let key = format!("{key}-{:x}", hasher.finish());
     let name = if name.is_empty() { "image" } else { name };
     Some(Media { video, path, has_thumbnail: false, ..Media::image(key, source, name) })
@@ -169,11 +173,11 @@ pub(crate) fn open_picture(app: &mut App, tx: &mut Tx, asked: &OpenPicture) {
     open_written(app, tx, item, thread.as_ref());
 }
 
-/// A video behind a link.
-pub(crate) fn open_video(app: &mut App, tx: &mut Tx, asked: &OpenVideo) {
-    let OpenVideo { thread, message, from } = asked;
-    let key = message.as_deref().unwrap_or("message-video");
-    let Some(item) = in_message(key, thread.as_ref(), from, &from.file_name(), true) else {
+/// A picture or video behind a link.
+pub(crate) fn open_linked(app: &mut App, tx: &mut Tx, asked: &OpenMedia) {
+    let OpenMedia { thread, message, from, video } = asked;
+    let key = message.as_deref().unwrap_or("message-link");
+    let Some(item) = in_message(key, thread.as_ref(), from, &from.file_name(), *video) else {
         return;
     };
     open_written(app, tx, item, thread.as_ref());
@@ -558,13 +562,21 @@ fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
     let c = &app.colors;
     let item = &open.items[open.index];
     let whole = media::image(app, &item.source, None);
-    if let Picture::Failed(_) = whole {
-        let remote = matches!(item.source, Source::Url(_));
-        let line = if remote {
-            t!(app, "This image could not be loaded.")
-        } else {
-            t!(app, "Image unavailable. The file may have been moved or deleted.")
-        };
+    let problem = match (&whole, &item.source) {
+        (Picture::Failed(_), Source::Url(_)) => Some(t!(app, "This image could not be loaded.")),
+        (Picture::Failed(_), _) => {
+            Some(t!(app, "Image unavailable. The file may have been moved or deleted."))
+        }
+        // It loads by itself once the machine is back.
+        (Picture::Loading(_), Source::Asset(environment, _))
+            if !app.environments.contains_key(environment)
+                && media::any_loaded(app, &item.source).is_none() =>
+        {
+            Some(t!(app, "This environment is not connected."))
+        }
+        _ => None,
+    };
+    if let Some(line) = problem {
         return failure(app, item, line, stage);
     }
     let fit = fit(app, open, stage);

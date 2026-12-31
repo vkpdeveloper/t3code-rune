@@ -22,6 +22,8 @@ fn the_pictures_and_videos_of_a_message_are_read_in_order() {
 
 [![Still](/tmp/still.png)](/tmp/seven.mov)
 
+[![Small](/tmp/small.png)](docs/large.png)
+
 </details>
 
 ![](data:image/png;base64,AAAA)
@@ -30,7 +32,10 @@ fn the_pictures_and_videos_of_a_message_are_read_in_order() {
 ![Only code](/tmp/code.png)
 ```
 
-All of `/tmp/*.mp4`, [a page](https://a.dev/) and [a picture file](/tmp/file.png).
+Saved as [the new icon](docs/icon.SVG) and `/tmp/eight.webp:3`.
+
+All of `/tmp/*.mp4` and `/tmp/*.png`, [a page](https://a.dev/), [a web picture](https://a.dev/nine.png),
+[a scan](/tmp/scan.tiff) and [a photo](/tmp/photo.heic).
 ";
     let host = |path: &str, relative| PictureSource::Host { path: path.into(), relative };
     let web = |url: &str| PictureSource::Direct(url.into());
@@ -44,7 +49,14 @@ All of `/tmp/*.mp4`, [a page](https://a.dev/) and [a picture file](/tmp/file.png
         (web("https://a.dev/five.mp4"), "five.mp4", true),
         (web("https://a.dev/six.png"), "six.png", false),
         (host("/tmp/seven.mov", false), "seven.mov", true),
+        (host(&format!("{root}/docs/large.png"), true), "large.png", false),
         (web("data:image/png;base64,AAAA"), "", false),
+        (host(&format!("{root}/docs/icon.SVG"), true), "icon.SVG", false),
+        (host("/tmp/eight.webp", false), "eight.webp", false),
     ];
     assert_eq!(found, expected.map(|(from, name, video)| (from, name.to_owned(), video)));
+
+    let only_a_link = written_media(&app, &thread, "Saved to [the shot](/tmp/Shot.PNG).");
+    let names: Vec<_> = only_a_link.into_iter().map(|it| it.name).collect();
+    assert_eq!(names, ["Shot.PNG"]);
 }

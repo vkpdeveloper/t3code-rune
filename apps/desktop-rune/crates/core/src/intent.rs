@@ -61,6 +61,8 @@ pub struct OpenFileLink {
     pub thread: ThreadRef,
     pub path: String,
     pub line: Option<u32>,
+    /// Never in the media viewer, as after a click with a modifier or the middle button.
+    pub as_file: bool,
 }
 /// Whether the system rejected Drift's shortcut because another app holds it.
 pub struct DriftShortcutTaken(pub bool);
@@ -129,13 +131,14 @@ pub struct OpenPicture {
     pub image: rune::image::Image,
 }
 
-/// Plays a video over the whole window.
+/// Shows a picture or video behind a link over the whole window.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenVideo {
+pub struct OpenMedia {
     pub thread: Option<ThreadRef>,
     /// The key of the message it is in. None for a link anywhere else.
     pub message: Option<String>,
     pub from: PictureSource,
+    pub video: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

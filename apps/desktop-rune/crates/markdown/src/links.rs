@@ -339,6 +339,16 @@ pub fn is_video(source: &str) -> bool {
     VIDEOS.iter().any(|ending| path.ends_with(ending))
 }
 
+/// What the media viewer draws. TIFF and HEIC stay with the file preview, which can read the first
+/// and says so when this device cannot read the second.
+pub const IMAGES: [&str; 11] =
+    [".png", ".apng", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg"];
+
+pub fn is_image(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    IMAGES.iter().any(|ending| path.ends_with(ending))
+}
+
 /// Whether a web address leads to a video itself, not to a code host's page about one.
 pub fn is_video_file(url: &str) -> bool {
     is_video(url) && !(web_host(url).and_then(code_host).is_some() && url.contains("/blob/"))

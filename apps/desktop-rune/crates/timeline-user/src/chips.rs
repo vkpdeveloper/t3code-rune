@@ -4,7 +4,7 @@
 use rune::{Color, Cursor, El, InlineAlign, InlineBox, ScrollSpec, TextStyle, Tx, col, row, text};
 use serde_json::Value;
 use t3_core::citation::{Citation, Reveal, START};
-use t3_core::intent::{Navigate, OpenPanel, Panel};
+use t3_core::intent::{Navigate, OpenFileLink, OpenPanel, Panel};
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::{Arg, t};
 use t3_store::{Store, saved_secrets};
@@ -87,7 +87,7 @@ fn run(app: &mut App, tx: &mut Tx, key: &str, thread: &ThreadRef, press: &Press)
         Press::Source(quote) => app.emit(tx, Reveal(*quote)),
         Press::Details => toggle(app, tx, key),
         Press::File(path, line) => {
-            app.emit(tx, t3_core::intent::OpenFileLink { thread: thread.clone(), path, line })
+            app.emit(tx, OpenFileLink { thread: thread.clone(), path, line, as_file: false })
         }
         Press::PullRequest(url) => {
             let panel = Panel::PullRequest { environment: thread.environment.clone(), url };
@@ -102,12 +102,11 @@ fn run(app: &mut App, tx: &mut Tx, key: &str, thread: &ThreadRef, press: &Press)
 /// Opens a link in a message: a file where the person prefers, anything else as a link in a reply.
 pub(crate) fn follow(app: &mut App, tx: &mut Tx, thread: &ThreadRef, url: &str) {
     match crate::text::file_link(url) {
-        Some((path, _)) if t3_markdown::open_video(app, tx, thread, None, &path) => {}
+        Some((path, _)) if t3_markdown::open_media(app, tx, thread, None, &path) => {}
         Some((path, line)) => {
-            let owner = thread.clone();
-            let press = Press::File(path.clone(), line);
-            t3_markdown::with_linked_file(app, tx, thread, &path, move |app, tx| {
-                run(app, tx, "", &owner, &press);
+            let link = OpenFileLink { thread: thread.clone(), path, line, as_file: true };
+            t3_markdown::with_linked_file(app, tx, thread, &link.path.clone(), move |app, tx| {
+                app.emit(tx, link);
             });
         }
         None => t3_markdown::open_address(app, tx, thread, url),
