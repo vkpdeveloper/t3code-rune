@@ -114,3 +114,85 @@ fn dropping_the_client_closes_the_socket() {
     closed.recv_timeout(WAIT).unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn a_shared_worker_isolates_a_blocked_then_panicking_callback() {
+    use std::collections::HashMap;
+
+    // Discover two sockets on the same worker without depending on which
+    // other tests happen to be dialing at the same time.
+    let mut peers = Vec::new();
+    let mut workers = HashMap::new();
+    let mut pair = None;
+    for index in 0..9 {
+        let (client, closed, server) = start(|mut s| {
+            while let Ok(message) = s.0.read() {
+                if let Message::Text(text) = message {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    s.send(json!({"_tag":"Exit", "requestId":request["id"],
+                        "exit":{"_tag":"Success","value":request["tag"]}}));
+                }
+            }
+        });
+        let (tx, rx) = channel();
+        client.call("which", Value::Null, move |result| {
+            assert_eq!(result, Ok(json!("which")));
+            tx.send(std::thread::current().id()).unwrap();
+        });
+        peers.push((client, closed, server));
+        if let Some(other) = workers.insert(rx.recv_timeout(WAIT).unwrap(), index) {
+            pair = Some((other, index));
+            break;
+        }
+    }
+    let (a, b) = pair.expect("workers should be shared");
+    let (entered, blocked) = channel();
+    let (release, wait) = channel();
+    peers[a].0.call("block", Value::Null, move |_| {
+        entered.send(()).unwrap();
+        wait.recv_timeout(WAIT).unwrap();
+        panic!("bad callback");
+    });
+    blocked.recv_timeout(WAIT).unwrap();
+    let answer = call(&peers[b].0, "probe");
+    let (sent, turn) = channel();
+    peers[b].0.after_io(move || sent.send(()).unwrap());
+    assert!(turn.try_recv().is_err());
+    release.send(()).unwrap();
+    assert!(peers[a].1.recv_timeout(WAIT).unwrap().contains("panicked"));
+    turn.recv_timeout(WAIT).unwrap();
+    assert_eq!(answer.recv_timeout(WAIT).unwrap(), Ok(json!("probe")));
+    for (i, (client, closed, server)) in peers.into_iter().enumerate() {
+        drop(client);
+        if i != a {
+            closed.recv_timeout(WAIT).unwrap();
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn a_buffered_burst_larger_than_one_turn_drains_in_order() {
+    let (client, closed, server) = start(|mut s| {
+        let id = s.read()["id"].clone();
+        for n in 0..175 {
+            let chunk = json!({"_tag":"Chunk", "requestId":id, "values":[n]});
+            s.0.write(Message::text(chunk.to_string())).unwrap();
+        }
+        s.0.flush().unwrap();
+        for _ in 0..175 {
+            assert_eq!(s.read(), json!({"_tag":"Ack", "requestId":id}));
+        }
+    });
+    let (tx, rx) = channel();
+    let _subscription = client.subscribe("stream", Value::Null, move |event| {
+        if let StreamEvent::Values(values) = event {
+            tx.send(values).unwrap();
+        }
+    });
+    for n in 0..175 {
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), [json!(n)]);
+    }
+    closed.recv_timeout(WAIT).unwrap();
+    server.join().unwrap();
+}

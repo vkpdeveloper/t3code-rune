@@ -1,5 +1,7 @@
 //! Effect RPC over one WebSocket, as `apps/server` speaks it: JSON envelopes, one `Ack` per stream
-//! chunk, and large frames split into parts. The socket thread sleeps until there is traffic.
+//! chunk, and large frames split into parts. Socket workers sleep until there is traffic.
+
+mod worker;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -9,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use polling::{Event, Events, Poller};
+use polling::{Event, Poller};
 use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
@@ -115,11 +117,13 @@ impl Drop for Pending {
 enum Command {
     Request { id: u64, tag: String, payload: Value, pending: Pending },
     Interrupt(u64),
+    AfterIo(Box<dyn FnOnce() + Send>),
 }
 
 struct Shared {
     commands: Sender<Command>,
-    poller: Arc<Poller>,
+    worker: Arc<worker::Worker>,
+    key: usize,
     next_id: AtomicU64,
     frames: Arc<AtomicU64>,
 }
@@ -127,7 +131,7 @@ struct Shared {
 impl Shared {
     fn send(&self, command: Command) {
         if self.commands.send(command).is_ok() {
-            let _ = self.poller.notify();
+            self.worker.wake(self.key);
         }
     }
 }
@@ -136,11 +140,11 @@ impl Drop for Shared {
     fn drop(&mut self) {
         // Swap the sender out first, so the woken thread sees a closed channel.
         self.commands = channel().0;
-        let _ = self.poller.notify();
+        self.worker.wake(self.key);
     }
 }
 
-/// Cheap to clone. The socket closes when the last clone is dropped; callbacks run on its thread.
+/// Cheap to clone. The socket closes when the last clone is dropped; callbacks share a socket worker and must not block.
 #[derive(Clone)]
 pub struct Client(Arc<Shared>);
 
@@ -169,32 +173,33 @@ impl Client {
         let socket = dial(format!("{url}{separator}frameParts=1"))?;
         tcp(&socket)?.set_nonblocking(true)?;
 
-        let poller = Arc::new(Poller::new()?);
         let (commands, inbox) = channel();
         let frames = Arc::new(AtomicU64::new(0));
-        let mut connection = Connection {
+        let (worker, key) = worker::acquire()?;
+        let connection = Box::new(Connection {
             frames: Arc::clone(&frames),
             socket,
-            poller: Arc::clone(&poller),
+            poller: worker.poller.clone(),
             inbox,
             pending: HashMap::new(),
             parts: String::new(),
             unflushed: false,
-        };
-        std::thread::Builder::new().name("t3-rpc".into()).spawn(move || {
-            let why = connection.run();
-            for (_, pending) in connection.pending.drain() {
-                pending.finish(Err(RpcError::Disconnected(why.clone())));
-            }
-            drop(connection);
-            on_close(why);
-        })?;
-        Ok(Self(Arc::new(Shared { commands, poller, frames, next_id: AtomicU64::new(1) })))
+            last_frame: Instant::now(),
+            pinged: None,
+        });
+        worker.open(key, connection, Box::new(on_close))?;
+        Ok(Self(Arc::new(Shared { commands, worker, key, frames, next_id: AtomicU64::new(1) })))
     }
 
     /// Any traffic since a probe started proves the socket is still alive.
     pub fn frames_received(&self) -> u64 {
         self.0.frames.load(Ordering::Relaxed)
+    }
+
+    /// Run after the worker has handled earlier commands and polled incoming
+    /// frames. If the socket closes first, only the close callback is guaranteed.
+    pub fn after_io(&self, then: impl FnOnce() + Send + 'static) {
+        self.0.send(Command::AfterIo(Box::new(then)));
     }
 
     pub fn call(
@@ -242,7 +247,10 @@ fn dial(mut url: String) -> Result<Socket, Box<dyn std::error::Error + Send + Sy
         stream.set_read_timeout(Some(limit))?;
         stream.set_write_timeout(Some(limit))?;
         stream.set_nodelay(true)?;
-        match tungstenite::client_tls(request, stream) {
+        // Most machines send small deltas. Grow for snapshots instead of reserving
+        // the default 128 KiB per socket. Frame and message limits stay unchanged.
+        let config = tungstenite::protocol::WebSocketConfig::default().read_buffer_size(4 * 1024);
+        match tungstenite::client_tls_with_config(request, stream, Some(config), None) {
             Ok((socket, _)) => return Ok(socket),
             Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(reply)))
                 if reply.status().is_redirection()
@@ -273,89 +281,82 @@ struct Connection {
     pending: HashMap<u64, Pending>,
     parts: String,
     unflushed: bool,
+    last_frame: Instant,
+    pinged: Option<Instant>,
 }
 
 impl Connection {
-    /// Runs until the socket ends and returns why.
-    fn run(&mut self) -> String {
-        // SAFETY: the socket lives in `self` and is removed from the poller below, before it drops.
-        let added =
-            tcp(&self.socket).and_then(|stream| unsafe { self.poller.add(stream, Event::none(0)) });
-        if let Err(error) = added {
-            return error.to_string();
-        }
-        let why = self.pump().unwrap_or_else(|why| why);
-        if let Ok(stream) = tcp(&self.socket) {
-            let _ = self.poller.delete(stream);
-        }
-        why
-    }
-
-    fn pump(&mut self) -> Result<String, String> {
-        let mut events = Events::new();
-        let mut last_frame = Instant::now();
-        let mut pinged = None::<Instant>;
-        loop {
-            loop {
-                match self.inbox.try_recv() {
-                    Ok(command) => self.handle(command)?,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        let _ = self.socket.close(None);
-                        let _ = self.socket.flush();
-                        return Ok("closed by the app".into());
-                    }
+    /// Do one turn of nonblocking I/O. Yield a hot connection to the others
+    /// without waiting for a new readiness edge: TLS may have more buffered.
+    fn pump(&mut self, key: usize) -> Result<Instant, String> {
+        const LIMIT: usize = 64;
+        let mut again = false;
+        let mut after_io = Vec::new();
+        for i in 1..=LIMIT {
+            match self.inbox.try_recv() {
+                Ok(command) => self.handle(command, &mut after_io)?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    let _ = self.socket.close(None);
+                    let _ = self.socket.flush();
+                    return Err("closed by the app".into());
                 }
             }
-            // Read to WouldBlock every time: TLS can hold decrypted data the poller cannot see.
-            loop {
-                let frame = self.socket.read();
-                if frame.is_ok() {
+            again = i == LIMIT;
+        }
+        for i in 1..=LIMIT {
+            match self.socket.read() {
+                Ok(frame) => {
                     self.frames.fetch_add(1, Ordering::Relaxed);
-                }
-                match frame {
-                    Ok(Message::Text(text)) => {
-                        last_frame = Instant::now();
-                        pinged = None;
-                        self.receive(text.as_str())?;
+                    self.last_frame = Instant::now();
+                    self.pinged = None;
+                    match frame {
+                        Message::Text(text) => self.receive(text.as_str())?,
+                        Message::Close(_) => return Err("the server closed the connection".into()),
+                        _ => {}
                     }
-                    Ok(Message::Close(_)) => return Err("the server closed the connection".into()),
-                    Ok(_) => {
-                        last_frame = Instant::now();
-                        pinged = None;
-                    }
-                    Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(error) => return Err(error.to_string()),
                 }
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error.to_string()),
             }
-            self.flush()?;
-
-            let deadline = match pinged {
-                Some(at) if at.elapsed() >= PING_TIMEOUT => {
-                    return Err("the server stopped responding".into());
-                }
-                Some(at) => at + PING_TIMEOUT,
-                None if last_frame.elapsed() >= IDLE_BEFORE_PING => {
-                    self.write(&json!({ "_tag": "Ping" }))?;
-                    let now = Instant::now();
-                    pinged = Some(now);
-                    now + PING_TIMEOUT
-                }
-                None => last_frame + IDLE_BEFORE_PING,
-            };
-            let interest = Event::new(0, true, self.unflushed);
-            tcp(&self.socket)
-                .and_then(|stream| self.poller.modify(stream, interest))
-                .map_err(|e| e.to_string())?;
-            events.clear();
-            self.poller
-                .wait(&mut events, Some(deadline.saturating_duration_since(Instant::now())))
-                .map_err(|e| e.to_string())?;
+            again |= i == LIMIT;
         }
+        let deadline = match self.pinged {
+            Some(at) if at.elapsed() >= PING_TIMEOUT => {
+                return Err("the server stopped responding".into());
+            }
+            Some(at) => at + PING_TIMEOUT,
+            None if self.last_frame.elapsed() >= IDLE_BEFORE_PING => {
+                self.write(&json!({ "_tag": "Ping" }))?;
+                let now = Instant::now();
+                self.pinged = Some(now);
+                now + PING_TIMEOUT
+            }
+            None => self.last_frame + IDLE_BEFORE_PING,
+        };
+        self.flush()?;
+        for then in after_io {
+            then();
+        }
+        if again {
+            return Ok(Instant::now());
+        }
+        tcp(&self.socket)
+            .and_then(|stream| self.poller.modify(stream, Event::new(key, true, self.unflushed)))
+            .map_err(|e| e.to_string())?;
+        Ok(deadline)
     }
 
-    fn handle(&mut self, command: Command) -> Result<(), String> {
+    fn handle(
+        &mut self,
+        command: Command,
+        after_io: &mut Vec<Box<dyn FnOnce() + Send>>,
+    ) -> Result<(), String> {
         match command {
+            Command::AfterIo(then) => {
+                after_io.push(then);
+                Ok(())
+            }
             Command::Request { id, tag, payload, pending } => {
                 self.pending.insert(id, pending);
                 self.write(&json!({
@@ -404,7 +405,7 @@ impl Connection {
                 };
                 if let Some(Pending(Some(Callback::Stream(on)))) = self.pending.get_mut(&id) {
                     on(StreamEvent::Values(values));
-                    self.write(&json!({ "_tag": "Ack", "requestId": id.to_string() }))?;
+                    self.write_text(format!(r#"{{"_tag":"Ack","requestId":"{id}"}}"#))?;
                 }
                 Ok(())
             }
@@ -421,7 +422,11 @@ impl Connection {
     }
 
     fn write(&mut self, message: &Value) -> Result<(), String> {
-        match self.socket.write(Message::text(message.to_string())) {
+        self.write_text(message.to_string())
+    }
+
+    fn write_text(&mut self, text: String) -> Result<(), String> {
+        match self.socket.write(Message::text(text)) {
             Ok(()) => {}
             // The frame stays queued in the socket and goes out on the next flush.
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
