@@ -13,7 +13,7 @@ use t3_ui::{
 };
 
 use crate::actions::or_toast;
-use crate::group::mark;
+use crate::group::{mark, shown_group};
 use crate::state::{Rows, rows};
 
 const DIALOG: &str = "sidebar-thread-group";
@@ -42,8 +42,8 @@ fn clean_name(name: &str) -> Option<String> {
 /// Every group with a thread still in play, by name.
 fn listed(app: &App) -> Vec<ThreadGroup> {
     let mut groups: Vec<ThreadGroup> = Vec::new();
-    for (_, thread) in app.get::<Store>().threads() {
-        let Some(group) = &thread.group else { continue };
+    for (environment, thread) in app.get::<Store>().threads() {
+        let Some(group) = shown_group(app, environment, thread) else { continue };
         if thread.is_settled() {
             continue;
         }
@@ -68,8 +68,9 @@ pub fn edit(app: &mut App, tx: &mut Tx, group: ThreadGroup) {
     // Snapshot the preview on open. Saving still reads current membership.
     let mut icon = group.icon.clone();
     let mut count = 0;
-    for (_, thread) in app.get::<Store>().threads() {
-        let Some(member) = thread.group.as_ref().filter(|it| it.id == group.id) else { continue };
+    for (environment, thread) in app.get::<Store>().threads() {
+        let member = shown_group(app, environment, thread).filter(|it| it.id == group.id);
+        let Some(member) = member else { continue };
         count += 1;
         if icon.is_none() {
             icon.clone_from(&member.icon);
@@ -109,11 +110,13 @@ pub fn dissolve(app: &mut App, tx: &mut Tx, group: &str) {
     );
 }
 
-/// Every thread of the group on every machine, including those no list shows.
+/// Every thread of the group on every machine that has groups on, including those no list shows.
 fn members(app: &App, group: &str) -> Vec<ThreadRef> {
     let mut members = Vec::new();
     for (environment, shell) in app.get::<Store>().shells() {
-        let inside = |it: &&Arc<Thread>| it.group.as_ref().is_some_and(|it| &*it.id == group);
+        let inside = |it: &&Arc<Thread>| {
+            shown_group(app, environment, it).is_some_and(|it| &*it.id == group)
+        };
         members.extend(shell.threads().filter(inside).map(|thread| ThreadRef {
             environment: environment.clone(),
             thread: thread.id.clone(),

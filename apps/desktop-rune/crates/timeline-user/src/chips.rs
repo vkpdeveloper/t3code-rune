@@ -106,7 +106,7 @@ pub(crate) fn follow(app: &mut App, tx: &mut Tx, thread: &ThreadRef, url: &str) 
         Some((path, line)) => {
             let owner = thread.clone();
             let press = Press::File(path.clone(), line);
-            t3_markdown::with_workspace_file(app, tx, thread, &path, move |app, tx| {
+            t3_markdown::with_linked_file(app, tx, thread, &path, move |app, tx| {
                 run(app, tx, "", &owner, &press);
             });
         }
