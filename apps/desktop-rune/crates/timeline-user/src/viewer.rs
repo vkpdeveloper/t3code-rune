@@ -2,19 +2,22 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{
     ChromeInsets, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, Player, PlayerState,
     SurfaceFit, Transition, Tx, WheelEvent, col, el, row, text,
 };
-use t3_core::intent::{AttachFiles, OpenPicture, OpenVideo, PictureSource};
+use t3_core::intent::{AttachFiles, OpenMedia, OpenPicture, PictureSource};
 use t3_core::{App, ChatPane, ThreadRef, motion};
+use t3_markdown::WrittenMedia;
 use t3_prefs::t;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon};
 
 use crate::media::{self, Picture, Source};
-use crate::media_menu::{local_file, with_menu};
+use crate::media_menu::{local_file, save_media, with_menu};
 use crate::playback;
+use crate::thread_media;
 use crate::zoom::{Zoom, fitted};
 
 /// A picture or video the viewer can show. `key` is unique in the window and ties a thumbnail to
@@ -99,25 +102,85 @@ pub fn open_media(
     tx.animated();
 }
 
-/// A picture inside a message, which has no thumbnail of its own to fly out of.
-pub(crate) fn open_picture(app: &mut App, tx: &mut Tx, asked: &OpenPicture) {
-    let Some((source, path)) = from(&asked.from, asked.thread.as_ref()) else { return };
-    show_picture(app, tx, asked, source, path);
+/// [`open_media`] with everything else its conversation shows a step away. What the conversation
+/// does not list, such as a picture on its way to the server, opens with `items` alone.
+pub fn open_in_thread(
+    app: &mut App,
+    tx: &mut Tx,
+    items: Vec<Media>,
+    index: usize,
+    thread: &ThreadRef,
+) {
+    let Some(opened) = items.get(index) else { return };
+    let all = thread_media::of(app, thread);
+    let (items, index) = match all.iter().position(|item| item.key == opened.key) {
+        Some(at) => (all, at),
+        None => (items, index),
+    };
+    open_media(app, tx, items, index, Some(thread.clone()));
 }
 
-fn from(from: &PictureSource, thread: Option<&ThreadRef>) -> Option<(Source, Option<String>)> {
-    Some(match from {
+/// A picture or video written into the message `key`, which has no thumbnail to fly out of. The
+/// same file can be in many messages, so its own key names both.
+fn in_message(
+    key: &str,
+    thread: Option<&ThreadRef>,
+    from: &PictureSource,
+    name: &str,
+    video: bool,
+) -> Option<Media> {
+    let (source, path) = match from {
         PictureSource::Direct(url) => (Source::url(url.as_str()), None),
         PictureSource::Host { path, relative } => {
             (Source::written(thread?, path, *relative), Some(path.clone()))
         }
-    })
+    };
+    let mut hasher = DefaultHasher::new();
+    // A file is the same one whether its path was written in full or not.
+    match &path {
+        Some(path) => path.hash(&mut hasher),
+        None => source.hash(&mut hasher),
+    }
+    let key = format!("{key}-{:x}", hasher.finish());
+    let name = if name.is_empty() { "image" } else { name };
+    Some(Media { video, path, has_thumbnail: false, ..Media::image(key, source, name) })
 }
 
-/// A video behind a link.
-pub(crate) fn open_video(app: &mut App, tx: &mut Tx, asked: &OpenVideo) {
-    let Some((source, path)) = from(&asked.from, asked.thread.as_ref()) else { return };
-    show_video(app, tx, asked.from.file_name(), source, path, asked.thread.clone());
+/// The pictures and videos in the text of the message `key`, each once.
+pub fn written(app: &App, thread: &ThreadRef, key: &str, text: &str) -> Vec<Media> {
+    let mut all: Vec<Media> = Vec::new();
+    for WrittenMedia { from, name, video } in t3_markdown::written_media(app, thread, text) {
+        all.extend(
+            in_message(key, Some(thread), &from, &name, video)
+                .filter(|item| all.iter().all(|known| known.key != item.key)),
+        );
+    }
+    all
+}
+
+fn open_written(app: &mut App, tx: &mut Tx, item: Media, thread: Option<&ThreadRef>) {
+    match thread {
+        Some(thread) => open_in_thread(app, tx, vec![item], 0, thread),
+        None => open_media(app, tx, vec![item], 0, None),
+    }
+}
+
+/// A picture inside a message.
+pub(crate) fn open_picture(app: &mut App, tx: &mut Tx, asked: &OpenPicture) {
+    let OpenPicture { thread, message, name, from, image } = asked;
+    let Some(item) = in_message(message, thread.as_ref(), from, name, false) else { return };
+    media::keep(app, &item.source, image.clone());
+    open_written(app, tx, item, thread.as_ref());
+}
+
+/// A picture or video behind a link.
+pub(crate) fn open_linked(app: &mut App, tx: &mut Tx, asked: &OpenMedia) {
+    let OpenMedia { thread, message, from, video } = asked;
+    let key = message.as_deref().unwrap_or("message-link");
+    let Some(item) = in_message(key, thread.as_ref(), from, &from.file_name(), *video) else {
+        return;
+    };
+    open_written(app, tx, item, thread.as_ref());
 }
 
 /// Plays a video that has no thumbnail to fly out of.
@@ -134,22 +197,12 @@ pub(crate) fn show_video(
 }
 
 pub(crate) fn open_upload(app: &mut App, tx: &mut Tx, asked: &t3_markdown::OpenUpload) {
+    let OpenPicture { thread, name, image, .. } = &asked.picture;
     let source = Source::resource(&asked.environment, &asked.resource);
-    show_picture(app, tx, &asked.picture, source, None);
-}
-
-fn show_picture(
-    app: &mut App,
-    tx: &mut Tx,
-    asked: &OpenPicture,
-    source: Source,
-    path: Option<String>,
-) {
-    media::keep(app, &source, asked.image.clone());
-    let name = if asked.name.is_empty() { "image".to_owned() } else { asked.name.clone() };
-    let item =
-        Media { path, has_thumbnail: false, ..Media::image("message-picture", source, name) };
-    open_media(app, tx, vec![item], 0, asked.thread.clone());
+    media::keep(app, &source, image.clone());
+    let name = if name.is_empty() { "image" } else { name };
+    let item = Media { has_thumbnail: false, ..Media::image("message-picture", source, name) };
+    open_media(app, tx, vec![item], 0, thread.clone());
 }
 
 pub(crate) fn close(app: &mut App, tx: &mut Tx) {
@@ -165,7 +218,14 @@ pub(crate) fn close(app: &mut App, tx: &mut Tx) {
     tx.unclipped_flights();
 }
 
-fn step(app: &mut App, tx: &mut Tx, by: isize) {
+/// The name of what is open, its place and how many there are.
+#[cfg(test)]
+pub(crate) fn shown(app: &App) -> Option<(&str, usize, usize)> {
+    let open = app.get::<Viewer>().open.as_ref()?;
+    Some((&open.items[open.index].name, open.index, open.items.len()))
+}
+
+pub(crate) fn step(app: &mut App, tx: &mut Tx, by: isize) {
     let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
     if open.items.len() < 2 {
         return;
@@ -399,15 +459,14 @@ fn finish_add(
 
 fn header(app: &App, open: &Open, [w, _]: [f32; 2], window: ChromeInsets) -> El {
     let (item, count) = (&open.items[open.index], open.items.len());
-    let mut title = item.name.clone();
-    if count > 1 {
-        title.push_str(&format!(" ({}/{count})", open.index + 1));
-    }
+    let words = |words: String| text(words).font(font::BODY_MEDIUM).color(app.colors.text_strong);
+    // On its own, so that a long name never cuts it off.
+    let place = (count > 1).then(|| words(format!("({}/{count})", open.index + 1)));
     let close_label =
         if item.video { t!(app, "Close video preview") } else { t!(app, "Close image preview") };
+    let unavailable =
+        !item.video && matches!(media::image(app, &item.source, None), Picture::Failed(_));
     let add = open.thread.as_ref().filter(|thread| showing_chat(app, thread)).map(|thread| {
-        let unavailable =
-            !item.video && matches!(media::image(app, &item.source, None), Picture::Failed(_));
         let (thread, item) = (thread.clone(), item.clone());
         let busy = app.get::<Viewer>().adding.contains(&(thread.clone(), item.source.clone()));
         Button::icon(Icon::MessageSquarePlus, t!(app, "Add to chat"))
@@ -419,6 +478,15 @@ fn header(app: &App, open: &Open, [w, _]: [f32; 2], window: ChromeInsets) -> El 
             .on_press(move |app, _| add_to_chat(app, &item, &thread))
             .build(app)
     });
+    let saved = item.clone();
+    let save_label = if item.video { t!(app, "Save video") } else { t!(app, "Save image") };
+    let save = Button::icon(Icon::Download, save_label)
+        .key("save")
+        .kind(ButtonKind::Overlay)
+        .size(ButtonSize::Md)
+        .disabled(unavailable)
+        .on_press(move |app, tx| save_media(app, tx, &saved))
+        .build(app);
     row()
         .key("header")
         .absolute(0.0, 0.0)
@@ -439,17 +507,13 @@ fn header(app: &App, open: &Open, [w, _]: [f32; 2], window: ChromeInsets) -> El 
                 .py(4.0)
                 .ml(-8.0)
                 .radius(8.0)
+                .gap(4.0)
                 .fill(app.colors.canvas.alpha(0.7))
-                .child(
-                    text(title)
-                        .font(font::BODY_MEDIUM)
-                        .color(app.colors.text_strong)
-                        .truncate()
-                        .shrink(),
-                ),
+                .child(words(item.name.clone()).truncate().shrink())
+                .children(place),
         )
         .child(
-            row().items_center().gap(4.0).children(add).child(
+            row().items_center().gap(4.0).children(add).child(save).child(
                 Button::icon(Icon::X, close_label)
                     .key("close")
                     .kind(ButtonKind::Overlay)
@@ -498,13 +562,21 @@ fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
     let c = &app.colors;
     let item = &open.items[open.index];
     let whole = media::image(app, &item.source, None);
-    if let Picture::Failed(_) = whole {
-        let remote = matches!(item.source, Source::Url(_));
-        let line = if remote {
-            t!(app, "This image could not be loaded.")
-        } else {
-            t!(app, "Image unavailable. The file may have been moved or deleted.")
-        };
+    let problem = match (&whole, &item.source) {
+        (Picture::Failed(_), Source::Url(_)) => Some(t!(app, "This image could not be loaded.")),
+        (Picture::Failed(_), _) => {
+            Some(t!(app, "Image unavailable. The file may have been moved or deleted."))
+        }
+        // It loads by itself once the machine is back.
+        (Picture::Loading(_), Source::Asset(environment, _))
+            if !app.environments.contains_key(environment)
+                && media::any_loaded(app, &item.source).is_none() =>
+        {
+            Some(t!(app, "This environment is not connected."))
+        }
+        _ => None,
+    };
+    if let Some(line) = problem {
         return failure(app, item, line, stage);
     }
     let fit = fit(app, open, stage);

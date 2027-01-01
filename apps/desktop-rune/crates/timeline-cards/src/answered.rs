@@ -258,7 +258,7 @@ pub(crate) fn message(
     said: &str,
 ) -> El {
     let key = format!("sent-{}", item.id);
-    let said = t3_markdown::markdown(app, cx, &key, said, false, Some(thread));
+    let said = t3_markdown::markdown(app, cx, &item.id, said, false, Some(thread));
     col()
         .key(format!("{key}-row"))
         .w_full()

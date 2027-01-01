@@ -335,9 +335,21 @@ pub fn image_source(source: &str, root: Option<&str>) -> Option<PictureSource> {
     Some(PictureSource::Host { path: paths::join(root?, &written), relative: true })
 }
 
+pub const VIDEOS: [&str; 5] = [".mp4", ".webm", ".mov", ".m4v", ".mkv"];
+
 pub fn is_video(source: &str) -> bool {
     let path = source.split(['?', '#']).next().unwrap_or(source).to_ascii_lowercase();
-    [".mp4", ".webm", ".mov", ".m4v", ".mkv"].iter().any(|ending| path.ends_with(ending))
+    VIDEOS.iter().any(|ending| path.ends_with(ending))
+}
+
+/// What the media viewer draws. TIFF and HEIC stay with the file preview, which can read the first
+/// and says so when this device cannot read the second.
+pub const IMAGES: [&str; 11] =
+    [".png", ".apng", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg"];
+
+pub fn is_image(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    IMAGES.iter().any(|ending| path.ends_with(ending))
 }
 
 /// Whether a web address leads to a video itself, not to a code host's page about one.

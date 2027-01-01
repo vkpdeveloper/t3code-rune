@@ -4,7 +4,7 @@ use rune::{Cx, El, Mods, PointerButton, Tx, el};
 use rune_kit::{ImageZoom, Preview};
 use serde_json::json;
 use t3_core::intent::{
-    Navigate, OpenPanel, OpenPicture, OpenVideo, Panel, PanelRevision, PictureSource,
+    Navigate, OpenFileLink, OpenMedia, OpenPanel, OpenPicture, Panel, PanelRevision, PictureSource,
 };
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::client::BrowserLinkTarget;
@@ -40,7 +40,7 @@ pub fn follow(app: &mut App, tx: &mut Tx, look: &std::rc::Rc<Look>, href: &str) 
     let target = links::target(href);
     if let Target::File(file) | Target::NamedFile(file) = &target {
         let Some(thread) = look.thread.as_ref() else { return };
-        if open_video(app, tx, thread, &file.path) {
+        if open_media(app, tx, thread, Some(&look.key), &file.path) {
             return;
         }
         let look = look.clone();
@@ -60,10 +60,9 @@ fn dispatch(app: &mut App, tx: &mut Tx, look: &Look, target: Target) {
             let root = root(app, Some(thread));
             let path = paths::in_panel(&file.path, root.as_deref());
             if look.message {
-                app.emit(
-                    tx,
-                    t3_core::intent::OpenFileLink { thread: thread.clone(), path, line: file.line },
-                );
+                let (thread, line) = (thread.clone(), file.line);
+                // `follow` has already left it out of the media viewer.
+                app.emit(tx, OpenFileLink { thread, path, line, as_file: true });
             } else {
                 show(app, tx, thread, Panel::File { path, line: file.line });
             }
@@ -71,24 +70,44 @@ fn dispatch(app: &mut App, tx: &mut Tx, look: &Look, target: Target) {
         Target::Thread(target) => open_thread(app, tx, thread, target),
         Target::Image(source) => enlarge(app, tx, look, &source, ""),
         Target::Fragment(name) => tx.scroll_into_view(place(&look.key, &name)),
-        Target::Web(url) => web(app, tx, thread, &url),
+        Target::Web(url) => web(app, tx, thread, Some(&look.key), &url),
     }
 }
 
-/// Plays a video file over the window, wherever it is on the thread's machine. False leaves the
-/// click to whoever asked: the path is not a video, or a modifier or the middle button was held.
-pub fn open_video(app: &mut App, tx: &mut Tx, thread: &ThreadRef, path: &str) -> bool {
-    if external_click(tx) || !links::is_video(path) {
+/// Shows a picture or video file over the window, wherever it is on the thread's machine. False
+/// leaves the click to whoever asked: the path is neither, or a modifier or the middle button was
+/// held. `message` is the key of the message the link is in.
+pub fn open_media(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    message: Option<&str>,
+    path: &str,
+) -> bool {
+    if external_click(tx) {
         return false;
     }
-    let Some(root) = root(app, Some(thread)) else { return false };
-    let full = paths::join(&root, path);
-    if !paths::is_absolute(&full) {
-        return false;
-    }
-    let from = PictureSource::Host { path: full, relative: !paths::is_absolute(path) };
-    app.emit(tx, OpenVideo { thread: Some(thread.clone()), from });
+    let found = media_file(path, root(app, Some(thread)).as_deref());
+    let Some((from, video)) = found else { return false };
+    let message = message.map(str::to_owned);
+    app.emit(tx, OpenMedia { thread: Some(thread.clone()), message, from, video });
     true
+}
+
+/// The picture or video a path leads to on the thread's machine, and whether it is a video.
+pub fn media_file(path: &str, root: Option<&str>) -> Option<(PictureSource, bool)> {
+    let full = paths::join(root?, path);
+    let video = links::is_video(path);
+    let shown = (video || links::is_image(path)) && paths::is_absolute(&full);
+    let relative = !paths::is_absolute(path);
+    shown.then_some((PictureSource::Host { path: full, relative }, video))
+}
+
+/// The video a web address leads to, when this machine can reach it.
+pub fn web_video(app: &App, thread: Option<&ThreadRef>, url: &str) -> Option<PictureSource> {
+    let is_reachable =
+        thread.is_none_or(|thread| !t3_port_forward::needs_forward(app, &thread.environment, url));
+    (links::is_video_file(url) && is_reachable).then(|| PictureSource::Direct(url.to_owned()))
 }
 
 fn external_click(tx: &Tx) -> bool {
@@ -105,13 +124,20 @@ pub fn open_thread(app: &mut App, tx: &mut Tx, source: Option<&ThreadRef>, targe
     }
 }
 
-pub fn web(app: &mut App, tx: &mut Tx, thread: Option<&ThreadRef>, url: &str) {
+/// Opens a web address. `message` is the key of the message the link is in.
+pub fn web(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: Option<&ThreadRef>,
+    message: Option<&str>,
+    url: &str,
+) {
     PanelRevision::advance(app);
-    let is_reachable =
-        thread.is_none_or(|thread| !t3_port_forward::needs_forward(app, &thread.environment, url));
-    if links::is_video_file(url) && is_reachable && !external_click(tx) {
-        let from = PictureSource::Direct(url.to_owned());
-        return app.emit(tx, OpenVideo { thread: thread.cloned(), from });
+    if !external_click(tx)
+        && let Some(from) = web_video(app, thread, url)
+    {
+        let (thread, message) = (thread.cloned(), message.map(str::to_owned));
+        return app.emit(tx, OpenMedia { thread, message, from, video: true });
     }
     let Some(thread) = thread else {
         if tx.mods() == rune::Mods::NONE
@@ -199,7 +225,7 @@ fn open_web(app: &mut App, tx: &mut Tx, thread: &ThreadRef, url: &str) {
 /// Opens what `#12` names. GitHub writes pull requests as issues too, so its server says which.
 pub fn reference(app: &mut App, tx: &mut Tx, thread: Option<&ThreadRef>, url: &str) {
     if external_click(tx) {
-        return web(app, tx, thread, url);
+        return web(app, tx, thread, None, url);
     }
     let asked = thread.filter(|_| settings(app).pull_request_links_open_in_app).and_then(|it| {
         let project = app.try_get::<t3_store::Store>()?.thread(it)?.project_id.clone();
@@ -209,12 +235,12 @@ pub fn reference(app: &mut App, tx: &mut Tx, thread: Option<&ThreadRef>, url: &s
         });
         Some((it.clone(), which))
     });
-    let Some((thread, which)) = asked else { return web(app, tx, thread, url) };
+    let Some((thread, which)) = asked else { return web(app, tx, thread, None, url) };
     let url = url.to_owned();
     let environment = thread.environment.clone();
     app.call(&environment, "pullRequests.preview", which, move |app, tx, reply| {
         let found = reply.ok().and_then(|found| Some(found.get("url")?.as_str()?.to_owned()));
-        web(app, tx, Some(&thread), &found.unwrap_or(url));
+        web(app, tx, Some(&thread), None, &found.unwrap_or(url));
     });
 }
 
@@ -231,6 +257,11 @@ pub fn place(key: &str, name: &str) -> String {
     format!("{key}#{}", name.to_lowercase())
 }
 
+pub fn picture_name(from: &PictureSource, alt: &str) -> String {
+    let file = from.file_name();
+    if file.is_empty() { alt.to_owned() } else { file }
+}
+
 pub fn enlarge(app: &mut App, tx: &mut Tx, look: &Look, source: &str, alt: &str) {
     let thread = look.thread.as_ref();
     let key = look.picture_key(source);
@@ -238,9 +269,8 @@ pub fn enlarge(app: &mut App, tx: &mut Tx, look: &Look, source: &str, alt: &str)
         return;
     };
     let Some(from) = links::image_source(source, root(app, thread).as_deref()) else { return };
-    let file = from.file_name();
-    let name = if file.is_empty() { alt.to_owned() } else { file };
-    let picture = OpenPicture { thread: thread.cloned(), name, from, image };
+    let (name, message) = (picture_name(&from, alt), look.key.to_string());
+    let picture = OpenPicture { thread: thread.cloned(), message, name, from, image };
     if let Some((environment, resource)) = look.media.upload(&key) {
         app.emit(tx, crate::OpenUpload { picture, environment, resource });
     } else {

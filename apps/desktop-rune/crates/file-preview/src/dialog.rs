@@ -16,7 +16,7 @@ struct Dialog(Option<OpenFileLink>);
 pub fn register(app: &mut App) {
     app.insert_per_window::<Dialog>();
     app.on::<OpenFileLink>(|app, tx, file| {
-        if t3_markdown::open_video(app, tx, &file.thread, &file.path) {
+        if !file.as_file && t3_markdown::open_media(app, tx, &file.thread, None, &file.path) {
             return;
         }
         if settings(app).file_link_open_target == FileLinkTarget::Panel
@@ -105,7 +105,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3_core::{ThreadRef, intent::OpenVideo};
+    use t3_core::{ThreadRef, intent::OpenMedia};
 
     #[test]
     fn chat_links_use_the_current_preference_and_keep_the_thread_and_line_on_handoff() {
@@ -115,8 +115,12 @@ mod tests {
         register(&mut app);
         let mut tx = Tx::default();
         let thread = ThreadRef { environment: "remote".into(), thread: "chat".into() };
-        let link =
-            OpenFileLink { thread: thread.clone(), path: "src/main.rs".into(), line: Some(19) };
+        let link = OpenFileLink {
+            thread: thread.clone(),
+            path: "src/main.rs".into(),
+            line: Some(19),
+            as_file: false,
+        };
         app.insert(Vec::<Panel>::new());
         app.on::<OpenPanel>(move |app, _, open| {
             assert_eq!(open.thread, thread);
@@ -145,24 +149,39 @@ mod tests {
     }
 
     #[test]
-    fn a_link_to_a_video_plays_it_whatever_the_preference() {
+    fn pictures_and_videos_open_in_the_viewer_whatever_the_preference() {
         let mut app = App::default();
         let dir = std::env::temp_dir().join(format!("video-link-{}", t3_store::new_id()));
         t3_prefs::register_in(&mut app, &dir);
         t3_store::register(&mut app);
         let thread = t3_store::fixtures::fill(&mut app).long;
+        app.insert(crate::Files::default());
         register(&mut app);
-        app.insert(0);
-        app.on::<OpenVideo>(|app, _, _| *app.get_mut::<i32>() += 1);
+        app.insert(Vec::<bool>::new());
+        app.on::<OpenMedia>(|app, _, media| app.get_mut::<Vec<bool>>().push(media.video));
         let mut tx = Tx::default();
-        let link = OpenFileLink { thread, path: "docs/clip.mp4".into(), line: None };
-        app.emit(&mut tx, link.clone());
-        t3_prefs::client::update(&mut app, &mut tx, |s| {
-            s.file_link_open_target = FileLinkTarget::Panel
-        });
-        app.emit(&mut tx, link);
-        assert_eq!(*app.get::<i32>(), 2);
+        let link = |path: &str, as_file| OpenFileLink {
+            thread: thread.clone(),
+            path: path.into(),
+            line: None,
+            as_file,
+        };
+        for target in [FileLinkTarget::Dialog, FileLinkTarget::Panel] {
+            t3_prefs::client::update(&mut app, &mut tx, |s| s.file_link_open_target = target);
+            app.emit(&mut tx, link("docs/clip.mp4", false));
+            app.emit(&mut tx, link("docs/shot.png", false));
+        }
+        assert_eq!(app.get::<Vec<bool>>(), &[true, false, true, false]);
         assert!(app.get::<Dialog>().0.is_none());
+
+        t3_prefs::client::update(&mut app, &mut tx, |s| {
+            s.file_link_open_target = FileLinkTarget::Dialog
+        });
+        for (path, as_file) in [("docs/scan.tiff", false), ("docs/shot.png", true)] {
+            app.emit(&mut tx, link(path, as_file));
+            assert_eq!(app.get::<Dialog>().0.as_ref().unwrap().path, path);
+        }
+        assert_eq!(app.get::<Vec<bool>>().len(), 4);
         t3_prefs::flush(&app);
         let _ = std::fs::remove_dir_all(dir);
     }

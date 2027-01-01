@@ -51,7 +51,7 @@ pub(crate) fn card(
     let full = plan_text::body(&plan.markdown);
     let shown = if folded { plan_text::preview(&full) } else { full };
     let (streaming, here) = (plan.streaming, Some(thread));
-    let content = t3_markdown::searched(app, cx, &key, &shown, streaming, here, marks.as_ref());
+    let content = t3_markdown::searched(app, cx, &item.id, &shown, streaming, here, marks.as_ref());
     let content = col().key(format!("{key}-body")).w_full().child(content);
     let content =
         if folded { content.max_h(FOLDED_HEIGHT).clip_fade(0.0, 0.0, 0.0, 48.0) } else { content };

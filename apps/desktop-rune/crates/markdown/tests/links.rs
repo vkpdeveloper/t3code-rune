@@ -1,7 +1,7 @@
 use rune::{Env, Mods, PhysicalInput, PointerButton, Runtime, Tx};
 use t3_core::{
     App, ThreadRef,
-    intent::{OpenPanel, OpenVideo, Panel, PictureSource},
+    intent::{OpenMedia, OpenPanel, Panel, PictureSource},
 };
 
 #[test]
@@ -85,22 +85,25 @@ fn words_without_a_space_after_a_link_stay_out_of_it() {
 }
 
 #[test]
-fn a_video_plays_over_the_window_and_everything_else_opens_as_before() {
+fn pictures_and_videos_open_over_the_window_and_everything_else_as_before() {
     let mut app = App::default();
+    t3_ui::register(&mut app);
     t3_markdown::register(&mut app);
     let dir = std::env::temp_dir().join(format!("video-link-{}", std::process::id()));
     t3_prefs::register_in(&mut app, &dir);
     t3_store::register(&mut app);
     let thread = t3_store::fixtures::fill(&mut app).long;
     let root = "/home/dev/.worktrees/atlas/search";
-    app.insert(Vec::<OpenVideo>::new());
-    app.on::<OpenVideo>(|app, _, video| app.get_mut::<Vec<OpenVideo>>().push(video.clone()));
+    app.insert(Vec::<OpenMedia>::new());
+    app.on::<OpenMedia>(|app, _, media| app.get_mut::<Vec<OpenMedia>>().push(media.clone()));
     app.insert(Vec::<Panel>::new());
     app.on::<OpenPanel>(|app, _, open| app.get_mut::<Vec<Panel>>().push(open.panel.clone()));
     let clip = "https://a.dev/clip.mp4?v=2";
     let page = "https://github.com/acme/atlas/blob/main/clip.mp4";
+    let shot = "https://a.dev/shot.png";
     let body = format!(
-        "[relative](docs/a%20clip.mp4)\n\n![outside](/tmp/clip.webm)\n\n[web]({clip})\n\n[page]({page})"
+        "[relative](docs/a%20clip.mp4)\n\n![outside](/tmp/clip.webm)\n\n[web]({clip})\n\n[page]({page})\n\n\
+         [picture](docs/a%20shot.png)\n\n[web picture]({shot})\n\n[scan](/tmp/scan.tiff)"
     );
     app.insert((body, thread.clone()));
     let mut rt = Runtime::new(
@@ -109,7 +112,7 @@ fn a_video_plays_over_the_window_and_everything_else_opens_as_before() {
             let (body, thread) = app.get::<(String, ThreadRef)>();
             t3_markdown::markdown(app, cx, "message", body, false, Some(thread))
         },
-        (500.0, 300.0),
+        (500.0, 500.0),
         Env::default(),
     );
     rt.frame(0.0);
@@ -124,19 +127,30 @@ fn a_video_plays_over_the_window_and_everything_else_opens_as_before() {
         rt.button_down(x, y, PointerButton::Primary);
         rt.button_up(x, y, PointerButton::Primary);
         rt.frame(1.0);
-        let videos = std::mem::take(rt.state.get_mut::<Vec<OpenVideo>>());
+        let media = std::mem::take(rt.state.get_mut::<Vec<OpenMedia>>());
         let panels = std::mem::take(rt.state.get_mut::<Vec<Panel>>());
-        (videos, panels.len(), rt.take_url_requests())
+        (media, panels.len(), rt.take_url_requests())
     };
-    let plays = |from| (vec![OpenVideo { thread: Some(thread.clone()), from }], 0, vec![]);
+    let shows = |from, video| {
+        let message = Some("message".to_owned());
+        (vec![OpenMedia { thread: Some(thread.clone()), message, from, video }], 0, vec![])
+    };
+    let picture = PictureSource::Host { path: format!("{root}/docs/a shot.png"), relative: true };
     let relative = PictureSource::Host { path: format!("{root}/docs/a clip.mp4"), relative: true };
     let outside = PictureSource::Host { path: "/tmp/clip.webm".into(), relative: false };
-    assert_eq!(click("relative", Mods::NONE), plays(relative));
-    assert_eq!(click("outside", Mods::NONE), plays(outside));
-    assert_eq!(click("web", Mods::NONE), plays(PictureSource::Direct(clip.into())));
+    assert_eq!(click("relative", Mods::NONE), shows(relative, true));
+    assert_eq!(click("outside", Mods::NONE), shows(outside, true));
+    assert_eq!(click("web", Mods::NONE), shows(PictureSource::Direct(clip.into()), true));
     assert_eq!(click("web", Mods::CTRL), (vec![], 0, vec![clip.to_owned()]));
-    let (videos, ..) = click("page", Mods::NONE);
-    assert!(videos.is_empty(), "a code host's page about a video is a page");
+    let (media, ..) = click("page", Mods::NONE);
+    assert!(media.is_empty(), "a code host's page about a video is a page");
+    assert_eq!(click("picture", Mods::NONE), shows(picture, false));
+    for (label, mods) in
+        [("picture", Mods::CTRL), ("web picture", Mods::NONE), ("scan", Mods::NONE)]
+    {
+        let (media, ..) = click(label, mods);
+        assert!(media.is_empty(), "{label} opens as it did");
+    }
     t3_prefs::flush(&rt.state);
     let _ = std::fs::remove_dir_all(dir);
 }

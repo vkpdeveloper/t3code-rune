@@ -140,6 +140,17 @@ pub fn rows(app: &App) -> Option<Rc<ChatRows>> {
     Some(built)
 }
 
+/// The items the open chat shows, when it is `thread`'s.
+pub fn shown_in_chat(app: &App, thread: &ThreadRef) -> Option<HashSet<Id>> {
+    bots(app).chat.as_ref().filter(|chat| chat.thread == *thread)?;
+    let rows = rows(app)?;
+    let items = rows.rows.iter().filter_map(|(_, row)| match row {
+        Row::Message(bubble) => Some(bubble.item.clone()),
+        _ => None,
+    });
+    Some(items.collect())
+}
+
 fn derive(app: &App, chat: &Chat, bot: &Bot) -> Vec<(String, Row)> {
     let store = app.get::<Store>();
     let Some(detail) = store.detail(&chat.thread) else { return Vec::new() };

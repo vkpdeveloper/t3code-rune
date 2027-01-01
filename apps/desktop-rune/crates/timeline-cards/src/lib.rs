@@ -43,6 +43,7 @@ pub use thread_status::thread_status;
 pub fn register(app: &mut App) {
     app.insert(state::Cards::default());
     app.insert(t3_timeline_user::MessageCard(message_card));
+    app.insert(t3_timeline_user::CardMedia(card_media));
     setup::register(app);
     app.fill(Slot::Overlay("timeline-cards"), plan::save_dialog);
 }
@@ -59,6 +60,27 @@ fn message_card(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &Item) ->
     let id = message.message_id.strip_prefix("thread:import:")?.strip_suffix(":continue")?;
     (!id.is_empty() && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
         .then(|| lifecycle::moved(app, thread, item, sender))
+}
+
+/// The pictures and videos in an item's [`row`].
+fn card_media(app: &App, thread: &ThreadRef, item: &Item) -> Vec<t3_timeline_user::Media> {
+    let written = |text| t3_timeline_user::written(app, thread, &item.id, text);
+    match &item.body {
+        ItemBody::ProposedPlan(plan) => written(&plan.markdown),
+        ItemBody::DynamicTool(tool) => {
+            if let Some(said) = answered::sent(item, tool) {
+                written(said)
+            } else if t3_chat_pages::html_page(item).is_none()
+                && app_card::reference(tool).is_none()
+                && media::has_images(tool)
+            {
+                media::pictures(app, thread, item, tool).1
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// One plan, subagent, lifecycle or app card. Empty for an item that has nothing to show.

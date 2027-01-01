@@ -46,6 +46,7 @@ pub fn register(app: &mut App) {
     data::register(app);
     guests::register(app);
     app.insert(pets::Sheets::default());
+    app.insert(t3_timeline_user::ShownItems(rows::shown_in_chat));
     app.on::<intent::Navigate>(|app, tx, to| {
         data::navigated(app, tx, &to.0);
         if let Route::Thread(thread) = &to.0 {

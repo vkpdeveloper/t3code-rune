@@ -4,7 +4,7 @@
 use rune::{Color, Cursor, El, InlineAlign, InlineBox, ScrollSpec, TextStyle, Tx, col, row, text};
 use serde_json::Value;
 use t3_core::citation::{Citation, Reveal, START};
-use t3_core::intent::{Navigate, OpenPanel, Panel};
+use t3_core::intent::{Navigate, OpenFileLink, OpenPanel, Panel};
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::{Arg, t};
 use t3_store::{Store, saved_secrets};
@@ -13,7 +13,7 @@ use t3_ui::{Icon, Popover, file_icon, font, icon, pull_request_mark, toggle};
 use crate::note::{Note, kind};
 use crate::preview::open_file;
 use crate::text::{FileKind, Reference, close_addresses, fenced, field, replace_references};
-use crate::viewer::{Media, open_media, thumbnail};
+use crate::viewer::{Media, open_in_thread, thumbnail};
 
 /// The address a chip has inside the markdown, followed by its number.
 pub(crate) const SCHEME: &str = "t3-chip:";
@@ -87,7 +87,7 @@ fn run(app: &mut App, tx: &mut Tx, key: &str, thread: &ThreadRef, press: &Press)
         Press::Source(quote) => app.emit(tx, Reveal(*quote)),
         Press::Details => toggle(app, tx, key),
         Press::File(path, line) => {
-            app.emit(tx, t3_core::intent::OpenFileLink { thread: thread.clone(), path, line })
+            app.emit(tx, OpenFileLink { thread: thread.clone(), path, line, as_file: false })
         }
         Press::PullRequest(url) => {
             let panel = Panel::PullRequest { environment: thread.environment.clone(), url };
@@ -95,19 +95,18 @@ fn run(app: &mut App, tx: &mut Tx, key: &str, thread: &ThreadRef, press: &Press)
         }
         Press::Attachment(file) => open_file(app, tx, thread, &file),
         Press::Thread(target) => app.emit(tx, Navigate(Route::Thread(target))),
-        Press::View(items, index) => open_media(app, tx, items, index, Some(thread.clone())),
+        Press::View(items, index) => open_in_thread(app, tx, items, index, thread),
     }
 }
 
 /// Opens a link in a message: a file where the person prefers, anything else as a link in a reply.
 pub(crate) fn follow(app: &mut App, tx: &mut Tx, thread: &ThreadRef, url: &str) {
     match crate::text::file_link(url) {
-        Some((path, _)) if t3_markdown::open_video(app, tx, thread, &path) => {}
+        Some((path, _)) if t3_markdown::open_media(app, tx, thread, None, &path) => {}
         Some((path, line)) => {
-            let owner = thread.clone();
-            let press = Press::File(path.clone(), line);
-            t3_markdown::with_linked_file(app, tx, thread, &path, move |app, tx| {
-                run(app, tx, "", &owner, &press);
+            let link = OpenFileLink { thread: thread.clone(), path, line, as_file: true };
+            t3_markdown::with_linked_file(app, tx, thread, &link.path.clone(), move |app, tx| {
+                app.emit(tx, link);
             });
         }
         None => t3_markdown::open_address(app, tx, thread, url),
@@ -497,7 +496,7 @@ fn annotation(note: &Note, record: &Value, panel: El, muted: impl Fn(String) -> 
         let Some(file) = file else { return muted(t!(app, "Screenshot unavailable")) };
         let (media, thread) = (note.media(file), note.thread.clone());
         thumbnail(app, &media, [368.0, 207.0], 8.0).on_press(move |app: &mut App, tx: &mut Tx| {
-            open_media(app, tx, vec![media.clone()], 0, Some(thread.clone()));
+            open_in_thread(app, tx, vec![media.clone()], 0, &thread);
         })
     });
     let count = |name: &str, list: &str| {

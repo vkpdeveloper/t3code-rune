@@ -6,7 +6,7 @@ use t3_core::{App, ThreadRef};
 use t3_prefs::t;
 use t3_store::{DynamicTool, Item};
 use t3_timeline_user::{
-    Media, Picture, Source, image, natural_size, open_media, retry, thumbnail, thumbnail_side,
+    Media, Picture, Source, image, natural_size, open_in_thread, retry, thumbnail, thumbnail_side,
 };
 use t3_ui::{Icon, text_button};
 
@@ -45,9 +45,18 @@ fn is_image(block: &Value) -> bool {
     block["type"] == "image" && kind.is_some_and(|kind| known.contains(&kind))
 }
 
-pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, tool: &DynamicTool) -> El {
-    let key = format!("images-{}", item.id);
-    let (sources, pictures): (Vec<Source>, Vec<Media>) = match viewed(tool) {
+fn key(item: &Item) -> String {
+    format!("images-{}", item.id)
+}
+
+pub(crate) fn pictures(
+    app: &App,
+    thread: &ThreadRef,
+    item: &Item,
+    tool: &DynamicTool,
+) -> (Vec<Source>, Vec<Media>) {
+    let key = key(item);
+    match viewed(tool) {
         Some(path) => {
             let source = Source::media_file(thread, path);
             let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -60,7 +69,12 @@ pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, tool: &DynamicToo
                 (source.clone(), Media::image(format!("{key}-{index}"), source, name))
             })
             .unzip(),
-    };
+    }
+}
+
+pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, tool: &DynamicTool) -> El {
+    let key = key(item);
+    let (sources, pictures) = pictures(app, thread, item, tool);
     let title = item.title.as_deref().map(str::trim).filter(|title| !title.is_empty());
     let label = title.or(tool.tool_name.as_deref()).map(str::to_owned);
     let label = label.unwrap_or_else(|| t(app, "Image", &[]));
@@ -109,7 +123,7 @@ fn picture(
     }
     let (all, thread) = (all.to_vec(), thread.clone());
     thumbnail(app, &all[index], size, 8.0).on_press(move |app: &mut App, tx: &mut Tx| {
-        open_media(app, tx, all.clone(), index, Some(thread.clone()));
+        open_in_thread(app, tx, all.clone(), index, &thread);
     })
 }
 

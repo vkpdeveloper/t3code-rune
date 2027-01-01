@@ -13,7 +13,7 @@ use crate::note::Note;
 use crate::playback;
 use crate::preview::open_file;
 use crate::text::{extension, field, voice_seconds};
-use crate::viewer::{Media, framed, open_media};
+use crate::viewer::{Media, framed, open_in_thread};
 
 const WIDTH: f32 = 320.0;
 const TALL: f32 = 192.0;
@@ -106,7 +106,7 @@ fn shape(
         let (all, thread) = (items.to_vec(), note.thread.clone());
         let picture = framed(note.app, item, [w, h], corners(index)).absolute(x, y).on_press(
             move |app: &mut App, tx: &mut Tx| {
-                open_media(app, tx, all.clone(), index, Some(thread.clone()));
+                open_in_thread(app, tx, all.clone(), index, &thread);
             },
         );
         with_menu(note.app, &format!("menu-{}", item.key), picture, item, Some(note.thread))

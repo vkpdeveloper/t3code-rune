@@ -115,7 +115,10 @@ pub fn file_link(
         .cursor(rune::Cursor::Pointer)
         .hover_group()
         .on_press(move |app: &mut App, tx: &mut rune::Tx| {
-            app.emit(tx, OpenFileLink { thread: thread.clone(), path: target.clone(), line });
+            app.emit(
+                tx,
+                OpenFileLink { thread: thread.clone(), path: target.clone(), line, as_file: false },
+            );
         })
         .child(t3_ui::file_icon(path, 14.0))
         .child(rune::rich(shown, spans).font(font::SMALL).truncate().shrink())
