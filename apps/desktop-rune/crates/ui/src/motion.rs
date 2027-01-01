@@ -1,7 +1,7 @@
 //! Ready-made movements on top of [`t3_core::motion`], which is re-exported here. All of them
 //! answer a change in the view, can be interrupted, and leave an idle window still.
 
-use rune::{Color, Cx, El, Live, TextStyle, Transition, Vec2, col, el, text};
+use rune::{Color, Cx, El, Live, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, text};
 use t3_core::App;
 pub use t3_core::motion::*;
 
@@ -121,6 +121,15 @@ pub fn pop() -> Transition {
     Transition::opacity()
         .combined(Transition::scale_anchor(0.6, Vec2::new(0.5, 0.5)))
         .springs(OVERLAY)
+}
+
+/// A check landing where a sign or an icon was. It goes a little past its size and settles.
+pub fn check() -> Transition {
+    Transition::asymmetric(
+        Transition::scale_anchor(0.5, Vec2::new(0.5, 0.5)).allow_small_scale(),
+        Transition::opacity(),
+    )
+    .springs(SpringPair::new(Spring::new(0.28, 0.3), OVERLAY.exit))
 }
 
 /// Menus and dialogs stay at their final glyph size, even on the first frame.

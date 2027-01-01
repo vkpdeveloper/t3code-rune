@@ -21,13 +21,13 @@ pub struct WaitingChild {
 
 /// All that a helper waits for, with what answers it, for a list that names the helper itself. None
 /// until its conversation is here: it has to be open, see [`t3_store::open_thread`].
-pub fn helper_requests(app: &App, helper: &ThreadRef, room: f32) -> Option<El> {
+pub fn helper_requests(app: &App, helper: &ThreadRef) -> Option<El> {
     let detail = app.get::<Store>().detail(helper)?;
     let approvals = detail.pending_requests();
     let mut parts: Vec<El> =
         approvals.iter().filter_map(|pending| approval::brief(app, helper, pending)).collect();
     let questions = detail.pending_questions();
-    parts.extend(questions.first().map(|it| question::brief(app, helper, it, room)));
+    parts.extend(questions.first().and_then(|it| question::brief(app, helper, it)));
     let items = state::waiting_items(detail);
     parts.extend((!items.is_empty()).then(|| on_its_own_box(app, helper)));
     (!parts.is_empty()).then(|| col().w_full().gap(12.0).children(parts))

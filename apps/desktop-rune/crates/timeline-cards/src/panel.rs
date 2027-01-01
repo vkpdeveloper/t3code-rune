@@ -68,7 +68,7 @@ pub fn subagents_panel(
     let view = View::new(app, thread, opened, &overview, width);
     let content = match peek::view(&view, cx) {
         Some(peek) => peek,
-        None => view.list(cx),
+        None => view.list(),
     };
     let (opens, closes, keys) = (thread.clone(), thread.clone(), thread.clone());
     col()
@@ -215,7 +215,7 @@ impl<'a> View<'a> {
         Self { app, parent, opened, thread, overview, width }
     }
 
-    fn list(&self, cx: &Cx<App>) -> El {
+    fn list(&self) -> El {
         let app = self.app;
         let rows = self.lines(false).into_iter().map(|line| match line {
             Line::Helper(helper) => self.row(&helper),
@@ -241,7 +241,7 @@ impl<'a> View<'a> {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .children(stuck::list(self, cx))
+            .children(stuck::list(self))
             .child(list);
         col().w_full().h_full().min_h(0.0).child(self.head()).child(scroller)
     }

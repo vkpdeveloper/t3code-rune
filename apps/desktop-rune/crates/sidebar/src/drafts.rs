@@ -19,7 +19,10 @@ pub struct OnHome {
 }
 
 pub fn listed(app: &App) -> Vec<Unsent> {
-    let scope = t3_sidebar_chrome::scope(app);
+    listed_in(app, &t3_profiles::scope(app))
+}
+
+pub fn listed_in(app: &App, scope: &t3_sidebar_chrome::Scope) -> Vec<Unsent> {
     let mut drafts = t3_composer::unsent(app);
     let here = match app.route {
         Route::Home => t3_composer::current(app),
@@ -45,8 +48,9 @@ pub fn listed(app: &App) -> Vec<Unsent> {
     drafts
 }
 
-pub fn section(app: &App, drafts: &[Unsent]) -> Option<El> {
-    let here = t3_composer::current(app);
+/// `can_be_open` is false for a profile that is only in sight beside the one the person is in.
+pub fn section(app: &App, drafts: &[Unsent], can_be_open: bool) -> Option<El> {
+    let here = t3_composer::current(app).filter(|_| can_be_open);
     if drafts.is_empty() {
         return None;
     }

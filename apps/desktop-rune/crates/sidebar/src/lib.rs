@@ -12,6 +12,7 @@ mod list;
 mod menus;
 mod navigate;
 mod order;
+mod pager;
 mod select;
 mod state;
 mod sweep;
@@ -37,6 +38,7 @@ pub fn register(app: &mut App) {
         t3_store::open_thread(app, thread);
     }
     app.insert(sidebar);
+    pager::register(app);
     app.insert(t3_sidebar_row::SweepAction(sweep::drag));
     app.insert(t3_sidebar_row::WatchWithBot(t3_bots::watch_item));
     app.insert(t3_sidebar_row::Live(live_line));

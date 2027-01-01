@@ -10,43 +10,23 @@ use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::intent::{Navigate, OpenPanel, Panel};
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::server::LinkedThreadRequest;
-use t3_prefs::{client, t, t_in};
-use t3_store::{
-    ApprovalRequest, Decision, ItemBody, PendingQuestion, PendingRequestItem, Question,
-    QuestionOption, RequestKind, Store,
-};
+use t3_prefs::{client, t};
+use t3_store::{PendingQuestion, Question, QuestionOption, Store};
 use t3_ui::{Icon, font, text_button};
 
 use crate::answer::{Step, takes_text};
 use crate::approval::problem;
 use crate::children::{WaitingChild, waiting_children};
 use crate::state::{Answered, Key, Requests};
-use crate::{approval_text, send, words};
+use crate::{approval, send, words};
 
-/// What the helper on show asks, when it can be settled with buttons.
-enum Ask {
-    Approval(PendingRequestItem),
-    Question(PendingQuestion),
-}
-
-/// Requests that need more than buttons are answered in the helper's own thread.
-fn ask(app: &App, helper: &ThreadRef) -> Option<Ask> {
+/// What the helper on show asks. Requests that need more than buttons are answered in the helper's
+/// own thread.
+fn ask(app: &App, helper: &ThreadRef) -> Option<PendingQuestion> {
     let detail = app.get::<Store>().detail(helper)?;
-    if let Some(pending) = detail.pending_requests().into_iter().next() {
-        let live = &*pending.request.response_capability.kind == "live";
-        let plain = approval(&pending).is_some_and(|request| request.push_hooks.is_none());
-        return (live && plain).then_some(Ask::Approval(pending));
-    }
     let pending = detail.pending_questions().into_iter().next()?;
     let capability = &detail.request(&pending.id)?.response_capability;
-    (&*capability.kind != "not_resumable").then_some(Ask::Question(pending))
-}
-
-fn approval(pending: &PendingRequestItem) -> Option<&ApprovalRequest> {
-    match &pending.item.body {
-        ItemBody::ApprovalRequest(request) => Some(request),
-        _ => None,
-    }
+    (&*capability.kind != "not_resumable").then_some(pending)
 }
 
 /// The one the person chose to look at while it waits, else the one that waits nearest.
@@ -55,7 +35,10 @@ fn on_show(children: &[WaitingChild], chosen: Option<&ThreadRef>) -> usize {
 }
 
 pub fn row_of(app: &App, thread: &ThreadRef) -> Option<Row> {
-    let children = waiting_children(app, thread);
+    // What a helper wants to do stands with the thread's own approvals, see [`approval::item`].
+    let asks = approval::asks(app, thread);
+    let mut children = waiting_children(app, thread);
+    children.retain(|child| !asks.iter().any(|ask| ask.thread == child.thread));
     let at = on_show(&children, app.get::<Requests>().helper.get(thread));
     let child = children.get(at)?;
     let title = match children.len() {
@@ -82,8 +65,7 @@ pub fn row_of(app: &App, thread: &ThreadRef) -> Option<Row> {
     // With a single one the title has its name already.
     let body = body.children(several.then(|| who(app, thread, &children, at, ask.is_some())));
     match &ask {
-        Some(Ask::Approval(pending)) => decide(app, row, body, child, pending),
-        Some(Ask::Question(pending)) => answer(app, row, body, child, pending),
+        Some(pending) => answer(app, row, body, child, pending),
         None if several => Some(row.body(body)),
         None => Some(row),
     }
@@ -122,7 +104,7 @@ fn who(app: &App, thread: &ThreadRef, children: &[WaitingChild], at: usize, open
 
 /// Where the person has side threads open, and in the other place with the modifier held, as the
 /// rows of the conversation do.
-fn open(app: &mut App, tx: &mut Tx, owner: &ThreadRef, helper: &ThreadRef) {
+pub fn open(app: &mut App, tx: &mut Tx, owner: &ThreadRef, helper: &ThreadRef) {
     if let Some(linked) = LinkedThreadRequest::new(app, &owner.environment, helper) {
         return app.emit(tx, linked);
     }
@@ -134,58 +116,6 @@ fn open(app: &mut App, tx: &mut Tx, owner: &ThreadRef, helper: &ThreadRef) {
         let panel = Panel::Subagent(helper.clone());
         app.emit(tx, OpenPanel { thread: owner.clone(), panel });
     }
-}
-
-fn decide(
-    app: &App,
-    row: Row,
-    body: El,
-    child: &WaitingChild,
-    pending: &PendingRequestItem,
-) -> Option<Row> {
-    const VERB: &str = "verb, response to an approval request";
-    let request = approval(pending)?;
-    let c = &app.colors;
-    let key: Key = (child.thread.clone(), pending.id.clone());
-    let label = t(app, "Needs approval", &[]);
-    let prompt = request.prompt.as_deref().filter(|prompt| !prompt.trim().is_empty());
-    let is_command = request.request_kind == RequestKind::Command && prompt.is_some();
-    let shown = prompt.unwrap_or(&label);
-    let what = approval_text::view(app, &pending.id, &label, shown, is_command);
-    let frame = col().w_full().gap(6.0).px(12.0).py(10.0).radius(8.0).fill(c.text.alpha(0.05));
-    let reason = request.reason.as_deref().map(str::trim).filter(|words| !words.is_empty());
-    let reason =
-        reason.map(|words| text(words).font(font::ROW).color(c.text_muted).wrap().selectable(true));
-    let mut body = body.child(frame.children(what)).children(reason);
-
-    let waits = app.get::<Requests>().outbox.contains(&key);
-    let waits = waits.then(|| t(app, "Sending...", &[]));
-    let mut row = row;
-    for (decision, word) in [(Decision::Decline, "Decline"), (Decision::Accept, "Approve")] {
-        let offered = request.options.as_ref().map(|options| {
-            options.iter().find(|option| Decision::parse(&option.decision) == decision)
-        });
-        let label = match offered {
-            Some(None) => continue,
-            Some(Some(option)) => {
-                body = body.children(option.warning.as_ref().map(|warning| {
-                    text(warning.clone()).font(font::SMALL).color(c.text_muted).wrap()
-                }));
-                option.label.clone()
-            }
-            None => t_in(app, VERB, word, &[]),
-        };
-        let (thread, id) = key.clone();
-        let action = Action::new(label, move |app, tx| {
-            if !app.get_mut::<Requests>().still_typing() {
-                send::decide(app, tx, &thread, &id, decision);
-                app.get_mut::<Requests>().rest();
-            }
-        });
-        let action = action.when_open().disabled_because(waits.clone());
-        row = row.action(if decision == Decision::Accept { action.main() } else { action });
-    }
-    Some(row.body(body.children(problem(app, &key))))
 }
 
 fn answer(

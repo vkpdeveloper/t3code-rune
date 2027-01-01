@@ -165,6 +165,8 @@ pub struct List {
     pub active_keys: HashMap<ThreadRef, String>,
     /// Active threads sit in project folders, which sort them by their last message.
     pub in_folders: bool,
+    /// Of a profile that is only in sight beside the one the person is in. No row is the open one.
+    pub beside: bool,
 }
 
 impl List {
