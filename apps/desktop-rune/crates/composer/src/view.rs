@@ -13,14 +13,14 @@ use t3_prefs::client::{self, ChatWidth};
 use t3_prefs::{keys, t, tr};
 use t3_settings_system::read_aloud;
 use t3_store::Store;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon, motion, separator};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, motion, separator};
 
 use crate::send::{self, How, Primary};
 use crate::stop::{self, Stop};
 use crate::tokens::{self, Kind};
 use crate::{
-    Composer, EditorMotion, EditorPlace, balance, clones, compact, current, dictation, input,
-    limits, offline, reply, secrets, suggestion, welcome,
+    Composer, EditorMotion, EditorPlace, balance, compact, current, dictation, input, limits,
+    reply, secrets, suggestion, welcome,
 };
 
 /// The box, which `composerFocus` asks about.
@@ -80,10 +80,8 @@ fn for_thread(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, embedded: bool) -
         if is_home { boxed.child(surface).child(menu) } else { boxed.child(menu).child(surface) };
     let place = limited(width)
         .children((!embedded).then(|| balance::watch(app, thread)).flatten())
-        .children(crate::goal::banner(app, thread))
+        .children(crate::workspace::watch(app, thread))
         .children(is_home.then(|| welcome::heading(app, thread)))
-        .child(t3_queue::stash(app, cx, thread))
-        .children(t3_machines::handoff_notice(app, thread))
         .children(dictation::notice(app, writes))
         .child(boxed);
     // Dropped files land on the page around it, which is one target for the whole thread.
@@ -118,7 +116,7 @@ fn frame(thread: &ThreadRef) -> El {
     let shown = thread.clone();
     base_frame(thread).on_mount(move |app: &mut App, tx: &mut Tx| {
         // A PR opened with the thread may have already taken focus.
-        if t3_core::Split::thread(app) != Some(&shown)
+        if !t3_core::Split::holds(app, &shown)
             && !(tx.focus_within(keys::RIGHT_PANEL) && current(app).as_ref() == Some(&shown))
         {
             crate::focus(app, tx, &shown);
@@ -137,7 +135,6 @@ fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) ->
     let failed = app.get::<Composer>().drafts.get(thread).is_some_and(|it| it.error.is_some());
     let queued = t3_queue::queued(app, cx, thread);
     let has_content = !crate::is_empty(app, thread) || t3_attachments::count(app, thread) > 0;
-    let branch = t3_branch::branch_notice(app, thread, has_content);
     let edge = if failed { c.error.alpha(0.5) } else { c.composer_border };
     let layer = t3_composer_layer::view(app, cx, thread, has_content);
     col()
@@ -147,23 +144,10 @@ fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) ->
         .fill(c.composer)
         .border(1.0, edge)
         .focus_within_ring(1.0, -1.0, c.text.alpha(0.14))
-        .child(part(app, cx, thread, "offline", offline::banner(app, cx, thread)))
-        .child(part(
-            app,
-            cx,
-            thread,
-            "server-update",
-            t3_server_updates::banner(app, &thread.environment),
-        ))
-        .child(part(app, cx, thread, "force-stop", stop::banner(app, thread)))
+        .child(part(app, cx, thread, "layer", layer))
         .child(part(app, cx, thread, "limits", limits::banner(app, thread)))
-        .child(part(app, cx, thread, "clone", clones::banner(app, thread)))
-        .child(part(app, cx, thread, "workspace", crate::workspace::banner(app, thread)))
         .child(part(app, cx, thread, "read-aloud", read_aloud::bar(app, thread)))
         .child(part(app, cx, thread, "queued", queued))
-        .child(part(app, cx, thread, "branch", branch))
-        .child(part(app, cx, thread, "notice", notice(app, thread)))
-        .child(part(app, cx, thread, "layer", layer))
         .child(part(app, cx, thread, "reply", reply::banner(app, thread)))
         .child(part(app, cx, thread, "chip", crate::chips::banner(app, thread)))
         .children(answer_or_editor(app, cx, thread, grows_down))
@@ -267,7 +251,6 @@ fn editor_box(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool)
                 .transition(motion::rise())
                 .child(text(error).font(font::SMALL).color(c.error).wrap().selectable(true))
         }))
-        .child(t3_requests::pasted::row_of_keys(app, &secrets::Message(thread.clone())))
         .child(footer(app, cx, thread));
     crate::drops::editor(app, thread, content)
 }
@@ -409,7 +392,7 @@ fn code_ranges(edit: &TextEdit) -> Vec<Range<usize>> {
 }
 
 fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
-    let embedded = t3_core::ChatPane::Side.thread(app) == Some(thread);
+    let embedded = t3_core::ChatPane::is_side(app, thread);
     let key = format!("composer-footer-{}-{}", thread.environment, thread.thread);
     let narrow = cx.layout_size(&key).map_or(embedded, |[w, _]| w < 500.0);
     // A bot has its place, so there is none to choose on its page.
@@ -458,7 +441,7 @@ fn actions(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<El> {
         Primary::Stop => stop_button(app, thread, stop),
         _ => send_button(app, thread, primary, compact_tokens.as_deref()),
     };
-    actions.push(el().key("main").size(32.0, 32.0).child(main));
+    actions.push(el().key("main").h(32.0).min_w(32.0).child(main));
     // A rejected send restores the draft. Keep Stop beside it until the work ends.
     let landing = stop.is_some_and(|stop| stop != Stop::Done);
     let refused = composer.drafts.get(thread).is_some_and(|draft| draft.background_refusal);
@@ -500,7 +483,9 @@ fn send_button(app: &App, thread: &ThreadRef, primary: Primary, compact: Option<
         Primary::Send if compact.is_some() => (Icon::ArrowUp, "Compact and send"),
         Primary::Send | Primary::Stop => (Icon::ArrowUp, "Submit message"),
     };
-    let label = t(app, label, &[]);
+    let keeps = matches!(primary, Primary::Send | Primary::Steer | Primary::Queue)
+        && t3_machines::waiting_move(app, thread).is_some();
+    let label = t(app, if keeps { "Send and keep it here" } else { label }, &[]);
     let empty = crate::is_empty(app, thread)
         && t3_attachments::count(app, thread) == 0
         && !dictation::is_busy(app, thread);
@@ -524,7 +509,8 @@ fn send_button(app: &App, thread: &ThreadRef, primary: Primary, compact: Option<
         _ => label.clone(),
     });
     let of = thread.clone();
-    Button::icon(glyph, label)
+    let button = if keeps { Button::new(label).trail(glyph) } else { Button::icon(glyph, label) };
+    button
         .key("send")
         .kind(if off { ButtonKind::Secondary } else { ButtonKind::Primary })
         .size(ButtonSize::Md)
@@ -552,61 +538,6 @@ fn alternate(app: &App, with: &str, without: &str) -> String {
     }
 }
 
-/// What is about to happen that the box alone does not say.
-fn notice(app: &App, thread: &ThreadRef) -> Option<El> {
-    let composer = app.get::<Composer>();
-    let c = &app.colors;
-    let of = thread.clone();
-    let line = |key: &str, glyph: Icon, title: String, detail: String, end: El| {
-        row()
-            .key(key.to_owned())
-            .w_full()
-            .pl(16.0)
-            .pr(8.0)
-            .py(8.0)
-            .gap(8.0)
-            .items_center()
-            .child(icon(glyph, 16.0).color(c.text_muted))
-            .child(
-                col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .child(text(title).font(font::ROW).color(c.text).wrap())
-                    .child(text(detail).font(font::SMALL).color(c.text_muted).wrap()),
-            )
-            .child(end)
-    };
-    if composer.held.contains_key(thread) {
-        let cancel = Button::new(t(app, "Cancel", &[]))
-            .key("cancel")
-            .kind(ButtonKind::Ghost)
-            .size(ButtonSize::Sm)
-            .on_press(move |app, tx| {
-                app.get_mut::<Composer>().held.remove(&of);
-                tx.animated();
-            })
-            .build(app);
-        let title = t(app, "Sending when the attachments are ready", &[]);
-        let detail = t(app, "Edit or press Esc to cancel", &[]);
-        return Some(line("held", Icon::Paperclip, title, detail, cancel));
-    }
-    if composer.drafts.get(thread).is_none_or(|draft| !draft.fresh) {
-        return None;
-    }
-    let keep = Button::icon(Icon::X, t(app, "Keep the current session", &[]))
-        .key("keep")
-        .size(ButtonSize::Sm)
-        .on_press(move |app, tx| {
-            app.get_mut::<Composer>().draft_mut(&of).fresh = false;
-            tx.animated();
-        })
-        .build(app);
-    let title = t(app, "Your next message starts a fresh session", &[]);
-    let detail = t(app, "The agent won't see earlier messages in this thread.", &[]);
-    Some(line("fresh", Icon::Eraser, title, detail, keep))
-}
-
 /// A subagent takes its messages from its parent.
 fn read_only(app: &App, cx: &Cx<App>, thread: &ThreadRef, it: &t3_store::Thread) -> El {
     let c = &app.colors;
@@ -632,9 +563,8 @@ fn read_only(app: &App, cx: &Cx<App>, thread: &ThreadRef, it: &t3_store::Thread)
             .build(app)
     });
     let key = format!("readonly-{}-{}", thread.environment, thread.thread);
-    let narrow = cx
-        .layout_size(&key)
-        .map_or(t3_core::ChatPane::Side.thread(app) == Some(thread), |[w, _]| w < 600.0);
+    let narrow =
+        cx.layout_size(&key).map_or(t3_core::ChatPane::is_side(app, thread), |[w, _]| w < 600.0);
     let lead = t3_timeline_cards::provider_info(app, thread, it);
     let actions = row()
         .gap(8.0)

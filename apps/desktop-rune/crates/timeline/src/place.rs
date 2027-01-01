@@ -11,7 +11,7 @@ use t3_core::{App, ChatPane, Route, Split, ThreadRef};
 use t3_prefs::client;
 use t3_store::{DetailState, Store};
 
-use crate::derive::{Key, Row};
+use crate::derive::{Key, Row, RowKind};
 use crate::state::{Goal, Laid, Place, Timeline, Turn, laid, row_key, rows_key, viewport_key};
 
 /// Space above a message that a jump puts at the top.
@@ -34,10 +34,17 @@ pub fn go_to(app: &mut App, tx: &mut Tx, route: &Route) {
     }
     let previous = timeline.open.take();
     // The other half of a split view stays when only the page's own thread changes.
-    let side = ChatPane::Side.thread(app).filter(|side| Split::thread(app) != Some(*side));
-    if let Some(side) = side.cloned() {
-        remember(app, tx, ChatPane::Side, &side);
-        crate::close_side(app, &side);
+    let in_panes = app.try_get::<Split>().is_some_and(|split| split.in_panes);
+    for pane in ChatPane::SIDES {
+        // It becomes the page's own, where it is now.
+        if let Some(next) = next.clone().filter(|it| in_panes && pane.thread(app) == Some(it)) {
+            remember(app, tx, pane, &next);
+        }
+        let side = pane.thread(app).filter(|side| !Split::holds(app, side));
+        if let Some(side) = side.cloned() {
+            remember(app, tx, pane, &side);
+            crate::close_side(app, &side);
+        }
     }
     if let Some(thread) = previous {
         remember(app, tx, ChatPane::Main, &thread);
@@ -66,7 +73,7 @@ pub fn open(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: ThreadRef) {
 }
 
 /// Reads the place off the list on screen, which is still that of `thread`.
-fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
+pub(crate) fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
     let timeline = pane.get_mut::<Timeline>(app);
     // A thread left before it could go back to its place keeps the place it had.
     if timeline.goal.take().is_some() || timeline.last().is_none() {
@@ -85,10 +92,14 @@ fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
         };
         let timeline = ChatPane::Main.get_mut::<Timeline>(app);
         timeline.memory(&thread).place = Some(Place::Row { key, offset });
+        let memory = timeline.memory(&thread).clone();
         // It came straight from the other side, before its place there was known.
-        if timeline.open.as_ref() == Some(&thread) {
+        let shows = |pane: &ChatPane| pane.get::<Timeline>(app).open.as_ref() == Some(&thread);
+        if let Some(now) = ChatPane::ALL.into_iter().filter(|it| *it != pane).find(shows) {
+            let timeline = now.get_mut::<Timeline>(app);
+            timeline.memories.insert(thread.clone(), memory);
             timeline.goal = Some(Goal::Return);
-            refresh(app, tx, ChatPane::Main);
+            refresh(app, tx, now);
         }
     });
 }
@@ -211,6 +222,19 @@ pub fn reveal(
     timeline.passage = None;
     if let Some(laid) = laid(app, thread) {
         seek(app, tx, thread, &laid);
+    }
+}
+
+/// Marks one step, also within the group that holds it, instead of the whole row.
+pub fn point_out(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: &str) {
+    let Some(laid) = laid(app, thread) else { return };
+    let group = laid.rows.iter().find_map(|row| match &row.kind {
+        RowKind::Group { items, .. } if row.shows(item) => items.first(),
+        _ => None,
+    });
+    if group.is_some() {
+        ChatPane::of(app, thread).get_mut::<Timeline>(app).marked = None;
+        t3_timeline_work::point_out(app, tx, thread, item, group);
     }
 }
 

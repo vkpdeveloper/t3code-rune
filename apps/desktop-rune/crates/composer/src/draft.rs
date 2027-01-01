@@ -19,6 +19,8 @@ pub(crate) struct Draft {
     /// Why the last message did not go.
     pub error: Option<String>,
     pub background_refusal: bool,
+    /// It was sent, but something has to change before it can go.
+    pub stuck: Option<crate::send::Stuck>,
     /// The next message starts a fresh session.
     pub fresh: bool,
     /// The message shown from the history: its id, and the text as the editor holds it.
@@ -39,6 +41,7 @@ impl Draft {
             pending_threads: Default::default(),
             error: None,
             background_refusal: false,
+            stuck: None,
             fresh: false,
             recalled: None,
             unsaved: false,

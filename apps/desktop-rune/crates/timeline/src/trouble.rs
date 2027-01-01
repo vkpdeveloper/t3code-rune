@@ -3,7 +3,7 @@
 use rune::Cx;
 use t3_composer_layer::Item;
 use t3_core::{App, ThreadRef};
-use t3_timeline_cards::Ways;
+use t3_timeline_cards::{TakeOver, Ways};
 
 use crate::agent_notice;
 
@@ -11,8 +11,17 @@ const WAYS: Ways = Ways {
     go_on: t3_composer::resume,
     try_again: t3_composer::try_again,
     stop: t3_composer::stop,
-    // The place of "Continue with another agent", from `t3_handoff::suggestion`.
-    take_over: |_, _| None,
+    take_over: |app, thread| {
+        let it = t3_handoff::suggestion(app, thread)?;
+        Some(TakeOver {
+            label: it.label.clone(),
+            notes: it.notes(app),
+            changes_at: it.changes_at(),
+            is_going: it.is_going,
+            go: t3_handoff::go,
+            cancel: t3_handoff::cancel,
+        })
+    },
 };
 
 /// The agent comes first: until it is signed in or set up, nothing under it can help. What is only

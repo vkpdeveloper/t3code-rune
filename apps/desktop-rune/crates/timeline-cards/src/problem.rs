@@ -1,7 +1,7 @@
 //! Provider errors and usage limits: one quiet line in the conversation, and while they stand in the
 //! way a row on the message box with what can be done about them.
 
-use rune::{El, Tx, text};
+use rune::{El, Tx, col, text};
 use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{now_ms, t, tr};
@@ -9,7 +9,7 @@ use t3_store::{
     ErrorItem, Id, Item, ItemBody, LimitRecovery, RecoverLimit, Retry, Status, Store, Thread,
     ThreadDetail, Timestamp,
 };
-use t3_ui::{Icon, Toast, Tone, font, toast};
+use t3_ui::{Button, ButtonSize, Icon, Toast, Tone, font, toast};
 
 use crate::line::{self, Line};
 use crate::{clock, lifecycle, names, state};
@@ -365,6 +365,60 @@ pub(crate) fn snoozed_for_limit(thread: &Thread) -> bool {
     limit(thread).is_some_and(|limit| limit.snoozed)
 }
 
+/// Whether a usage limit cut the thread off, and it will not go on by itself.
+pub(crate) fn stopped_at_limit(thread: &Thread) -> bool {
+    limit(thread).is_some_and(|limit| !limit.resumes)
+}
+
+/// When the limit that cut a thread off ends, and whether it goes on by itself then.
+pub(crate) fn limit_ends(thread: &Thread) -> Option<(Timestamp, bool)> {
+    let limit = limit(thread)?;
+    limit.reset.filter(|reset| reset.0 > now_ms()).map(|reset| (reset, limit.resumes))
+}
+
+/// When a helper's limit ends, and resuming it then. The message box speaks only for its own
+/// thread, and nobody snoozes a helper.
+pub(crate) fn helper_recovery(app: &App, thread: &ThreadRef) -> El {
+    let limit = app.get::<Store>().thread(thread).and_then(|shell| limit(shell));
+    let Some((limit, reset)) = limit.and_then(|limit| limit.reset.map(|reset| (limit, reset)))
+    else {
+        return rune::el();
+    };
+    let passed = reset.0 <= now_ms();
+    if !passed {
+        // The wording turns over at the reset.
+        clock::redraw_at(app, reset.0 + 500);
+    }
+    let (when, label) = match (passed, limit.resumes) {
+        (true, true) => ("Reset {time}", "Cancel auto-resume"),
+        (true, false) => ("Reset {time}", "Resume now"),
+        (false, true) => ("Resumes {time}", "Cancel auto-resume"),
+        (false, false) => ("Resets {time}", "Resume at reset"),
+    };
+    let when = t(app, when, &[("time", tr(app).upcoming(reset.0, now_ms()).into())]);
+    let key = format!("limit-{}-{}", thread.thread, limit.run);
+    let busy = state::is_busy(app, &key);
+    let change = RecoverLimit {
+        run: limit.run,
+        reset_at: reset,
+        auto_resume: Some(!limit.resumes),
+        snooze: None,
+    };
+    let (of, at) = (thread.clone(), key.clone());
+    let resume = Button::new(t(app, if busy { "Saving..." } else { label }, &[]))
+        .key(format!("{key}-resume"))
+        .size(ButtonSize::Xs)
+        .disabled(busy)
+        .on_press(move |app, tx| recover(app, tx, &of, &at, &change, false));
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .py(4.0)
+        .child(text(when).font(font::SMALL).color(app.colors.text_muted).wrap())
+        .child(rune::row().w_full().justify_end().child(resume.build(app)))
+}
+
 fn limit(shell: &Thread) -> Option<Limit> {
     let settled = shell.settled_override.as_deref() == Some("settled");
     let limited = shell.last_error_class.as_deref() == Some("usage_limit");
@@ -404,6 +458,8 @@ fn recover(
     if !state::begin(app, tx, key) {
         return;
     }
+    // Waiting for the reset is their answer to a handoff that is about to start.
+    t3_handoff::cancel(app, tx, thread);
     let key = key.to_owned();
     t3_store::recover_from_limit(app, tx, thread, change, move |app, tx, result| {
         state::end(app, tx, &key);

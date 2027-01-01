@@ -37,7 +37,7 @@ pub use draft::{
     show_balancing, start_beside, start_in_project, start_like, workspace,
 };
 pub use mismatch::branch_notice;
-pub use place::{machines_to_add, project_folder};
+pub use place::{machine_label, machines_to_add, project_folder};
 pub use pull_request::open_pull_request_checkout;
 pub use rows::pending_machine;
 pub use toolbar::toolbar;
