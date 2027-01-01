@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use t3_core::{App, ChatPane, ThreadRef};
 use t3_prefs::client::{self, ToolCallVisibility};
-use t3_store::{Id, ItemBody, Relationship, Store, Thread};
+use t3_store::{Id, ItemBody, Relationship, Store, Thread, Timestamp};
 use t3_timeline_cards::SetupPhase;
 
+use crate::catch_up::{self, CatchUp, Mark};
 use crate::derive::{self, Input, Key, Row, RowKind};
 
 /// The element that holds the rows and nothing else.
@@ -49,6 +50,7 @@ pub struct Memory {
     /// Folds that are not as they start out.
     pub toggled: HashSet<Key>,
     pub place: Option<Place>,
+    pub catch_up: Option<CatchUp>,
 }
 
 /// Somewhere to scroll as soon as the thread has it.
@@ -67,6 +69,8 @@ pub struct Timeline {
     pub goal: Option<Goal>,
     /// The rows on screen predate the server's synchronization marker.
     pub catching_up: bool,
+    /// The thread opened from its saved copy, so what happened since is not known yet.
+    pub opened_saved: bool,
     pub sync: Cell<crate::sync::Status>,
     /// The end is out of sight.
     pub far: bool,
@@ -74,6 +78,13 @@ pub struct Timeline {
     /// Rows on screen, and those wholly on screen, counted as the list counts them.
     pub visible: Range<usize>,
     pub whole: Range<usize>,
+    /// How far the person has read, and how many rows came in after that.
+    pub read: Option<Mark>,
+    pub below: usize,
+    /// How tall the conversation is on screen.
+    pub height: Cell<f32>,
+    /// When the thread was looked at before it opened here.
+    pub visited_before: Option<Timestamp>,
     /// The row a jump landed on, while it is marked.
     pub marked: Option<Key>,
     pub citation: Option<t3_core::citation::Citation>,
@@ -112,8 +123,11 @@ impl Timeline {
         *self.laid.borrow_mut() = None;
         self.visible = 0..0;
         self.whole = 0..0;
+        self.read = None;
+        self.below = 0;
         self.arrived.clear();
         self.catching_up = false;
+        self.opened_saved = false;
         self.sync.set(crate::sync::Status::Idle);
         self.marked = None;
         self.citation = None;
@@ -179,6 +193,7 @@ struct Seen {
     sending: Vec<Id>,
     setup: Option<(SetupPhase, bool, bool)>,
     notes: Arc<[t3_bots::Note]>,
+    stopped: Option<Mark>,
     print: u64,
 }
 
@@ -209,6 +224,8 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
     };
     let shell = store.thread(thread);
     let setup = t3_timeline_cards::setup(app, thread);
+    let memory = timeline.memories.get(thread);
+    let catch_up = memory.and_then(|memory| memory.catch_up.as_ref());
     let mut seen = Seen {
         thread: thread.clone(),
         detail: detail.timeline_revision(),
@@ -218,6 +235,7 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
         sending: sending.iter().map(|message| message.id.clone()).collect(),
         setup: setup.map(|it| (it.phase, it.agent_started(), it.has_failed_stage())),
         notes: t3_bots::notes(app, thread),
+        stopped: catch_up.map(|catch_up| catch_up.mark().clone()),
         print: 0,
     };
     let mut cache = timeline.laid.borrow_mut();
@@ -267,6 +285,7 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
             && before.sending == seen.sending
             && before.setup == seen.setup
             && before.notes == seen.notes
+            && before.stopped == seen.stopped
             && laid.lead == lead
     });
     if same {
@@ -275,7 +294,7 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
         return Some(laid);
     }
 
-    let toggled = timeline.memories.get(thread).map(|memory| &memory.toggled);
+    let toggled = memory.map(|memory| &memory.toggled);
     let none = HashSet::new();
     let input = Input {
         items,
@@ -291,7 +310,10 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
         setup,
         toggled: toggled.unwrap_or(&none),
     };
-    let rows = derive::with_notes(derive::derive(&input), &seen.notes);
+    let mut rows = derive::with_notes(derive::derive(&input), &seen.notes);
+    if let Some(catch_up) = catch_up {
+        catch_up::place_row(&mut rows, detail, catch_up);
+    }
     let version = before.map_or(1, |(_, laid)| laid.version + 1);
     let turns = turns(app, thread, &rows);
     let laid = Rc::new(Laid { version, lead, rows, turns });

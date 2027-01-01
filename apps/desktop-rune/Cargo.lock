@@ -5990,6 +5990,7 @@ dependencies = [
  "t3-chat-pages",
  "t3-composer",
  "t3-core",
+ "t3-desktop",
  "t3-guest-share",
  "t3-markdown",
  "t3-model-picker",

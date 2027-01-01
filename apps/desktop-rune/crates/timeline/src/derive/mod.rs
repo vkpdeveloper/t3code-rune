@@ -148,6 +148,8 @@ pub enum RowKind {
     },
     /// The person asking one of their bots, or its answer.
     BotNote(Arc<t3_bots::Note>),
+    /// Where the person stopped reading, and what happened since.
+    CatchUp(Arc<crate::catch_up::News>),
 }
 
 impl RowKind {

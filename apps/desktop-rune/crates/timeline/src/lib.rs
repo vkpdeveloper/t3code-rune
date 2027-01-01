@@ -4,6 +4,7 @@
 //! Other features move it with `intent::RevealItem`.
 
 mod agent_notice;
+mod catch_up;
 mod derive;
 mod footer;
 mod minimap;
@@ -27,10 +28,13 @@ pub fn register(app: &mut App) {
     app.insert_per_window::<Panes<state::Timeline>>();
     app.insert_per_window::<SideThread>();
     app.insert(agent_notice::Notices::default());
+    app.insert(catch_up::Stops::load(app));
+    app.on_per_window::<t3_desktop::Quitting>(|app, _, _| catch_up::leave_all(app));
     app.fill(Slot::Timeline, view::timeline);
     app.on_per_window::<Navigate>(|app, tx, Navigate(route)| place::go_to(app, tx, route));
     app.on::<MessageSending>(|app, tx, MessageSending(thread)| {
         if let Some(pane) = showing(app, thread) {
+            catch_up::dismiss(app, pane, thread);
             place::jump_to_end(app, tx, pane);
         }
     });
