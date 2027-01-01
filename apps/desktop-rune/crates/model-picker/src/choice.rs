@@ -319,6 +319,12 @@ pub fn start_draft(app: &mut App, thread: &ThreadRef, project: &str, from: Optio
     save(app);
 }
 
+/// Picks a model for a thread's next message without making it the usual one.
+pub fn pick_for(app: &mut App, thread: &ThreadRef, picked: ModelSelection) {
+    app.get_mut::<State>().drafts.entry(thread.clone()).or_default().pick_by_hand(picked);
+    save(app);
+}
+
 /// Gives a new thread the models, effort and permissions another conversation has now, as if they
 /// were picked for it by hand.
 pub fn start_like(app: &mut App, thread: &ThreadRef, other: &ThreadRef) {

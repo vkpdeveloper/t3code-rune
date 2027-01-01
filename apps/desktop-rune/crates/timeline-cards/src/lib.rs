@@ -8,6 +8,7 @@ mod answered;
 mod app_card;
 mod clock;
 mod feedback;
+mod go_on;
 mod lifecycle;
 mod line;
 mod media;

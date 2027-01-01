@@ -18,6 +18,7 @@ mod context;
 mod control;
 mod cost;
 mod effort;
+mod elsewhere;
 mod limits;
 mod mark;
 mod options;
@@ -42,6 +43,10 @@ pub use choice::{
     note_prompt, pick_model, prepare_send, runs_on, sent, start_draft, start_like,
 };
 pub use control::toggle;
+pub use elsewhere::{
+    Named, Offer, Place, as_last_used, is_model, named, pick_for_next, places, sendable,
+    shares_conversations,
+};
 pub use options::without_ultrathink;
 pub use provider::kind_label;
 pub use select::ModelSelect;
