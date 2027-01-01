@@ -28,7 +28,8 @@ struct Worktree {
 }
 
 /// Deletes a thread. When nothing else uses its worktree, this first asks whether to delete that
-/// too. `leave` runs once nothing is left to ask, `done` when the server has deleted the thread.
+/// too. `leave` runs once nothing is left to ask, `done` when the server has answered. Neither runs
+/// when the person cancels, which deletes nothing.
 pub fn delete_thread(
     app: &mut App,
     tx: &mut Tx,
@@ -153,7 +154,7 @@ fn is_inside(folder: &str, path: &str) -> bool {
     plain(path).starts_with(&plain(folder))
 }
 
-/// The worktree is `None` for an answer of no, which still deletes the thread.
+/// Hands `None` on to delete the thread and keep the worktree. Cancel hands nothing on.
 fn ask(
     app: &mut App,
     tx: &mut Tx,
@@ -181,8 +182,8 @@ fn ask(
         .cancel_label(t(app, "Cancel", &[]))
         .danger()
         .unasked()
-        .on_confirm(answer(Some(worktree)))
-        .on_cancel(answer(None));
+        .other(t(app, "Keep worktree", &[]), answer(None))
+        .on_confirm(answer(Some(worktree)));
     confirm(app, tx, question);
 }
 

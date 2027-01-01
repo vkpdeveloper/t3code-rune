@@ -30,3 +30,4 @@ t3-attachments = { path = "../attachments" }
 t3-queue = { path = "../queue" }
 t3-requests = { path = "../requests" }
 t3-settings-appearance = { path = "../settings-appearance" }
+t3-settings-connections = { path = "../settings-connections" }

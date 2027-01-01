@@ -399,6 +399,7 @@ pub struct Confirm {
     danger: bool,
     unasked: bool,
     run: Option<Handler>,
+    other: Option<(String, Handler)>,
     declined: Option<Handler>,
 }
 
@@ -412,6 +413,7 @@ impl Confirm {
             danger: false,
             unasked: false,
             run: None,
+            other: None,
             declined: None,
         }
     }
@@ -451,6 +453,16 @@ impl Confirm {
         self
     }
 
+    /// Another way to go ahead, on a button between cancel and the main one.
+    pub fn other(
+        mut self,
+        label: impl Into<String>,
+        run: impl Fn(&mut App, &mut Tx) + 'static,
+    ) -> Self {
+        self.other = Some((label.into(), Rc::new(run)));
+        self
+    }
+
     pub fn on_cancel(mut self, run: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
         self.declined = Some(Rc::new(run));
         self
@@ -473,7 +485,7 @@ pub fn is_confirming(app: &App) -> bool {
 pub(crate) fn draw_confirm(app: &App) {
     let Some(question) = app.get::<Ui>().confirm.clone() else { return };
     let kind = if question.danger { ButtonKind::Danger } else { ButtonKind::Primary };
-    let (run, declined) = (question.run, question.declined);
+    let (run, other, declined) = (question.run, question.other, question.declined);
     let answer = move |run: Option<Handler>| {
         move |app: &mut App, tx: &mut Tx| {
             close(app, tx, CONFIRM);
@@ -497,10 +509,16 @@ pub(crate) fn draw_confirm(app: &App) {
             let words = text(long).font(font::BODY).color(app.colors.text_muted);
             dialog = dialog.child(words.selectable(true).wrap());
         }
-        if question.unasked {
-            dialog.action(cancel.autofocus()).action(action)
+        let (cancel, action) = if question.unasked {
+            (cancel.autofocus(), action)
         } else {
-            dialog.action(cancel).action(action.autofocus())
+            (cancel, action.autofocus())
+        };
+        dialog = dialog.action(cancel);
+        if let Some((label, run)) = other {
+            dialog =
+                dialog.action(Button::new(label).key("confirm-other").on_press(answer(Some(run))));
         }
+        dialog.action(action)
     });
 }

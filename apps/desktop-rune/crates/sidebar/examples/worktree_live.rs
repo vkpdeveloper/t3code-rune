@@ -7,10 +7,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rune::tooling::{HeadlessStepper, HeadlessStepperConfig};
-use rune::{AppSpec, Cx, El, Mods, PhysicalInput, row};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Mods, PhysicalInput, row};
 use t3_core::intent::Connected;
 use t3_core::session::Session;
-use t3_core::{App, Environment, EnvironmentId, Slot, ThreadRef};
+use t3_core::{App, Environment, EnvironmentId, Route, Slot, ThreadRef};
 use t3_store::*;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -133,6 +133,19 @@ impl Person {
         self.click("button", "Delete")
     }
 
+    /// The question is closed, and nothing was deleted.
+    fn stays(&mut self, threads: &[ThreadRef], after: &str) -> Result<(), Error> {
+        self.wait(&format!("{after} closes the question"), |me| !me.says(QUESTION))?;
+        self.pause(1.5)?;
+        for thread in threads {
+            let row = self.store().thread(thread).ok_or(format!("{after} deleted the thread"))?;
+            let folder = row.worktree_path.as_deref().ok_or("it lost its worktree")?;
+            assert!(Path::new(folder).join("unsaved.txt").exists(), "{after} deleted the worktree");
+        }
+        println!("ok  {after} deletes nothing");
+        Ok(())
+    }
+
     fn gone(&mut self, threads: &[ThreadRef]) -> Result<(), Error> {
         let threads = threads.to_vec();
         self.wait("they are deleted", move |me| {
@@ -176,6 +189,7 @@ fn main() -> Result<(), Error> {
     t3_queue::register(state);
     t3_requests::register(state);
     t3_composer::register(state);
+    t3_settings_connections::register(state);
     t3_machines::register(state);
     t3_thread_find::register(state);
     t3_sidebar_row::register(state);
@@ -189,6 +203,9 @@ fn main() -> Result<(), Error> {
     let id = home.clone();
     me.window.runtime_mut().update(move |app, tx| app.emit(tx, Connected(id)));
     me.wait("connected", |me| me.store().shell("local").is_some_and(|shell| shell.is_loaded()))?;
+    me.wait("may change worktrees", |me| {
+        t3_machines::live::grants(me.window.state(), "local").source_control
+    })?;
     let (id, root) = (home, demo.display().to_string());
     me.window.runtime_mut().update(move |app, tx| {
         let new =
@@ -213,9 +230,27 @@ fn main() -> Result<(), Error> {
     me.delete(&kept, "Delete…")?;
     me.wait("asked again", |me| me.says(QUESTION))?;
     me.click("button", "Cancel")?;
+    me.stays(&kept, "Cancel")?;
+    me.delete(&kept, "Delete…")?;
+    me.wait("asked after a Cancel", |me| me.says(QUESTION))?;
+    me.window.runtime_mut().key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+    me.stays(&kept, "Escape")?;
+    me.delete(&kept, "Delete…")?;
+    me.wait("asked after Escape", |me| me.says(QUESTION))?;
+    me.click("button", "Keep worktree")?;
     me.gone(&kept)?;
     me.pause(1.0)?;
     assert!(me.worktree("kept").join("unsaved.txt").exists(), "deleted after a no");
+
+    let several = [me.work("one", 1)?, me.work("two", 1)?].concat();
+    let open = Route::Thread(several[0].clone());
+    me.window.state_mut().route = open.clone();
+    me.delete(&several, "Delete (2)")?;
+    me.wait("the first of several asks", |me| me.says(QUESTION))?;
+    me.click("button", "Cancel")?;
+    me.stays(&several, "Cancel for several")?;
+    assert!(me.window.state().route == open, "Cancel left the open thread");
+    me.window.state_mut().route = Route::Home;
 
     let locked = me.work("locked", 1)?;
     let path = me.worktree("locked").display().to_string();
