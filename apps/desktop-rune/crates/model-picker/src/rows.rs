@@ -15,7 +15,8 @@ use crate::limits::{self, Limit};
 use crate::mark::{Mark, filled_star};
 use crate::picker::{self, Subject, Tab};
 use crate::provider::{Entry, kind_label};
-use crate::search::{Fields, score};
+use crate::search::Fields;
+use crate::typed::{self, Candidate, Typed};
 
 pub const SEARCH_LIST: &str = "model-list-search";
 
@@ -24,6 +25,7 @@ const PITCH: f32 = 34.0;
 const HEADING_PITCH: f32 = 48.0;
 const LIMIT_SIZE: f32 = 24.0;
 
+#[allow(clippy::large_enum_variant, reason = "nearly every row is a model")]
 pub enum Row {
     Model(ModelRow),
     Heading(Heading),
@@ -47,6 +49,8 @@ pub struct ModelRow {
     /// The star waits for the pointer even when on, as in a list of only favourites.
     star_on_hover: bool,
     limit: Option<Limit>,
+    /// What the search says beside the model's name.
+    pub typed: Typed,
 }
 
 /// Folds the rows of one service, or the older models.
@@ -59,10 +63,16 @@ pub struct Heading {
     is_unavailable: bool,
 }
 
+impl ModelRow {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
 impl Row {
     pub fn key(&self) -> &str {
         match self {
-            Row::Model(it) => &it.key,
+            Row::Model(it) => it.key(),
             Row::Heading(it) => &it.key,
         }
     }
@@ -83,7 +93,7 @@ pub fn build(
     turned: &HashSet<String>,
 ) -> Vec<Row> {
     if !query.is_empty() {
-        return search(subject, query).into_iter().map(Row::Model).collect();
+        return search(app, subject, query).into_iter().map(Row::Model).collect();
     }
     match tab {
         Tab::Favorites => {
@@ -105,6 +115,10 @@ fn entries<'a>(subject: &Subject<'a>) -> impl Iterator<Item = &'a Entry<'a>> {
 
 /// The models of one account that can be picked.
 fn models<'a>(subject: &Subject<'a>, entry: &'a Entry<'a>) -> Vec<ModelRow> {
+    listed(subject, entry).into_iter().map(|(_, row)| row).collect()
+}
+
+fn listed<'a>(subject: &Subject<'a>, entry: &'a Entry<'a>) -> Vec<(Model<'a>, ModelRow)> {
     let is_listed = |it: &Model| {
         let is_alias = entry.driver() == "antigravity" && it.slug() == "antigravity-default";
         !is_alias && (entry.is_ready() || entry.enabled && it.is_unavailable)
@@ -122,22 +136,26 @@ fn models<'a>(subject: &Subject<'a>, entry: &'a Entry<'a>) -> Vec<ModelRow> {
         .models(entry)
         .into_iter()
         .filter(is_listed)
-        .map(|model| ModelRow {
-            key: format!("model:{}:{}", entry.id(), model.slug()),
-            instance: entry.id().to_owned(),
-            slug: model.slug().to_owned(),
-            name: model.short_name(entry.driver()),
-            provider: entry.name.clone(),
-            mark: mark.clone(),
-            service: model.it.sub_provider.clone(),
-            notice: model.it.rest.get("notice").and_then(|v| v.as_str()).map(str::to_owned),
-            is_legacy: model.it.is_legacy,
-            is_new: model.is_new(),
-            is_unavailable: model.is_unavailable,
-            is_favorite: subject.catalog.is_favorite(entry.id(), model.slug()),
-            is_selected: is_selected(model.slug()),
-            star_on_hover: false,
-            limit: limits::first(entry.it, &windows, model.slug(), now),
+        .map(|model| {
+            let row = ModelRow {
+                key: format!("model:{}:{}", entry.id(), model.slug()),
+                instance: entry.id().to_owned(),
+                slug: model.slug().to_owned(),
+                name: model.short_name(entry.driver()),
+                provider: entry.name.clone(),
+                mark: mark.clone(),
+                service: model.it.sub_provider.clone(),
+                notice: model.it.rest.get("notice").and_then(|v| v.as_str()).map(str::to_owned),
+                is_legacy: model.it.is_legacy,
+                is_new: model.is_new(),
+                is_unavailable: model.is_unavailable,
+                is_favorite: subject.catalog.is_favorite(entry.id(), model.slug()),
+                is_selected: is_selected(model.slug()),
+                star_on_hover: false,
+                limit: limits::first(entry.it, &windows, model.slug(), now),
+                typed: Typed::default(),
+            };
+            (model, row)
         })
         .collect()
 }
@@ -203,26 +221,39 @@ fn of_provider<'a>(
     rows
 }
 
-fn search(subject: &Subject, query: &str) -> Vec<ModelRow> {
-    let all = entries(subject)
-        .flat_map(|entry| models(subject, entry).into_iter().map(move |model| (entry, model)));
-    let mut found: Vec<(i32, ModelRow)> = all
-        .filter_map(|(entry, model)| {
-            let listed = subject.catalog.model(entry, &model.slug);
-            let fields = Fields {
-                name: listed.as_ref().map_or(&model.slug, |it| &it.it.name),
-                short_name: &model.name,
-                service: model.service.as_deref().unwrap_or_default(),
-                driver: entry.driver(),
-                provider: &entry.name,
-                slug: &model.slug,
-                is_favorite: model.is_favorite,
-            };
-            Some((score(query, &fields)?, model))
+fn search(app: &App, subject: &Subject, query: &str) -> Vec<ModelRow> {
+    let all: Vec<(&Entry, Model, ModelRow)> = entries(subject)
+        .flat_map(|entry| listed(subject, entry).into_iter().map(move |(it, row)| (entry, it, row)))
+        .collect();
+    // By account: what the others of the same agent are called.
+    let siblings: Vec<(&str, Vec<&str>)> = entries(subject)
+        .map(|entry| {
+            let others = entries(subject)
+                .filter(|it| it.enabled && it.driver() == entry.driver() && it.id() != entry.id());
+            (entry.id(), others.map(|it| it.name.as_str()).collect())
         })
         .collect();
-    found.sort_by_key(|(score, model)| (*score, !model.is_favorite));
-    found.into_iter().map(|(_, model)| model).collect()
+    let candidates: Vec<Candidate> = all
+        .iter()
+        .map(|(entry, model, row)| Candidate {
+            fields: Fields {
+                name: &model.it.name,
+                short_name: &row.name,
+                service: row.service.as_deref().unwrap_or_default(),
+                driver: entry.driver(),
+                provider: &entry.name,
+                slug: &row.slug,
+                is_favorite: row.is_favorite,
+            },
+            options: model.it.capabilities.as_ref().map_or(&[], |it| &it.option_descriptors),
+            siblings: siblings.iter().find(|it| it.0 == entry.id()).map_or(&[], |it| &it.1),
+            is_current: subject.is_active(entry) && subject.shown.model == row.slug,
+            is_account_in_use: subject.is_active(entry),
+        })
+        .collect();
+    let speeds = ["Fast", "Standard"].map(|it| t_in(app, "response speed", it, &[]));
+    let found = typed::find(query, [&speeds[0], &speeds[1]], &candidates);
+    found.into_iter().map(|(at, typed)| ModelRow { typed, ..all[at].2.clone() }).collect()
 }
 
 /// The rows, or what to do when there are none.

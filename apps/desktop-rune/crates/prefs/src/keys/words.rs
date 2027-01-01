@@ -39,7 +39,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ("tabs.focusRight", "Focus the next pane"),
     ("tabs.moveLeft", "Move this side of the split view left"),
     ("tabs.moveRight", "Move this side of the split view right"),
+    ("tabs.focusUp", "Focus the pane above"),
+    ("tabs.focusDown", "Focus the pane below"),
+    ("tabs.moveUp", "Move this pane up"),
+    ("tabs.moveDown", "Move this pane down"),
     ("tabs.pin", "Pin or unpin the tab"),
+    ("profile.all", "Show all projects"),
+    ("profile.next", "Go to the next profile"),
+    ("profile.previous", "Go to the previous profile"),
+    ("profile.new", "Make a profile"),
     ("pullRequest.copyNumber", "Copy the pull request number"),
     ("diff.toggle", "Show or hide the diff"),
     ("preview.toggle", "Show or hide the browser"),
@@ -154,6 +162,9 @@ const CONDITIONS: &[(&str, &str, &str)] = &[
     ("rightPanelOpen", "while the right panel is open", "while the right panel is closed"),
     ("rightPanelFocus", "in the right panel", "not in the right panel"),
     ("threadTabs", "in the main window", "not in the main window"),
+    ("paneAbove", "with a thread above", "with no thread above"),
+    ("paneBelow", "with a thread below", "with no thread below"),
+    ("overviewEnabled", "while the overview is turned on", "while the overview is turned off"),
     ("draftThreadRoute", "in a new thread", "not in a new thread"),
     ("turnRunning", "while the agent is working", "while the agent is not working"),
     ("isMac", "on a Mac", "not on a Mac"),
@@ -166,7 +177,9 @@ const CONDITIONS: &[(&str, &str, &str)] = &[
 
 fn jump(command: &str) -> Option<(&'static str, &str)> {
     let model = command.strip_prefix("modelPicker.jump.").map(|n| ("Choose model {n}", n));
-    model.or_else(|| command.strip_prefix("tabs.jump.").map(|n| ("Go to tab {n}", n)))
+    let tab = || command.strip_prefix("tabs.jump.").map(|n| ("Go to tab {n}", n));
+    let profile = || command.strip_prefix("profile.jump.").map(|n| ("Go to profile {n}", n));
+    model.or_else(tab).or_else(profile)
 }
 
 fn script(command: &str) -> Option<String> {

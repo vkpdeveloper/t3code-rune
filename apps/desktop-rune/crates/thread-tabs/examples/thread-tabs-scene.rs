@@ -23,6 +23,7 @@ fn scene(word: &str) -> bool {
 fn setup(app: &mut App) {
     let folder = std::env::temp_dir().join(format!("thread-tabs-scene-{}", t3_store::new_id()));
     t3_store::register(app);
+    t3_activity::register(app);
     t3_prefs::register_in(app, &folder);
     t3_ui::register(app);
     t3_markdown::register(app);
@@ -405,7 +406,8 @@ mod tests {
         rt.update(|app, tx| open_pull(app, tx, &right));
         frames(&mut rt);
         cycle(&mut rt, 'h');
-        rt.update(|app, tx| assert!(t3_requests::has_focus(app, tx, &right)));
+        let reply = t3_requests::reply_key(&rt.state, &right);
+        rt.update(|_, tx| assert_eq!(tx.focused(), reply.as_deref()));
         cycle(&mut rt, 'h');
         assert_eq!(open(&rt), left);
         assert_eq!(Split::thread(&rt.state), Some(&right));
@@ -937,7 +939,7 @@ mod tests {
         assert_eq!(ChatPane::Side.thread(&rt.state), None);
     }
     #[test]
-    fn the_jump_goes_round_the_agents_that_wait_and_leaves_the_message_box() {
+    fn the_jump_goes_round_the_agents_that_wait_and_leaves_numbers_to_them() {
         let mut rt = start();
         let busy = open(&rt);
         rt.update(|app, tx| t3_composer::focus(app, tx, &busy));
@@ -948,7 +950,10 @@ mod tests {
             command(&mut rt, "thread.nextWaiting");
             assert_eq!(&*open(&rt).thread, id);
             // A digit has to pick an answer, even while the conversation still loads.
-            rt.update(|_, tx| assert!(!tx.text_focused(), "{id}"));
+            let key = rune::Key::Text("1".into());
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            (0..10).for_each(|_| _ = rt.frame(0.016));
+            assert_eq!(t3_composer::text(&rt.state, &open(&rt)), "", "{id}");
         }
         // From the half the keyboard is in, not the page's own.
         let asking = open(&rt);
