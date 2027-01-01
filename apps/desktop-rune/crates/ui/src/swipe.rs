@@ -1,9 +1,13 @@
-//! What one push of the hand over the sidebar means: a mouse wheel with Shift, or two fingers
-//! sideways. One push moves one profile at most, however long the trackpad glides on.
+//! What one push of the hand over a row of pages means: a mouse wheel with Shift, or two fingers
+//! sideways. One push moves one page at most, however long the trackpad glides on.
 //!
-//! Distances are in points, positive towards the next profile. Times are in milliseconds.
+//! Distances are in points, positive towards the next page. Times are in milliseconds.
 
-/// Less than one step of a mouse wheel, and a third of the sidebar.
+use std::time::Instant;
+
+use rune::{GesturePhase, WheelEvent};
+
+/// Less than one step of a mouse wheel, and a third of the sidebar's width.
 pub const SWITCH: f32 = 80.0;
 /// What a step of a mouse wheel counts as, whatever the system makes of it.
 pub const STEP: f32 = 100.0;
@@ -29,13 +33,61 @@ pub struct Event {
     pub at: f64,
 }
 
+impl Event {
+    pub fn of(wheel: &WheelEvent, at: f64) -> Self {
+        let turned = wheel.ticks.filter(|ticks| *ticks != 0.0).or(wheel.ticks_x);
+        Self {
+            x: -wheel.dx,
+            y: -wheel.dy,
+            shift: wheel.mods.shift,
+            steps: if wheel.precise { 0.0 } else { turned.unwrap_or(1.0) },
+            gliding: wheel.momentum,
+            lifted: wheel.phase == GesturePhase::Ended && !wheel.momentum,
+            at,
+        }
+    }
+}
+
+/// A row of pages on its way back to its place, as a spring without bounce draws it.
+pub struct Flight {
+    began: Instant,
+    from: f32,
+    speed: f32,
+    /// How fast the spring is, per second.
+    pace: f32,
+}
+
+impl Flight {
+    /// From this far away and this fast, in points and seconds. `seconds` is the spring's own.
+    pub fn new(from: f32, speed: f32, seconds: f32) -> Self {
+        Self { began: Instant::now(), from, speed, pace: std::f32::consts::TAU / seconds }
+    }
+
+    /// How far it still is.
+    pub fn left(&self) -> f32 {
+        self.at(self.began.elapsed().as_secs_f32()).0
+    }
+
+    /// How fast it is right now.
+    pub fn speed(&self) -> f32 {
+        self.at(self.began.elapsed().as_secs_f32()).1
+    }
+
+    fn at(&self, passed: f32) -> (f32, f32) {
+        let push = self.speed + self.pace * self.from;
+        let fade = (-self.pace * passed).exp();
+        let left = self.from + push * passed;
+        (left * fade, (push - self.pace * left) * fade)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     /// The list scrolls. With Shift held the system turned the direction, so it has to be told.
     Scroll,
     /// Too little to tell yet, or the rest of a push that has had its say.
     Keep,
-    /// The sidebar follows the hand, this far from where the push began.
+    /// The row follows the hand, this far from where the push began.
     Pull(f32),
     /// The hand let go: switch this way (-1 or 1), or go back at 0. With the speed of the hand, in
     /// points per millisecond.
@@ -251,6 +303,18 @@ mod tests {
 
     fn glide(from: f32, start: f64) -> impl Iterator<Item = Event> {
         (0..60).map(move |i| pad(from * 0.94f32.powi(i), 0.0, start + 8.0 * f64::from(i)))
+    }
+
+    #[test]
+    fn a_flight_starts_with_the_speed_of_the_hand_and_lands() {
+        let flight = Flight::new(-300.0, -900.0, 0.34);
+        assert_eq!(flight.at(0.0), (-300.0, -900.0));
+        // The speed is how the distance changes.
+        let ((before, _), (_, speed), (after, _)) =
+            (flight.at(0.049), flight.at(0.05), flight.at(0.051));
+        assert!(((after - before) / 0.002 - speed).abs() < 5.0, "{speed}");
+        let (left, speed) = flight.at(1.0);
+        assert!(left.abs() < 0.1 && speed.abs() < 0.1);
     }
 
     #[test]

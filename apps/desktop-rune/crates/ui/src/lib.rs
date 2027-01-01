@@ -34,6 +34,7 @@ mod select;
 mod settings;
 mod state;
 mod status;
+pub mod swipe;
 pub mod tab_strip;
 mod toast;
 mod toggles;
