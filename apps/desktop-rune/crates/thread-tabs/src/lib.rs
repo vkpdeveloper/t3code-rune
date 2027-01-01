@@ -299,13 +299,9 @@ fn focus_pane(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     if Split::thread(app) == Some(thread) {
         show(app, tx, thread);
     }
-    // Read-only chats and pending approvals have no composer. Never focus an approval button.
+    // Read-only chats have no composer.
     tx.focus(view::tab_key(thread), false);
-    if t3_requests::waiting(app, thread) {
-        t3_requests::focus_question(app, tx, thread);
-    } else {
-        t3_composer::focus(app, tx, thread);
-    }
+    t3_composer::focus(app, tx, thread);
 }
 
 /// The thread on one side of the split view on screen.

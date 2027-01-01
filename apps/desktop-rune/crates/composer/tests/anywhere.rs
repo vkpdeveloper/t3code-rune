@@ -122,20 +122,24 @@ fn an_open_question_gets_the_words_and_keeps_its_numbers() {
     let to = thread.clone();
     rt.update(move |app: &mut App, tx: &mut Tx| fixtures::resolve(app, tx, &to, "approval"));
     frames(&mut rt);
-    // First the question itself has the focus, then nothing has.
+    leave(&mut rt);
+    // A number picks an option while nothing is written. After that it is part of the words.
+    letter(&mut rt, "1");
+    leave(&mut rt);
     letter(&mut rt, "n");
-    rt.update(|_, tx| tx.focus("questions-questions", false));
-    paste(&mut rt, "ever, n", false);
-    for typed in ["o", "1"] {
-        leave(&mut rt);
-        letter(&mut rt, typed);
-    }
+    leave(&mut rt);
+    paste(&mut rt, "ever, ", false);
+    leave(&mut rt);
+    letter(&mut rt, "2");
+    let place = t3_requests::answering(&rt.state, &thread).unwrap();
+    let answer = t3_requests::answer_text(&rt.state, &place).map(|edit| edit.text.to_string());
+    assert_eq!(answer.as_deref(), Some("never, 2"));
     assert_eq!(t3_composer::text(&rt.state, &thread), "");
-    // The number picked an option, so the words come back once the question is gone.
+    // Nobody got the words, so they come back once the question is gone.
     let to = thread.clone();
     rt.update(move |app: &mut App, tx: &mut Tx| fixtures::resolve(app, tx, &to, "questions"));
     frames(&mut rt);
-    assert_eq!(t3_composer::text(&rt.state, &thread), "never, no");
+    assert_eq!(t3_composer::text(&rt.state, &thread), "never, 2");
 }
 
 #[test]

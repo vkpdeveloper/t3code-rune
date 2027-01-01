@@ -1,7 +1,6 @@
 //! The composer on screen.
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 use rune::{
     Block, ClipboardContent, Color, Cx, El, Family, KeyEvent, Live, Mark, PillStyle, PointerPress,
@@ -11,6 +10,7 @@ use rune::{
 use t3_core::{App, Route, ThreadRef, intent};
 use t3_prefs::client::{self, ChatWidth};
 use t3_prefs::{keys, now_ms, t, tr};
+use t3_requests::Reply;
 use t3_settings_system::read_aloud;
 use t3_store::Store;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon, motion, separator};
@@ -19,8 +19,8 @@ use crate::send::{self, How, Primary};
 use crate::stop::{self, Stop};
 use crate::tokens::{self, Kind};
 use crate::{
-    Composer, EditorMotion, EditorPlace, balance, clones, compact, current, dictation, input,
-    limits, offline, reply, secrets, suggestion, welcome,
+    Composer, EditorMotion, balance, clones, compact, current, dictation, input, limits, offline,
+    reply, secrets, suggestion, welcome,
 };
 
 /// The box, which `composerFocus` asks about.
@@ -69,12 +69,17 @@ fn for_thread(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, embedded: bool) -
     let is_home = if embedded { crate::is_unsent(app, thread) } else { app.route == Route::Home };
     // The list hangs over the page, so opening it moves nothing. On the home page the room is
     // under the box and the heading over it.
-    let answer = t3_requests::answering(app, thread);
-    let writes = answer.as_ref().unwrap_or(thread);
+    // The layer first: it decides whether the box writes the message or the reply to a request.
+    let layer = t3_composer_layer::view(app, cx, thread, hands(app, thread));
+    let reply = t3_requests::replying(app, thread);
+    let writes = match &reply {
+        Some(Reply::Answer(place)) => place,
+        _ => thread,
+    };
     let menu = t3_composer_menus::menu(app, cx, writes);
     let (top, bottom) = if is_home { (Some(8.0), None) } else { (None, Some(8.0)) };
     let menu = el().key("menu").w_full().h(0.0).child(menu.pin(Some(0.0), top, Some(0.0), bottom));
-    let surface = surface(app, cx, thread, is_home);
+    let surface = surface(app, cx, thread, layer, reply.as_ref(), is_home);
     let boxed = col().w_full();
     let boxed =
         if is_home { boxed.child(surface).child(menu) } else { boxed.child(menu).child(surface) };
@@ -126,14 +131,30 @@ fn limited(width: f32) -> El {
 }
 
 /// The one box of the page's end: what waits or needs an answer on top, the editor under it.
-fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) -> El {
+fn surface(
+    app: &App,
+    cx: &mut Cx<App>,
+    thread: &ThreadRef,
+    layer: Option<El>,
+    reply: Option<&Reply>,
+    grows_down: bool,
+) -> El {
     let c = &app.colors;
     let failed = app.get::<Composer>().drafts.get(thread).is_some_and(|it| it.error.is_some());
     let queued = t3_queue::queued(app, cx, thread);
     let has_content = !crate::is_empty(app, thread) || t3_attachments::count(app, thread) > 0;
     let branch = t3_branch::branch_notice(app, thread, has_content);
     let edge = if failed { c.error.alpha(0.5) } else { c.composer_border };
-    let layer = t3_composer_layer::view(app, cx, thread, has_content);
+    let asks = t3_requests::docked(app, cx, thread);
+    let editor = editor_box(app, cx, thread, reply, grows_down);
+    let mut places = app.get::<EditorMotion>().places.borrow_mut();
+    let place = places.entry(thread.clone()).or_insert_with(|| Live::new([0.0; 4]));
+    let key = format!("composer-editor-{}-{}", thread.environment, thread.thread);
+    let editor = col().key(key).w_full().child(editor).drawn_rect_into(place);
+    drop(places);
+    // These belong to the message, which is not in the box during a reply.
+    let about = reply.is_none().then(|| reply::banner(app, thread)).flatten();
+    let chip = reply.is_none().then(|| crate::chips::banner(app, thread)).flatten();
     col()
         .key("composer-surface")
         .w_full()
@@ -158,57 +179,19 @@ fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) ->
         .child(part(app, cx, thread, "branch", branch))
         .child(part(app, cx, thread, "notice", notice(app, thread)))
         .child(part(app, cx, thread, "layer", layer))
-        .child(part(app, cx, thread, "reply", reply::banner(app, thread)))
-        .child(part(app, cx, thread, "chip", crate::chips::banner(app, thread)))
-        .children(answer_or_editor(app, cx, thread, grows_down))
+        .child(asks)
+        .child(part(app, cx, thread, "reply", about))
+        .child(part(app, cx, thread, "chip", chip))
+        .child(editor)
 }
 
-/// The box goes straight from the height of one to the height of the other: a question starts as
-/// tall as the editor it replaces, and the editor opens while the answered question closes.
-fn answer_or_editor(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) -> [El; 2] {
-    /// Long enough for the way back. After it the editor takes its own height again, so the box
-    /// follows typing at once.
-    const BACK: Duration = Duration::from_millis(700);
-    let key = format!("composer-editor-{}-{}", thread.environment, thread.thread);
-    let content = format!("{key}-content");
-    let editor =
-        (!t3_requests::waiting(app, thread)).then(|| editor_box(app, cx, thread, grows_down));
-    let mut places = app.get::<EditorMotion>().places.borrow_mut();
-    let place = places.entry(thread.clone()).or_insert_with(|| EditorPlace {
-        bounds: Live::new([0.0; 4]),
-        height: Live::new(0.0),
-        left: 0.0,
-        away: false,
-        back: None,
-    });
-    let moves = editor.is_none() != place.away || place.back.is_some();
-    let measured = if moves { cx.layout_size(&content).map(|[_, height]| height) } else { None };
-    if editor.is_none() {
-        if !place.away {
-            // Nothing measured: the thread opened with the question, so nothing was replaced.
-            place.left = measured.unwrap_or(0.0);
-            place.height.snap(0.0);
-        }
-        (place.away, place.back) = (true, None);
-    } else {
-        if place.away {
-            (place.away, place.back) = (false, Some(Instant::now()));
-        }
-        // Nothing measured: the thread was closed meanwhile, so the editor is simply there.
-        place.back = place.back.filter(|since| measured.is_some() && since.elapsed() < BACK);
-        if let (Some(_), Some(height)) = (place.back, measured) {
-            place.height.set(height);
-        }
-    }
-    let content = col().key(content).w_full().shrink_by(0.0).children(editor);
-    let room = col().key(key).w_full().child(content).drawn_rect_into(&place.bounds);
-    let room = if place.away || place.back.is_some() {
-        room.justify_end().live_height(place.height.smooth(motion::LAYOUT)).clip_y()
-    } else {
-        room
-    };
-    let least = if place.away { place.left } else { 0.0 };
-    [t3_requests::docked(app, cx, thread, least), room]
+/// What the person does with the box, for the layer on it.
+fn hands(app: &App, thread: &ThreadRef) -> t3_composer_layer::Hands {
+    let typed = app.get::<Composer>().typed.as_ref().is_some_and(|(at, _)| at == thread);
+    let replies = t3_requests::replying(app, thread).is_some();
+    let files = !replies && t3_attachments::count(app, thread) > 0;
+    let has_words = !crate::is_box_empty(app, thread) || files;
+    t3_composer_layer::Hands { has_words, typing: typed && !replies }
 }
 
 /// A part of the box over the editor. It opens and closes by its own height.
@@ -222,19 +205,49 @@ fn part(app: &App, cx: &Cx<App>, thread: &ThreadRef, key: &str, content: Option<
     motion::opening(app, cx, key, open, content)
 }
 
-fn editor_box(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) -> El {
+fn editor_box(
+    app: &App,
+    cx: &mut Cx<App>,
+    thread: &ThreadRef,
+    reply: Option<&Reply>,
+    grows_down: bool,
+) -> El {
     let c = &app.colors;
     let composer = app.get::<Composer>();
     let draft = composer.drafts.get(thread);
-    let error = draft.and_then(|draft| draft.error.clone());
+    let error = draft.filter(|_| reply.is_none()).and_then(|draft| draft.error.clone());
     let held = composer.held.contains_key(thread)
         || composer.finding.contains_key(thread)
         || t3_queue::is_saving_edit(app, thread);
-    let strip = t3_attachments::strip(app, cx, thread);
+    let writes = match reply {
+        Some(Reply::Answer(place)) => place,
+        _ => thread,
+    };
+    let strip = t3_attachments::strip(app, cx, writes);
     let strip = col().w_full().px(12.0).pt(12.0).child(strip);
     let files = format!("composer-files-{}-{}", thread.environment, thread.thread);
-    let has_files = t3_attachments::count(app, thread) > 0;
-    let field = editor(app, thread, draft.map_or(&composer.blank, |draft| &draft.edit));
+    // The message's files stay with it, out of sight while something else is written.
+    let declines = matches!(reply, Some(Reply::Decline(_)));
+    let has_files = !declines && t3_attachments::count(app, writes) > 0;
+    let style = text_style(app);
+    let field = reply.and_then(|reply| t3_requests::reply_field(app, thread, reply, style));
+    let field = match field {
+        Some(field) => {
+            let key = t3_requests::reply_key(app, thread).unwrap_or_default();
+            el().w_full().child(auto_grow(field, MIN_LINES, MAX_LINES).key(key))
+        }
+        None => editor(app, thread, draft.map_or(&composer.blank, |draft| &draft.edit)),
+    };
+    // The one text takes the cursor from the other, unless it is somewhere else by now.
+    let name = t3_requests::reply_key(app, thread).unwrap_or_else(|| "message".into());
+    let shown = thread.clone();
+    let field = col().key(format!("writes-{name}")).w_full().child(field).on_mount(
+        move |app: &mut App, tx: &mut Tx| {
+            if tx.focused_path().is_none() && t3_core::Split::thread(app) != Some(&shown) {
+                crate::focus(app, tx, &shown);
+            }
+        },
+    );
     let pressed = thread.clone();
     let content = col()
         .key(BOX)
@@ -249,7 +262,7 @@ fn editor_box(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool)
         .child(
             col()
                 .w_full()
-                .opacity(if held { 0.65 } else { 1.0 })
+                .opacity(if held && reply.is_none() { 0.65 } else { 1.0 })
                 .child(grown(app, cx, thread, field, grows_down)),
         )
         .children(error.map(|error| {
@@ -261,9 +274,15 @@ fn editor_box(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool)
                 .transition(motion::rise())
                 .child(text(error).font(font::SMALL).color(c.error).wrap().selectable(true))
         }))
-        .child(t3_requests::pasted::row_of_keys(app, &secrets::Message(thread.clone())))
-        .child(footer(app, cx, thread));
-    crate::drops::editor(app, thread, content)
+        .children(match reply {
+            None => Some(t3_requests::pasted::row_of_keys(app, &secrets::Message(thread.clone()))),
+            Some(_) => t3_requests::reply_keys(app, thread),
+        })
+        .child(footer(app, cx, thread, reply));
+    match reply {
+        None => crate::drops::editor(app, thread, content),
+        Some(_) => content,
+    }
 }
 
 /// Lets the box follow the text to its next height instead of jumping a line. The text keeps its
@@ -284,21 +303,31 @@ fn grown(app: &App, cx: &Cx<App>, thread: &ThreadRef, text: El, grows_down: bool
     let field = field.child(text.shrink_by(0.0));
     let holder = col().key(format!("{key}-grown")).w_full().px(16.0).pt(TOP).pb(BOTTOM);
     let holder = if grows_down { holder } else { holder.justify_end() };
-    let Some(height) = height else { return holder.child(field) };
     let mut rooms = app.get::<EditorMotion>().rooms.borrow_mut();
+    let Some(height) = height else {
+        // Another text came in its place. It starts from the height the last one had.
+        return match rooms.get(thread) {
+            Some(room) => holder.live_height(room.smooth(GROW)).clip_y().child(field),
+            None => holder.child(field),
+        };
+    };
     let room = rooms.entry(thread.clone()).or_insert_with(|| Live::new(height));
     room.set(height);
     holder.live_height(room.smooth(GROW)).clip_y().child(field)
 }
 
-fn editor(app: &App, thread: &ThreadRef, edit: &TextEdit) -> El {
-    crate::citation::draw(app, thread);
-    let c = &app.colors;
+fn text_style(app: &App) -> TextStyle {
     let settings = client::settings(app);
     let size = settings.font_size_prompt as f32;
     let family = settings.font_family_composer.trim();
     let style = TextStyle::new(size, 400.0).lh((size * 1.6).round());
-    let style = if family.is_empty() { style } else { style.family(Family::intern(family)) };
+    if family.is_empty() { style } else { style.family(Family::intern(family)) }
+}
+
+fn editor(app: &App, thread: &ThreadRef, edit: &TextEdit) -> El {
+    crate::citation::draw(app, thread);
+    let c = &app.colors;
+    let style = text_style(app);
     let title = app.get::<Store>().thread(thread).map(|it| it.title.clone());
     let label = match &title {
         Some(title) => t(app, "Message {title}", &[("title", title.as_str().into())]),
@@ -331,6 +360,9 @@ fn editor(app: &App, thread: &ThreadRef, edit: &TextEdit) -> El {
     // Still there for a screen reader while the suggestion is drawn over it.
     let (placeholder, ink_of_placeholder) = match suggestion::offered(app, thread) {
         Some(words) => (words.to_owned(), Color::TRANSPARENT),
+        None if waits(app, thread) => {
+            (t(app, "Write a message. It waits until you answer.", &[]), c.text_faint)
+        }
         None => (t(app, "Ask anything. @ files, $ skills, / commands", &[]), c.text_faint),
     };
     let [of, on_change, on_caret, on_key, on_copy, on_paste, on_chip] =
@@ -375,6 +407,12 @@ fn editor(app: &App, thread: &ThreadRef, edit: &TextEdit) -> El {
     el().w_full().child(field.key(field_key(thread))).children(suggested)
 }
 
+/// Whether a message sent now goes out only after the person answered what the agent asks.
+fn waits(app: &App, thread: &ThreadRef) -> bool {
+    t3_requests::waiting(app, thread)
+        && app.get::<Store>().thread(thread).is_some_and(|it| it.is_working())
+}
+
 /// Code is not prose, so its words are not marked as misspelled.
 fn code_ranges(edit: &TextEdit) -> Vec<Range<usize>> {
     let marked = edit.marks().iter().filter(|it| it.mark == Mark::Code).map(|it| it.range());
@@ -402,7 +440,7 @@ fn code_ranges(edit: &TextEdit) -> Vec<Range<usize>> {
     ranges
 }
 
-fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, reply: Option<&Reply>) -> El {
     let embedded = t3_core::ChatPane::Side.thread(app) == Some(thread);
     let key = format!("composer-footer-{}-{}", thread.environment, thread.thread);
     let narrow = cx.layout_size(&key).map_or(embedded, |[w, _]| w < 500.0);
@@ -411,16 +449,29 @@ fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     let branch = (!placed).then(|| t3_branch::toolbar(app, cx, thread));
     let picker = t3_model_picker::control(app, cx, thread);
     let base = col().key(key).w_full().pl(10.0).pr(8.0).pb(8.0);
+    let (attach, voice) = match reply {
+        None => {
+            let secret: Option<fn(&mut App, &mut Tx, &ThreadRef)> =
+                t3_requests::pasted::available(app, thread).then_some(secrets::open);
+            let attach = t3_attachments::attach_button(app, thread, secret);
+            (Some(attach), dictation::button(app, thread))
+        }
+        Some(Reply::Answer(place)) => {
+            let speaks = t3_requests::takes_speech(app, thread);
+            let voice = speaks.then(|| dictation::button(app, place)).flatten();
+            (Some(t3_attachments::attach_button(app, place, None)), voice)
+        }
+        // The reason for a decline is words only.
+        Some(Reply::Decline(_)) => (None, None),
+    };
+    let kept = reply.and_then(|_| kept_message(app, thread));
     let mut controls = row()
         .w_full()
         .gap(2.0)
         .items_center()
-        .child(t3_attachments::attach_button(
-            app,
-            thread,
-            t3_requests::pasted::available(app, thread).then_some(secrets::open),
-        ))
-        .child(row().grow(1.0).shrink().min_w(0.0).clip_x().children(branch));
+        .children(attach)
+        .child(row().grow(1.0).shrink().min_w(0.0).clip_x().children(branch))
+        .children(kept);
     let base = if narrow {
         base.child(col().w_full().child(picker))
     } else {
@@ -429,12 +480,35 @@ fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     };
     base.child(
         controls
-            .children(dictation::button(app, thread))
-            .child(row().pl(6.0).gap(6.0).items_center().children(actions(app, cx, thread))),
+            .children(voice)
+            .child(row().pl(6.0).gap(6.0).items_center().children(actions(app, cx, thread, reply))),
     )
 }
 
-fn actions(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<El> {
+/// The message that was in the box before the request took it. Pressed, it comes back.
+fn kept_message(app: &App, thread: &ThreadRef) -> Option<El> {
+    if crate::is_empty(app, thread) && t3_attachments::count(app, thread) == 0 {
+        return None;
+    }
+    let of = thread.clone();
+    let words = crate::text(app, thread);
+    let button = Button::new(t(app, "Draft kept", &[]))
+        .key("kept")
+        .lead(Icon::Pencil)
+        .kind(ButtonKind::GhostMuted)
+        .size(ButtonSize::Sm)
+        .tooltip(words.chars().take(200).collect::<String>())
+        .on_press(move |app, tx| t3_composer_layer::put_away(app, tx, &of));
+    Some(button.build(app))
+}
+
+fn actions(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, reply: Option<&Reply>) -> Vec<El> {
+    if let Some(reply) = reply {
+        let stop = app.get::<Composer>().stops.get(thread).copied();
+        let stop = stop::can_stop(app, thread).then(|| stop_button(app, thread, stop));
+        let send = t3_requests::reply_button(app, thread, reply);
+        return stop.into_iter().chain(send).collect();
+    }
     let primary = send::primary(app, thread);
     let composer = app.get::<Composer>();
     let stop = composer.stops.get(thread).copied();
@@ -513,6 +587,7 @@ fn send_button(app: &App, thread: &ThreadRef, primary: Primary, compact: Option<
         || composer.resuming.contains(thread)
         || empty && primary != Primary::Resume;
     let tip = blocked.unwrap_or_else(|| match (primary, compact) {
+        (Primary::Queue, _) if waits(app, thread) => t(app, "Goes out after you answer", &[]),
         (Primary::Steer, _) => alternate(app, "Click to steer, {keys} to queue", "Click to steer"),
         (Primary::Queue, _) => alternate(app, "Click to queue, {keys} to steer", "Click to queue"),
         (Primary::Send, Some(tokens)) => {
@@ -529,6 +604,10 @@ fn send_button(app: &App, thread: &ThreadRef, primary: Primary, compact: Option<
         .disabled(off)
         .tooltip(tip)
         .on_press(move |app, tx| {
+            // The second click on the button of a reply, which stood here.
+            if t3_requests::just_replied(app, &of) {
+                return;
+            }
             if send::primary(app, &of) == Primary::Resume {
                 return send::resume(app, tx, &of);
             }
@@ -712,16 +791,7 @@ mod tests {
         let mut motion = EditorMotion::default();
         for thread in &threads {
             motion.rooms.get_mut().insert(thread.clone(), Live::new(50.0));
-            motion.places.get_mut().insert(
-                thread.clone(),
-                EditorPlace {
-                    bounds: Live::new([0.0; 4]),
-                    height: Live::new(50.0),
-                    left: 0.0,
-                    away: false,
-                    back: None,
-                },
-            );
+            motion.places.get_mut().insert(thread.clone(), Live::new([0.0; 4]));
         }
         t3_requests::register(&mut rt.state);
         t3_ui::register(&mut rt.state);

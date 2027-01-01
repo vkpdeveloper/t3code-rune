@@ -45,7 +45,7 @@ pub fn send_apart(
         apart.write(app, tx);
         return send(app, tx, to, How::Default);
     }
-    if crate::read_only(app, to) || t3_requests::waiting(app, to) || blocked(app, to).is_some() {
+    if crate::read_only(app, to) || blocked(app, to).is_some() {
         return apart.write(app, tx);
     }
     t3_attachments::attach_files(app, tx, &apart.uploads, vec![apart.file.clone()]);

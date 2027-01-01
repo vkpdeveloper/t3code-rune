@@ -14,14 +14,14 @@ fn target(app: &App, at: [f32; 2]) -> Option<ThreadRef> {
     let places = app.try_get::<EditorMotion>()?.places.borrow();
     [ChatPane::Side.thread(app).cloned(), crate::current(app)].into_iter().flatten().find(
         |thread| {
-            let Some(place) = places.get(thread).filter(|place| !place.away) else { return false };
-            let [x, y, w, h] = place.bounds.get();
+            let Some(place) = places.get(thread) else { return false };
+            let [x, y, w, h] = place.get();
             at[0] >= x
                 && at[0] < x + w
                 && at[1] >= y
                 && at[1] < y + h
                 && !crate::read_only(app, thread)
-                && !crate::asks(app, thread)
+                && t3_requests::replying(app, thread).is_none()
         },
     )
 }
@@ -86,7 +86,6 @@ fn finish(app: &mut App, thread: &ThreadRef, request: &Id) -> bool {
     }
     (crate::current(app).as_ref() == Some(thread) || ChatPane::Side.thread(app) == Some(thread))
         && !crate::read_only(app, thread)
-        && !crate::asks(app, thread)
 }
 
 fn failed(app: &mut App, tx: &mut Tx) {

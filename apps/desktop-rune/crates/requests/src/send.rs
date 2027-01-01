@@ -2,14 +2,15 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use rune::{TextEdit, Tx};
 use serde_json::{Map, Value, json};
 use t3_core::{App, RpcError, ThreadRef};
 use t3_prefs::t;
 use t3_store::{
-    Answers, Decision, Id, Item, NewMessage, Question, SendMode, Store, answer_questions,
-    dismiss_questions, respond, send_message,
+    Answers, Decision, Id, Item, NewMessage, PendingRequestItem, Question, SendMode, Store,
+    answer_questions, dismiss_questions, respond, send_message,
 };
 use t3_ui::{Toast, toast};
 
@@ -21,6 +22,7 @@ fn begin(app: &mut App, key: &Key) -> bool {
     let first = state.outbox.begin(key);
     if first {
         state.errors.remove(key);
+        state.replied = Some((key.0.clone(), Instant::now()));
     }
     first
 }
@@ -71,39 +73,62 @@ fn decide_then(
     });
 }
 
-/// Declines with what the person typed instead: as the reason where the agent takes one, and
-/// otherwise as a message once everything that still blocks the agent is declined.
-pub fn decline_with_feedback(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
-    let state = app.get_mut::<Requests>();
-    let typed = state.feedback.get(thread).map(|edit| edit.text.trim().to_owned());
-    let Some(typed) = typed.filter(|text| !text.is_empty()) else { return };
-    let Some(detail) = app.get::<Store>().detail(thread) else { return };
+/// The approvals of a thread that can be answered and were not.
+fn live(app: &App, thread: &ThreadRef) -> Vec<PendingRequestItem> {
+    let Some(detail) = app.get::<Store>().detail(thread) else { return Vec::new() };
     let outbox = &app.get::<Requests>().outbox;
     let live = detail.pending_requests().into_iter().filter(|pending| {
         &*pending.request.response_capability.kind == "live"
             && !outbox.contains(&(thread.clone(), pending.id.clone()))
     });
-    let live: Vec<_> = live.collect();
-    let Some(first) = live.first() else { return };
-    app.get_mut::<Requests>().feedback.remove(thread);
+    live.collect()
+}
+
+fn takes_feedback(pending: &PendingRequestItem) -> bool {
+    pending.request.response_capability.supports_feedback == Some(true)
+}
+
+/// How many requests [`decline_with_words`] declines: only this one where the agent takes a reason.
+pub fn declined_with(app: &App, key: &Key) -> usize {
+    let live = live(app, &key.0);
+    let own = live.iter().find(|pending| pending.id == key.1);
+    if own.is_some_and(takes_feedback) { 1 } else { live.len() }
+}
+
+/// Declines with what the person typed instead: as the reason where the agent takes one, and
+/// otherwise as a message once everything that still blocks the agent is declined.
+pub fn decline_with_words(app: &mut App, tx: &mut Tx, key: &Key) {
+    let state = app.get_mut::<Requests>();
+    let typed = state.feedback.get(key).map(|edit| edit.text.trim().to_owned());
+    let Some(typed) = typed.filter(|text| !text.is_empty()) else { return };
+    let thread = &key.0;
+    let live = live(app, thread);
+    let Some(own) = live.iter().find(|pending| pending.id == key.1) else { return };
+    app.get_mut::<Requests>().feedback.remove(key);
 
     let put_back = {
-        let (thread, typed) = (thread.clone(), typed.clone());
-        move |app: &mut App| {
-            let feedback = &mut app.get_mut::<Requests>().feedback;
-            let edit = feedback.entry(thread.clone()).or_default();
+        let (key, typed) = (key.clone(), typed.clone());
+        move |app: &mut App, tx: &mut Tx| {
+            let detail = app.get::<Store>().detail(&key.0);
+            let waits = detail.and_then(|it| it.request(&key.1)).map(|it| &*it.status == "pending");
+            if waits != Some(true) {
+                // The request is gone, so the words are a message now.
+                let (thread, text) = (key.0.clone(), typed.clone());
+                return app.emit(tx, crate::LeftOver { thread, text });
+            }
+            let edit = app.get_mut::<Requests>().feedback.entry(key.clone()).or_default();
             if edit.text.is_empty() {
                 *edit = TextEdit::new(typed.clone());
             }
         }
     };
-    if first.request.response_capability.supports_feedback == Some(true) {
-        let done = move |app: &mut App, _: &mut Tx, taken: bool| {
+    if takes_feedback(own) {
+        let done = move |app: &mut App, tx: &mut Tx, taken: bool| {
             if !taken {
-                put_back(app);
+                put_back(app, tx);
             }
         };
-        decide_then(app, tx, thread, &first.id, Decision::Decline, Some(&typed), done);
+        decide_then(app, tx, thread, &own.id, Decision::Decline, Some(&typed), done);
         return;
     }
     let left = Rc::new(Cell::new(live.len()));
@@ -118,7 +143,7 @@ pub fn decline_with_feedback(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
                 return;
             }
             if refused.get() {
-                put_back(app);
+                put_back(app, tx);
                 return;
             }
             let message = NewMessage { mode: SendMode::Steer, ..NewMessage::text(typed) };
@@ -126,7 +151,7 @@ pub fn decline_with_feedback(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
                 if result.is_err() {
                     let words = t(app, "Failed to send message.", &[]);
                     toast(app, tx, Toast::error(words));
-                    put_back(app);
+                    put_back(app, tx);
                 }
             });
         };
