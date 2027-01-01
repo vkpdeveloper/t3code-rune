@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
-use t3_core::{App, EnvironmentId, ThreadRef, intent};
+use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_store::{
     DetailState, Id, Item, ItemBody, Question, Store, ThreadDetail, Visibility, close_thread,
     open_thread,
 };
 
 use crate::answer::Asking;
+use crate::children::waiting_children;
 use crate::link::LinkDraft;
 
 /// A request, by the thread it is in and its own id. A subagent's request has the same key in its
@@ -142,7 +143,16 @@ pub struct Requests {
     pub outbox: Outbox,
     pub errors: HashMap<Key, String>,
     pub answered: HashMap<Key, Answered>,
-    pub feedback: HashMap<ThreadRef, TextEdit>,
+    /// What to do instead, typed for an approval.
+    pub feedback: HashMap<Key, TextEdit>,
+    /// The approval each thread was stepped to.
+    pub on_show: HashMap<ThreadRef, Id>,
+    /// A risky approval someone pressed a number on.
+    pub nudged: Option<Id>,
+    /// When the last approval was decided.
+    pub decided: Option<Instant>,
+    /// When the last reply went out, and in which thread.
+    pub replied: Option<(ThreadRef, Instant)>,
     pub secrets: HashMap<Key, SecretDraft>,
     pub link: Option<LinkDraft>,
     /// The environments each environment has a link to.
@@ -150,6 +160,8 @@ pub struct Requests {
     /// Text boxes with more than they show.
     pub runs_over: HashSet<String>,
     pub voice: Option<crate::words::Voice>,
+    /// The waiting helper each thread shows, once the person went on to another one.
+    pub helper: HashMap<ThreadRef, ThreadRef>,
     followed: HashMap<ThreadRef, Followed>,
     typing: Typing,
 }
@@ -185,12 +197,19 @@ impl Requests {
         }
     }
 
+    /// An answer was given, and the next request can now be under the same pointer or key. It counts
+    /// as not seen yet.
+    pub fn rest(&mut self) {
+        self.typing = Typing::Until(Instant::now() + PAUSE);
+    }
+
     fn knows(&self, thread: &ThreadRef) -> bool {
         self.outbox.0.keys().any(|(at, _)| at == thread)
             || self.errors.keys().any(|(at, _)| at == thread)
             || self.answered.keys().any(|(at, _)| at == thread)
             || self.secrets.keys().any(|(at, _)| at == thread)
-            || self.feedback.contains_key(thread)
+            || self.feedback.keys().any(|(at, _)| at == thread)
+            || self.on_show.contains_key(thread)
             || self.link.as_ref().is_some_and(|link| link.key.0 == *thread)
     }
 }
@@ -230,8 +249,14 @@ pub fn tidy(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         .filter_map(|key| state.answered.remove(&key).map(|answered| (key, answered)))
         .collect();
     let link_gone = state.link.take_if(|link| !stays(&link.key)).is_some();
-    let words = open.is_empty().then(|| state.feedback.remove(thread)).flatten();
-    let words = words.map(|edit| edit.text.trim().to_owned()).filter(|text| !text.is_empty());
+    let late: Vec<Key> = state.feedback.keys().filter(|key| !stays(key)).cloned().collect();
+    let late: Vec<TextEdit> =
+        late.into_iter().filter_map(|key| state.feedback.remove(&key)).collect();
+    let words = late.into_iter().map(|edit| edit.text.trim().to_owned());
+    let words: Vec<String> = words.filter(|text| !text.is_empty()).collect();
+    if state.on_show.get(thread).is_some_and(|id| !open.contains(id)) {
+        state.on_show.remove(thread);
+    }
     if link_gone {
         t3_ui::close(app, tx, crate::link::DIALOG);
     }
@@ -240,7 +265,7 @@ pub fn tidy(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
     let gone = gone.into_iter().map(|(_, answered)| answered);
     for text in gone.filter_map(Answered::left_over).chain(words) {
-        app.emit(tx, intent::InsertText { thread: thread.clone(), text });
+        app.emit(tx, crate::LeftOver { thread: thread.clone(), text });
     }
 }
 
@@ -278,7 +303,8 @@ pub fn animate_news(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
 }
 
-/// Keeps the subagents that ask for approval open while the thread's card is on screen.
+/// Keeps the helpers that wait open while the thread's message box is on screen, so they can be
+/// answered from there.
 pub fn follow(app: &mut App, thread: &ThreadRef) {
     let loaded = app.get::<Store>().detail(thread).is_some_and(|detail| {
         matches!(detail.state, DetailState::Live) || !detail.rows().is_empty()
@@ -303,6 +329,7 @@ pub fn unfollow(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
     let children = state.followed.remove(thread).map(|it| it.children).unwrap_or_default();
     state.secrets.retain(|(at, _), _| at != thread);
+    state.helper.remove(thread);
     if state.link.take_if(|link| link.key.0 == *thread).is_some() {
         t3_ui::close(app, tx, crate::link::DIALOG);
     }
@@ -325,20 +352,12 @@ fn refresh(app: &mut App, thread: &ThreadRef) {
 }
 
 pub fn asking_children(app: &App, thread: &ThreadRef) -> Vec<ThreadRef> {
-    let children = app.get::<Store>().children(thread);
-    let asking = children.into_iter().filter(|child| child.wants_approval());
-    asking
-        .map(|child| ThreadRef {
-            environment: thread.environment.clone(),
-            thread: child.id.clone(),
-        })
-        .collect()
+    waiting_children(app, thread).into_iter().map(|child| child.thread).collect()
 }
 
-pub fn shell_changed(app: &mut App, environment: &str) {
-    let followed = app.get::<Requests>().followed.keys();
-    let threads: Vec<ThreadRef> =
-        followed.filter(|thread| &*thread.environment == environment).cloned().collect();
+/// A helper can be on another machine than the thread it works for, so any change counts.
+pub fn shell_changed(app: &mut App) {
+    let threads: Vec<ThreadRef> = app.get::<Requests>().followed.keys().cloned().collect();
     for thread in threads {
         refresh(app, &thread);
     }

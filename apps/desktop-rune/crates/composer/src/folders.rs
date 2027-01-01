@@ -14,10 +14,7 @@ pub(crate) fn added(app: &mut App, tx: &mut Tx, FolderAdded { thread, link }: &F
     }
     // The thread may have been left since.
     let gone = !app.get::<EditorMotion>().places.borrow().contains_key(thread);
-    let busy = gone
-        || t3_requests::waiting(app, thread)
-        || t3_queue::is_saving_edit(app, thread)
-        || dictation::is_sending(app, thread);
+    let busy = gone || t3_queue::is_saving_edit(app, thread) || dictation::is_sending(app, thread);
     if busy {
         let title = t(app, "Unable to add folder", &[]);
         let help = t(app, "The composer is busy; try again once it is ready.", &[]);
