@@ -162,6 +162,11 @@ pub const TABS: &[Rule] = &[
     ("mod+alt+arrowright", "tabs.focusRight", "threadTabs"),
     ("mod+alt+shift+arrowleft", "tabs.moveLeft", "threadTabs"),
     ("mod+alt+shift+arrowright", "tabs.moveRight", "threadTabs"),
+    // Only while a tab has panes above one another. The overview keeps its key where it is on.
+    ("mod+alt+arrowup", "tabs.focusUp", "threadTabs && paneAbove && !overviewEnabled"),
+    ("mod+alt+arrowdown", "tabs.focusDown", "threadTabs && paneBelow"),
+    ("mod+alt+shift+arrowup", "tabs.moveUp", "threadTabs && paneAbove"),
+    ("mod+alt+shift+arrowdown", "tabs.moveDown", "threadTabs && paneBelow"),
     ("mod+alt+p", "tabs.pin", "threadTabs && !terminalFocus"),
     ("mod+1", "tabs.jump.1", "threadTabs && !modelPickerOpen && (isMac || !terminalFocus)"),
     ("mod+2", "tabs.jump.2", "threadTabs && !modelPickerOpen && (isMac || !terminalFocus)"),

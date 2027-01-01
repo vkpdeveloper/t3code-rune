@@ -26,6 +26,8 @@ fn frame(app: &App, thread: &ThreadRef) -> &'static str {
     match ChatPane::of(app, thread) {
         ChatPane::Main => "timeline",
         ChatPane::Side => "side-timeline",
+        ChatPane::Third => "third-timeline",
+        ChatPane::Fourth => "fourth-timeline",
     }
 }
 /// Space beside the conversation in a narrow window.
@@ -236,7 +238,7 @@ fn list(
     // A split's other half already has a focusable background. A second one
     // here would intercept clicks on messages before the half can activate.
     let viewport = col().key(viewport_key(thread));
-    let viewport = if t3_core::Split::thread(app) == Some(thread) {
+    let viewport = if t3_core::Split::holds(app, thread) {
         viewport
     } else {
         viewport

@@ -181,6 +181,33 @@ fn providers() -> Value {
             json!({ "subProvider": service }),
         )
     });
+    if state() == "typed" {
+        let tiers = select("serviceTier", "Service Tier", "default", &speeds);
+        let ultra = [levels[0], levels[1], levels[2], levels[3], ("ultra", "Ultra")];
+        let astra = json!([select("reasoningEffort", "Reasoning", "medium", &ultra), tiers]);
+        let claudes = || {
+            json!([
+                model("claude-opus-5-6", "Claude Opus 5.6", &claude, json!({ "isDefault": true })),
+                model("claude-sonnet-5-6", "Claude Sonnet 5.6", &claude, plain.clone()),
+                model("claude-haiku-5-5", "Claude Haiku 5.5", &thinks, plain.clone()),
+            ])
+        };
+        return json!([
+            ready(
+                "codex",
+                "codex",
+                json!([
+                    model("gpt-6.3-astra", "GPT-6.3 Astra", &astra, json!({ "isDefault": true })),
+                    model("gpt-6.1-terra", "GPT-6.1 Terra", &codex, plain.clone()),
+                    model("gpt-5.1-codex-max", "GPT-5.1 Codex Max", &codex, plain.clone()),
+                ]),
+                plain.clone()
+            ),
+            ready("claudeAgent", "claudeAgent", claudes(), plain.clone()),
+            ready("claude_work", "claudeAgent", claudes(), json!({ "displayName": "Work" })),
+            ready("opencode", "opencode", Value::Array(many.collect()), plain.clone()),
+        ]);
+    }
     json!([
         ready(
             "codex",

@@ -19,6 +19,8 @@ pub fn rows_key(pane: ChatPane) -> &'static str {
     match pane {
         ChatPane::Main => "timeline-rows",
         ChatPane::Side => "side-timeline-rows",
+        ChatPane::Third => "third-timeline-rows",
+        ChatPane::Fourth => "fourth-timeline-rows",
     }
 }
 
@@ -32,6 +34,8 @@ pub fn row_key(pane: ChatPane, key: &str) -> String {
     match pane {
         ChatPane::Main => format!("row:{key}"),
         ChatPane::Side => format!("side-row:{key}"),
+        ChatPane::Third => format!("third-row:{key}"),
+        ChatPane::Fourth => format!("fourth-row:{key}"),
     }
 }
 

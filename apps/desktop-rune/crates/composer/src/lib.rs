@@ -23,6 +23,7 @@ mod input;
 mod limits;
 mod markdown;
 pub mod notes;
+mod notices;
 mod offline;
 mod queued;
 mod reply;
@@ -51,7 +52,7 @@ use draft::Draft;
 pub use offline::Away;
 pub use reply::{lead, reply_to};
 pub use saved::save_all as save_drafts;
-pub use send::{send_apart, side_chat_blocked, start_side_chat};
+pub use send::{send_apart, send_words, side_chat_blocked, start_side_chat};
 pub use stop::{is_stopping, stop_background};
 pub use unsent::{Unsent, discard_if_blank, discard_unsent, first_line, is_blank, unsent};
 pub use view::{drop_target, embedded};
@@ -157,6 +158,7 @@ pub fn register(app: &mut App) {
     }));
     app.insert_per_window::<EditorMotion>();
     app.fill(Slot::Composer, view::composer);
+    t3_composer_layer::provide(app, notices::rows);
     t3_branch::keep_machine_while(app, keeps_machine);
     t3_branch::keep_project_while(app, keeps_project);
     citation::register(app);
@@ -168,6 +170,7 @@ pub fn register(app: &mut App) {
     input::register(app);
     workspace::register(app);
     offline::register(app);
+    send::register(app);
     stop::register(app);
     suggestion::register(app);
     app.on::<intent::ComposeTask>(|app, tx, draft| {
@@ -360,8 +363,8 @@ fn asks(app: &App, thread: &ThreadRef) -> bool {
 
 fn focused(app: &App, tx: &Tx) -> Option<ThreadRef> {
     let thread = match t3_core::ChatPane::focused(tx) {
-        t3_core::ChatPane::Side => t3_core::ChatPane::Side.thread(app).cloned(),
         t3_core::ChatPane::Main => current(app),
+        side => side.thread(app).cloned(),
     }?;
     (!read_only(app, &thread)).then_some(thread)
 }
