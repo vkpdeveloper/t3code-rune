@@ -174,6 +174,22 @@ impl Default for Doc {
     }
 }
 
+/// More letters than this without a space are no word, so they show as they come.
+const LONGEST_WORD: usize = 32;
+
+/// A line that still grows, without the word at its end that may not be whole yet. So words show
+/// up whole, and none jumps to the next line halfway through. Only letters and digits wait, so
+/// nothing that was shown goes away again when the next letter comes.
+fn whole_words(line: &str) -> &str {
+    // Written without spaces, every letter stands for itself.
+    let unspaced = |c: char| {
+        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+            | '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    let before = line.trim_end_matches(|c: char| c.is_alphanumeric() && !unspaced(c));
+    if line.len() - before.len() > LONGEST_WORD { line } else { before }
+}
+
 impl Doc {
     pub fn source_bytes(&self) -> usize {
         self.raw.capacity()
@@ -240,7 +256,7 @@ impl Doc {
         let rest = &raw[self.read..];
         if streaming {
             let html = self.html.clone();
-            self.line(rest, true, rules);
+            self.line(whole_words(rest), true, rules);
             self.html = html;
         } else {
             self.line(rest, false, rules);

@@ -81,8 +81,7 @@ impl Pending {
 
     fn current(&self, app: &mut App, tx: &mut Tx) -> bool {
         let thread = &self.thread;
-        if crate::current(app).as_ref() != Some(thread)
-            && t3_core::ChatPane::Side.thread(app) != Some(thread)
+        if crate::current(app).as_ref() != Some(thread) && !t3_core::ChatPane::is_side(app, thread)
         {
             return false;
         }

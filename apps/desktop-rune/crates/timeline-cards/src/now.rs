@@ -1,14 +1,17 @@
-//! What the thread is doing now, for the end of the conversation: who waits for the person, and
-//! the work that still runs after the turn.
+//! What the thread is doing now: the work that still runs after the turn, for the end of the
+//! conversation, and what only the person can finish, for the message box.
 
 use std::sync::Arc;
 
-use rune::{El, LiveRegion, ScrollSpec, Span, Tx, col, el, rich, row, text};
+use rune::{El, ScrollSpec, Span, Tx, col, el, rich, row, text};
+use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::intent::{OpenPanel, Panel};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{t, t_in};
 use t3_requests::{WaitingChild, waiting_children};
-use t3_store::{BackgroundTask, Item, ItemBody, Store, Subagent, TaskKind, Thread, ThreadDetail};
+use t3_store::{
+    BackgroundTask, Id, Item, ItemBody, Store, Subagent, TaskKind, Thread, ThreadDetail,
+};
 use t3_ui::{Icon, Toast, font, icon, motion, text_button, toast};
 
 use crate::overview::AgentStatus;
@@ -57,31 +60,72 @@ fn unwatched(app: &mut App, tx: &mut Tx, result: Result<(), t3_core::RpcError>) 
     }
 }
 
-/// Requests, background work and the thread status at the end of the chat.
+/// Background work at the end of the chat.
 pub fn now(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Vec<El> {
-    let store = app.get::<Store>();
-    let Some(own) = store.thread(thread) else { return Vec::new() };
-    let detail = store.detail(thread);
-    let mut works: Vec<Work> =
-        own.pending_background_tasks.iter().map(|task| Work::new(app, detail, task)).collect();
-    works.sort_by_key(|work| KINDS.iter().position(|kind| *kind == work.task.kind));
-    let (needed, background): (Vec<_>, Vec<_>) =
-        works.into_iter().partition(|work| work.task.needs_user_action == Some(true));
+    let Some(own) = app.get::<Store>().thread(thread) else { return Vec::new() };
+    let (_, works) = works(app, thread, own);
+    let work = (!works.is_empty()).then(|| {
+        let children = waiting_children(app, thread);
+        let lines = Lines { app, thread, own, children: &children };
+        lines.work(&works, can_stop_background(app, thread).then_some((is_stopping, stop)))
+    });
+    work.into_iter().collect()
+}
 
+/// The row on the message box for work that only the person can finish, such as a sign-in link a
+/// command waits for.
+pub(crate) fn waits(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Option<Row> {
+    let own = app.get::<Store>().thread(thread)?;
+    if own.pending_background_tasks.iter().all(|task| task.needs_user_action != Some(true)) {
+        return None;
+    }
+    let (mut needed, rest) = works(app, thread, own);
     let children = waiting_children(app, thread);
     let lines = Lines { app, thread, own, children: &children };
-    // One Stop ends all of it, so it stands on one line only.
-    let can_stop = can_stop_background(app, thread);
-    let end = |shown: bool| (shown && can_stop).then_some((is_stopping, stop));
-    let attention = if !needed.is_empty() {
-        Some(lines.work(&needed, true, end(background.is_empty())))
-    } else if own.wants_input() || own.wants_approval() || t3_requests::waiting(app, thread) {
-        None
-    } else {
-        lines.children()
-    };
-    let work = (!background.is_empty()).then(|| lines.work(&background, false, end(true)));
-    attention.into_iter().chain(work).chain(crate::thread_status(app, thread)).collect()
+    // A helper that waits has a row of its own.
+    needed.retain(|work| lines.request_of(work).is_none());
+    let first = needed.first()?;
+    let key = format!("waits-{}", first.task.task_id);
+    let title = t(app, "Waiting on you", &[]);
+    let mut row =
+        Row::new(key, Order::Asks, Icon::UserExclamation, title).detail(labels(app, &needed));
+    if needed.len() > 1 || lines.adds(first, true) {
+        row = row.body(lines.rows(&needed));
+    }
+    // One Stop ends all of it. While other work has a line in the conversation, it is there.
+    if rest.is_empty() && can_stop_background(app, thread) {
+        let (thread, run) = (thread.clone(), own.latest_run_id.clone());
+        let label = t_in(app, "verb, stops background work", "Stop", &[]);
+        let end = Action::new(label, move |app, tx| end(app, tx, &thread, run.as_ref(), stop));
+        let waits = is_stopping.then(|| t(app, "Stopping...", &[]));
+        row = row.action(end.no_number().disabled_because(waits));
+    }
+    Some(row)
+}
+
+/// The background work of a thread: what only the person can finish, and the rest.
+fn works<'a>(app: &'a App, thread: &ThreadRef, own: &'a Thread) -> (Vec<Work<'a>>, Vec<Work<'a>>) {
+    let detail = app.get::<Store>().detail(thread);
+    let tasks = own.pending_background_tasks.iter();
+    let mut works: Vec<Work> = tasks.map(|task| Work::new(app, detail, task)).collect();
+    works.sort_by_key(|work| KINDS.iter().position(|kind| *kind == work.task.kind));
+    works.into_iter().partition(|work| work.task.needs_user_action == Some(true))
+}
+
+/// Ends the work, unless the turn has changed since it was offered.
+fn end(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: Option<&Id>, stop: Stop) {
+    let Some(own) = app.get::<Store>().thread(thread).cloned() else { return };
+    if !can_stop_background(app, thread) || own.latest_run_id.as_ref() != run {
+        return;
+    }
+    // A watch can outlive every run. An interrupt alone cannot reach it then.
+    if only_watches(&own) {
+        for link in own.shown_pull_requests().filter(|link| link.watch.is_some()) {
+            t3_store::watch_pull_request(app, tx, thread, link, None, unwatched);
+        }
+    } else if let Some(run) = run {
+        stop(app, tx, thread, run);
+    }
 }
 
 /// One piece of work in the background, with what the conversation knows about it.
@@ -271,62 +315,18 @@ struct Lines<'a> {
 }
 
 impl Lines<'_> {
-    /// Which subagent or side chat waits, with the way there.
-    fn children(&self) -> Option<El> {
-        let Self { app, thread, children, .. } = *self;
-        let c = &app.colors;
-        let first = children.first()?;
-        let mark = if first.approval { Icon::ShieldQuestion } else { Icon::MessageCircle };
-        let names = children.iter().enumerate().map(|(index, child)| {
-            let comma = if index + 1 < children.len() { "," } else { "" };
-            let name = text(format!("{}{comma}", child.title))
-                .font(font::SMALL)
-                .help_when_truncated(child.title.clone());
-            let (parent, child) = (thread.clone(), child.thread.clone());
-            row()
-                .key(format!("now-child-{}-{}", child.environment, child.thread))
-                .hover_group()
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .radius(3.0)
-                .focus_ring(1.5, 0.0, c.focus)
-                .min_w(0.0)
-                .shrink()
-                .child(name.color(c.text_faint).group_color(c.text).truncate().shrink())
-                .on_press(move |app: &mut App, tx: &mut Tx| {
-                    subagent::open(app, tx, &parent, &child);
-                })
-        });
-        let title = text(children_title(app, children)).font(font::SMALL).color(c.text_muted);
-        let words = row().min_w(0.0).shrink().gap(GAP).items_center().child(title).children(names);
-        let (parent, child) = (thread.clone(), first.thread.clone());
-        let open = text_button(app, "now-open-child", open_words(app, first), move |app, tx| {
-            subagent::open(app, tx, &parent, &child);
-        });
-        let words = words.live_region(LiveRegion::Polite);
-        let mark = icon(mark, MARK).color(c.attention);
-        Some(now_line(mark, words, vec![open]).key("now-children").transition(motion::swap()))
-    }
-
-    fn work(&self, works: &[Work], for_user: bool, stop: Option<(bool, Stop)>) -> El {
+    fn work(&self, works: &[Work], stop: Option<(bool, Stop)>) -> El {
         let Self { app, thread, .. } = *self;
         let c = &app.colors;
-        let mark = if for_user {
-            icon(Icon::UserExclamation, MARK).color(c.attention)
-        } else if works.iter().all(|work| work.task.kind != TaskKind::Subagent) {
+        let mark = if works.iter().all(|work| work.task.kind != TaskKind::Subagent) {
             icon(Icon::Terminal, MARK).color(c.text_muted)
         } else {
             icon(Icon::CircleDashed, MARK).color(c.text_muted)
         };
-        let (title, about) = if for_user {
-            (t(app, "Waiting on you", &[]), labels(app, works))
-        } else {
-            (headline(app, works), description(app, works))
-        };
+        let (title, about) = (headline(app, works), description(app, works));
         let mut spans = Vec::new();
         let only = if let [only] = works { Some(only) } else { None };
-        if let Some(command) = only.filter(|_| !for_user).and_then(Work::command)
+        if let Some(command) = only.and_then(Work::command)
             && let Some(at) = title.rfind(&command)
         {
             spans.push(Span::new(at, at + command.len()).mono());
@@ -335,21 +335,17 @@ impl Lines<'_> {
             spans.push(Span::new(title.len(), title.len() + 1 + about.len()).color(c.text_faint));
         }
         let said = if about.is_empty() { title } else { format!("{title} {about}") };
-        let mut words = rich(said.clone(), spans)
+        let words = rich(said.clone(), spans)
             .font(font::SMALL)
             .color(c.text_muted)
             .truncate()
             .min_w(0.0)
             .shrink()
             .help_when_truncated(said);
-        if for_user {
-            words = words.live_region(LiveRegion::Polite);
-        }
 
-        let kind = if for_user { "user" } else { "work" };
-        let key = format!("now-{kind}-{}-{}", thread.environment, thread.thread);
+        let key = format!("now-work-{}-{}", thread.environment, thread.thread);
         let is_open = state::is_open(app, &key, false);
-        let more = only.is_none_or(|only| self.adds(only, for_user) || is_open).then(|| {
+        let more = only.is_none_or(|only| self.adds(only, false) || is_open).then(|| {
             let label = t(app, if is_open { "Hide" } else { "Details" }, &[]);
             let toggled = key.clone();
             text_button(app, format!("{key}-more"), label, move |app, tx| {
@@ -365,19 +361,7 @@ impl Lines<'_> {
             let run = self.own.latest_run_id.clone();
             let label = t_in(app, "verb, stops background work", "Stop", &[]);
             text_button(app, "now-stop", label, move |app, tx| {
-                // The turn may have changed since pointer down.
-                let Some(own) = app.get::<Store>().thread(&thread).cloned() else { return };
-                if !can_stop_background(app, &thread) || own.latest_run_id != run {
-                    return;
-                }
-                // A watch can outlive every run. An interrupt alone cannot reach it then.
-                if only_watches(&own) {
-                    for link in own.shown_pull_requests().filter(|link| link.watch.is_some()) {
-                        t3_store::watch_pull_request(app, tx, &thread, link, None, unwatched);
-                    }
-                } else if let Some(run) = &run {
-                    stop(app, tx, &thread, run);
-                }
+                end(app, tx, &thread, run.as_ref(), stop);
             })
         });
         let spent = only.and_then(|only| only.spent(app));
@@ -404,20 +388,22 @@ impl Lines<'_> {
     }
 
     fn details(&self, works: &[Work]) -> El {
-        let app = self.app;
-        let (mut agents, rest): (Vec<_>, Vec<_>) =
-            works.iter().partition(|work| work.task.kind == TaskKind::Subagent);
-        agents.sort_by_key(|work| self.request_of(work).is_none());
-        let rows = agents.into_iter().map(|work| self.agent(work));
-        let rows = rows.chain(rest.into_iter().map(|work| self.other(work)));
-        let list = col().w_full().gap(4.0).children(rows);
         col()
             .w_full()
             .max_h(DETAILS)
             .scroll(ScrollSpec::default())
             .role("region")
-            .label(t(app, "Background work", &[]))
-            .child(list.pl(MARK + GAP).pt(2.0).pb(8.0))
+            .label(t(self.app, "Background work", &[]))
+            .child(self.rows(works).pl(MARK + GAP).pt(2.0).pb(8.0))
+    }
+
+    fn rows(&self, works: &[Work]) -> El {
+        let (mut agents, rest): (Vec<_>, Vec<_>) =
+            works.iter().partition(|work| work.task.kind == TaskKind::Subagent);
+        agents.sort_by_key(|work| self.request_of(work).is_none());
+        let rows = agents.into_iter().map(|work| self.agent(work));
+        let rows = rows.chain(rest.into_iter().map(|work| self.other(work)));
+        col().w_full().gap(4.0).children(rows)
     }
 
     /// What the subagent asks, if it waits for the person.
@@ -550,42 +536,6 @@ fn open_words(app: &App, child: &WaitingChild) -> String {
     t(app, if child.approval { "Open approval" } else { "Open question" }, &[])
 }
 
-fn children_title(app: &App, children: &[WaitingChild]) -> String {
-    const ONE: &str = "{kind, select, \
-        sideChat {{need, select, \
-            input {Side chat needs input} approval {Side chat needs approval} other {Side chat needs you}}} \
-        other {{need, select, \
-            input {Subagent needs input} approval {Subagent needs approval} other {Subagent needs you}}}}";
-    const MANY: &str = "{kind, select, \
-        sideChat {{need, select, \
-            input {{count} side chats need input} \
-            approval {{count} side chats need approval} \
-            other {{count} side chats need you}}} \
-        subagent {{need, select, \
-            input {{count} subagents need input} \
-            approval {{count} subagents need approval} \
-            other {{count} subagents need you}}} \
-        other {{need, select, \
-            input {{count} threads need input} \
-            approval {{count} threads need approval} \
-            other {{count} threads need you}}}}";
-    let all = children.len();
-    let of =
-        |which: fn(&WaitingChild) -> bool| children.iter().filter(|child| which(child)).count();
-    let need = match of(|child| child.approval) {
-        0 => "input",
-        some if some == all => "approval",
-        _ => "you",
-    };
-    let kind = match of(|child| child.side_chat) {
-        0 => "subagent",
-        some if some == all => "sideChat",
-        _ => "thread",
-    };
-    let words = if all == 1 { ONE } else { MANY };
-    t(app, words, &[("kind", kind.into()), ("need", need.into()), ("count", all.into())])
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -632,21 +582,5 @@ mod tests {
         let (_, about) = said(json!([watch("a/b", 1), watch("a/c", 1)]));
         assert_eq!(about, "Watching pull requests github.com/a/b#1 and github.com/a/c#1");
         assert_eq!(said(json!([watch("a/b", 1)])).0, "Running · Watching pull request #1");
-    }
-
-    #[test]
-    fn the_title_says_who_waits_and_for_what() {
-        let app = App::default();
-        let child = |side_chat, approval| WaitingChild {
-            thread: ThreadRef { environment: "e".into(), thread: "t".into() },
-            title: String::new(),
-            side_chat,
-            approval,
-        };
-        let title = |children: &[WaitingChild]| children_title(&app, children);
-        assert_eq!(title(&[child(false, true)]), "Subagent needs approval");
-        assert_eq!(title(&[child(true, false)]), "Side chat needs input");
-        assert_eq!(title(&[child(false, true), child(false, false)]), "2 subagents need you");
-        assert_eq!(title(&[child(true, true), child(false, true)]), "2 threads need approval");
     }
 }

@@ -4,9 +4,9 @@
 use rune::Cx;
 use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef};
-use t3_prefs::{now_ms, t, tr};
+use t3_prefs::t;
 use t3_requests::pasted;
-use t3_ui::{Icon, Tone};
+use t3_ui::Icon;
 
 use crate::{Composer, balance, clones, dictation, goal, offline, secrets, send, stop, workspace};
 
@@ -23,7 +23,6 @@ pub(crate) fn rows(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<Item>
         t3_branch::branch_notice(app, thread, has_content),
         held(app, thread),
         fresh(app, thread),
-        fallback(app, thread),
         dictation::item(app, answer.as_ref().unwrap_or(thread)),
         goal::item(app, thread),
     ]
@@ -78,43 +77,5 @@ fn fresh(app: &App, thread: &ThreadRef) -> Option<Item> {
             .short(t(app, "a fresh session", &[]))
             .detail(t(app, "The agent won't see earlier messages in this thread.", &[]))
             .action(keep),
-    )
-}
-
-/// Another model takes over while the chosen one is out of usage.
-fn fallback(app: &App, thread: &ThreadRef) -> Option<Item> {
-    let it = t3_model_picker::fallback(app, thread)?;
-    let allowance = (it.default.instance_id.clone(), it.resets_at);
-    if app.get::<Composer>().quiet_fallback.as_ref() == Some(&allowance) {
-        return None;
-    }
-    let title = t!(app, "Using {model}", model = it.model);
-    let detail = match it.resets_at {
-        Some(at) => t!(
-            app,
-            "{provider} is out of usage · resets {time}",
-            provider = it.provider,
-            time = tr(app).upcoming(at, now_ms())
-        ),
-        None => t!(app, "{provider} is out of usage", provider = it.provider),
-    };
-    let (default, of, shown) = (it.default, thread.clone(), thread.clone());
-    let back = Action::new(t!(app, "Use {model}", model = it.default_model), move |app, tx| {
-        let (instance, model) = (&default.instance_id, &default.model);
-        t3_model_picker::pick_model(app, tx, &of, instance, model, false);
-        crate::focus(app, tx, &of);
-        tx.animated();
-    });
-    Some(
-        Item::new("fallback", Order::Stops, Icon::Gauge, title)
-            .tone(Tone::Neutral)
-            .short(t(app, "another model", &[]))
-            .detail(detail)
-            .action(back)
-            .close(move |app, tx| {
-                app.get_mut::<Composer>().quiet_fallback = Some(allowance.clone());
-                crate::focus(app, tx, &shown);
-                tx.animated();
-            }),
     )
 }

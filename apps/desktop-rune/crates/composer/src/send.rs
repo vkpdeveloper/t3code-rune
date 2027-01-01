@@ -21,7 +21,7 @@ use t3_store::{
 };
 use t3_ui::{Toast, after, toast};
 
-pub use apart::send_apart;
+pub use apart::{send_apart, send_words};
 
 use crate::draft::Draft;
 use crate::{
@@ -144,6 +144,13 @@ pub(crate) fn mode(app: &App, thread: &ThreadRef, alternate: bool) -> SendMode {
     if !app.get::<Store>().thread(thread).is_some_and(|row| row.is_working()) {
         return SendMode::Auto;
     }
+    // A message that joined the run now could settle what waits for the person. It goes after it.
+    // The thread's row knows of a request before the conversation is loaded.
+    let row = app.get::<Store>().thread(thread);
+    let asks = row.is_some_and(|row| row.pending_runtime_request.is_some());
+    if asks || t3_requests::waiting(app, thread) {
+        return SendMode::Queue;
+    }
     let detail = app.get::<Store>().detail(thread);
     let compacting = detail.is_some_and(|detail| {
         let latest = detail.items().rev().take(8);
@@ -203,7 +210,7 @@ fn can_resume(app: &App, thread: &ThreadRef) -> bool {
         && (cut_off_run(app, thread).is_some() || t3_queue::is_held(app, thread))
 }
 
-pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+pub fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     let composer = app.get::<Composer>();
     // The second half of a double click on Stop is not a wish to go on.
     if composer.stops.contains_key(thread)
@@ -249,6 +256,47 @@ pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     tx.animated();
 }
 
+/// Asks again after an error. The server picks up only what was stopped or hit a limit, so this is
+/// a message: the same one while the agent had not begun, else a request to go on. What is typed
+/// stays.
+pub fn try_again(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    let store = app.get::<Store>();
+    if stop::can_stop(app, thread)
+        || store.sending(thread).next().is_some()
+        || blocked(app, thread).is_some()
+    {
+        return;
+    }
+    let text = store.detail(thread).and_then(unanswered);
+    let text = text.unwrap_or_else(|| "Continue where you left off.".to_owned());
+    let choice = t3_model_picker::prepare_send(app, tx, thread);
+    let message =
+        NewMessage { model_selection: Some(choice.model.clone()), ..NewMessage::text(text) };
+    let place = thread.clone();
+    t3_store::send_message(app, tx, thread, message, move |app, tx, result| match result {
+        Ok(()) => t3_model_picker::sent(app, &place, &choice),
+        Err(error) => {
+            let title = t(app, "Could not try again", &[]);
+            toast(app, tx, Toast::error(title).description(error.to_string()));
+        }
+    });
+    tx.animated();
+}
+
+/// The words of the latest message, when the agent did nothing with it. Not with files or context,
+/// which belong to the message that is there already.
+fn unanswered(detail: &t3_store::ThreadDetail) -> Option<String> {
+    let run = detail.latest_run()?;
+    let began = detail
+        .items()
+        .rev()
+        .take_while(|it| it.run_id.as_ref() == Some(&run.id))
+        .any(|item| !matches!(item.body, ItemBody::UserMessage(_) | ItemBody::Error(_)));
+    let message = detail.run_message(run).filter(|_| !began)?;
+    let plain = message.attachments.is_empty() && message.context.is_none();
+    (plain && !message.text.trim().is_empty()).then(|| message.text.to_string())
+}
+
 /// Sends what is written, or says why it cannot. The composer is empty at once; a failure brings
 /// everything back.
 pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
@@ -266,7 +314,7 @@ pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
     let waits = composer.held.contains_key(thread)
         || composer.finding.contains_key(thread)
         || t3_branch::pending_machine(app, thread).is_some();
-    if waits || t3_requests::waiting(app, thread) {
+    if waits {
         return;
     }
     if composer.drafts.get(thread).is_some_and(|draft| !draft.pending_threads.is_empty()) {
@@ -406,7 +454,6 @@ struct Sent {
     reply: Option<Value>,
     attachments: Vec<Attachment>,
     fresh: bool,
-    keep_history: bool,
 }
 
 impl Sent {
@@ -428,7 +475,7 @@ impl Sent {
             sending.push(Arc::downgrade(context));
         }
         let (reply, fresh, keys) = (draft.reply, draft.fresh, draft.keys);
-        Self { prompt, context, reply, attachments, fresh, keys, keep_history: draft.keep_history }
+        Self { prompt, context, reply, attachments, fresh, keys }
     }
 
     fn message(&self) -> NewMessage {
@@ -480,7 +527,6 @@ impl Sent {
         }
         let draft = app.get_mut::<Composer>().draft_mut(thread);
         draft.fresh |= self.fresh;
-        draft.keep_history |= self.keep_history;
         draft.reply = draft.reply.take().or(self.reply);
         fail(app, tx, thread, reason);
     }
@@ -506,10 +552,9 @@ fn words(error: &RpcError) -> String {
 fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How) {
     let choice = t3_model_picker::prepare_send(app, tx, thread);
     let compact = !sent.fresh
-        && !sent.keep_history
         && !compact::manual(&sent.prompt)
-        && compact::tokens(app, thread, None).is_some();
-    let message = NewMessage {
+        && compact::offered(app, thread, None).is_some();
+    let mut message = NewMessage {
         mode: mode(app, thread, how == How::Alternate),
         model_selection: Some(choice.model.clone()),
         fresh_context: sent.fresh,
@@ -517,6 +562,11 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
     };
     let place = thread.clone();
     let moving = t3_machines::waiting_move(app, thread);
+    let id = message.id.get_or_insert_with(new_id);
+    // Its words leave the box and land in the chat. One that waits for its turn stays out of it.
+    if message.mode != SendMode::Queue && !compact && !sent.prompt.is_empty() {
+        tx.launch(crate::view::field_key(thread), format!("message-{id}/bubble"));
+    }
     compact::send(app, tx, thread, message, compact, move |app, tx, result| match result {
         Ok(()) => {
             stays(app, &place, moving);
@@ -528,7 +578,7 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
                 t3_store::is_background_work_refusal(&error);
         }
     });
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         return;
     }
     match how {
@@ -622,7 +672,7 @@ fn launch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, place: Pla
     if is_new {
         home::finish(app, tx, thread);
     }
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         // The conversation takes the place of the empty page, and the cursor stays in it.
         return crate::focus(app, tx, thread);
     }
@@ -716,7 +766,7 @@ fn run_command(app: &mut App, tx: &mut Tx, thread: &ThreadRef, prompt: &str) -> 
 
 /// The last finished run, which is where a fork starts.
 pub(crate) fn fork_point(app: &App, thread: &ThreadRef) -> Option<Id> {
-    if t3_core::ChatPane::Side.thread(app) == Some(thread)
+    if t3_core::ChatPane::is_side(app, thread)
         && app.get::<Store>().thread(thread).is_some_and(|it| !it.lineage.side_chat)
     {
         return None;

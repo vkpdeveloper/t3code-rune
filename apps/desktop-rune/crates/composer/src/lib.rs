@@ -22,6 +22,7 @@ mod home;
 mod input;
 mod limits;
 mod markdown;
+mod nearly;
 pub mod notes;
 mod notices;
 mod offline;
@@ -49,13 +50,15 @@ use t3_prefs::client;
 
 pub use anywhere::{paste_anywhere, type_anywhere};
 use draft::Draft;
+pub use limits::fallback;
+pub use nearly::nearly;
 pub use offline::Away;
 pub use reply::{lead, reply_to};
 pub use saved::save_all as save_drafts;
-pub use send::{send_apart, side_chat_blocked, start_side_chat};
-pub use stop::{is_stopping, stop_background};
+pub use send::{resume, send_apart, send_words, side_chat_blocked, start_side_chat, try_again};
+pub use stop::{is_stopping, stop, stop_background};
 pub use unsent::{Unsent, discard_if_blank, discard_unsent, first_line, is_blank, unsent};
-pub use view::{drop_target, embedded};
+pub use view::{drop_target, embedded, width};
 pub use workspace::MissingWorkspace;
 
 #[derive(Default)]
@@ -86,9 +89,15 @@ pub(crate) struct Composer {
     pub limits: Option<ThreadRef>,
     /// The used up allowance whose fallback notice was closed.
     pub quiet_fallback: Option<(String, Option<i64>)>,
+    /// What was said about a full account or conversation, and read.
+    pub read: nearly::Read,
+    /// What the message box says about it now, by thread.
+    pub told: RefCell<HashMap<ThreadRef, nearly::Signal>>,
     /// Only the composer that requested a plain paste may bypass key detection.
     pub paste_as_text: Option<ThreadRef>,
     pub rich: bool,
+    /// The message someone types in now, and when they last did. None after a pause.
+    pub typed: Option<(ThreadRef, Instant)>,
     /// Shown for the moment before a thread's draft exists.
     pub blank: TextEdit,
     /// Whether something covers a thread's composer, see [`covered_when`].
@@ -103,18 +112,8 @@ struct EditorMotion {
     over: Option<ThreadRef>,
     /// How tall each thread's text is, moving while it gets or loses a line.
     pub rooms: RefCell<HashMap<ThreadRef, Live<f32>>>,
-    pub places: RefCell<HashMap<ThreadRef, EditorPlace>>,
-}
-
-/// Where the editor stands in the box, which a question takes over until it is answered.
-pub(crate) struct EditorPlace {
-    pub bounds: Live<[f32; 4]>,
-    /// Moves only while the editor comes back.
-    pub height: Live<f32>,
-    /// How tall the editor was when the question took over.
-    pub left: f32,
-    pub away: bool,
-    pub back: Option<Instant>,
+    /// Where each editor on screen stands.
+    pub places: RefCell<HashMap<ThreadRef, Live<[f32; 4]>>>,
 }
 
 impl Composer {
@@ -168,6 +167,7 @@ pub fn register(app: &mut App) {
     app.on(folders::added);
     home::register(app);
     input::register(app);
+    nearly::register(app);
     workspace::register(app);
     offline::register(app);
     send::register(app);
@@ -199,6 +199,10 @@ pub fn register(app: &mut App) {
     });
     app.on::<intent::InsertText>(|app, tx, it| {
         insert(app, tx, &it.thread, &it.text);
+        focus(app, tx, &it.thread);
+    });
+    app.on::<t3_requests::LeftOver>(|app, tx, it| {
+        input::append(app, tx, &it.thread, &it.text, None);
         focus(app, tx, &it.thread);
     });
     app.on::<intent::AddContext>(|app, tx, it| {
@@ -256,9 +260,27 @@ pub fn insert(app: &mut App, tx: &mut Tx, thread: &ThreadRef, text: &str) {
     input::replace(app, tx, thread, start..end, text);
 }
 
+/// Goes to what the message box writes now: the message, or the reply to an open request.
 pub fn focus(app: &App, tx: &mut Tx, thread: &ThreadRef) {
-    if !read_only(app, thread) && !asks(app, thread) {
-        tx.focus_when_shown(view::field_key(thread), false);
+    if !read_only(app, thread) {
+        let reply = t3_requests::reply_key(app, thread);
+        tx.focus_when_shown(reply.unwrap_or_else(|| view::field_key(thread)), false);
+    }
+}
+
+/// Whether the thread asks something that is not on screen yet, as its conversation still loads. A
+/// number pressed now is meant for that, and not the start of a message.
+fn asks_soon(app: &App, thread: &ThreadRef) -> bool {
+    let store = app.get::<t3_store::Store>();
+    let asks = store.thread(thread).is_some_and(|it| it.pending_runtime_request.is_some());
+    asks && store.detail(thread).is_none_or(|detail| !detail.is_loaded())
+}
+
+/// Whether nothing is written in what the box shows, which leaves the number keys to its rows.
+fn is_box_empty(app: &App, thread: &ThreadRef) -> bool {
+    match t3_requests::replying(app, thread) {
+        Some(reply) => t3_requests::is_blank(app, thread, &reply),
+        None => is_empty(app, thread),
     }
 }
 
@@ -352,19 +374,10 @@ fn read_only(app: &App, thread: &ThreadRef) -> bool {
     app.get::<t3_store::Store>().is_peer_thread(thread) || provider_agent(app, thread).is_some()
 }
 
-/// Whether a request takes the place of the message box, or will once the conversation is here.
-fn asks(app: &App, thread: &ThreadRef) -> bool {
-    let store = app.get::<t3_store::Store>();
-    if store.detail(thread).is_some_and(|detail| detail.is_loaded()) {
-        return t3_requests::waiting(app, thread);
-    }
-    store.thread(thread).is_some_and(|thread| thread.pending_runtime_request.is_some())
-}
-
 fn focused(app: &App, tx: &Tx) -> Option<ThreadRef> {
     let thread = match t3_core::ChatPane::focused(tx) {
-        t3_core::ChatPane::Side => t3_core::ChatPane::Side.thread(app).cloned(),
         t3_core::ChatPane::Main => current(app),
+        side => side.thread(app).cloned(),
     }?;
     (!read_only(app, &thread)).then_some(thread)
 }
