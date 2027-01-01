@@ -25,9 +25,9 @@ const SLIDE: f32 = 48.0;
 
 /// The set of questions a thread waits on, with what its answer needs.
 #[derive(Clone)]
-struct Ask {
-    key: RequestKey,
-    item: Arc<Item>,
+pub struct Ask {
+    pub key: RequestKey,
+    pub item: Arc<Item>,
 }
 
 impl Ask {
@@ -45,7 +45,7 @@ impl Ask {
     }
 }
 
-fn is_answerable(app: &App, ask: &Ask) -> bool {
+pub fn is_answerable(app: &App, ask: &Ask) -> bool {
     let request = app.get::<Store>().detail(&ask.key.0).and_then(|it| it.request(&ask.key.1));
     request.is_some_and(|request| &*request.response_capability.kind != "not_resumable")
 }
@@ -54,7 +54,7 @@ fn section_key(id: &str) -> String {
     format!("questions-{id}")
 }
 
-fn pick(app: &mut App, tx: &mut Tx, ask: &Ask, index: usize) {
+pub fn pick(app: &mut App, tx: &mut Tx, ask: &Ask, index: usize) {
     if ask.is_sent(app) || !is_answerable(app, ask) {
         return;
     }
@@ -148,7 +148,7 @@ fn collapse(app: &mut App, ask: &Ask, collapsed: bool) {
     asking.turn += 1;
 }
 
-fn first(app: &App, thread: &ThreadRef) -> Option<Ask> {
+pub fn first(app: &App, thread: &ThreadRef) -> Option<Ask> {
     let pending = app.get::<Store>().detail(thread)?.pending_questions();
     pending.first().map(|pending| Ask::new(thread, pending))
 }

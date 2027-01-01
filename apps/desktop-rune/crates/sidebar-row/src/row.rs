@@ -9,10 +9,10 @@ use t3_ui::{
     Button, ButtonSize, FieldSize, Icon, context_menu, font, icon, input, is_open, motion,
 };
 
-use crate::items::{RowView, machine, provider};
+use crate::items::{RowView, machine, numbers, provider};
 use crate::layout::{Item, Layout, Line, Token};
 use crate::state::{self, Rows, SNOOZE_MENU, THREAD_MENU, rows};
-use crate::status::facts;
+use crate::status::{News, Tone, facts};
 use crate::{OpenBehind, Place, RowLook, SelectionMenu, actions, menu, row_key, snooze};
 
 /// Space for the status in folders or the project icon on slim rows.
@@ -65,9 +65,20 @@ pub fn build(app: &App, target: &ThreadRef, look: RowLook) -> El {
     let (driver, provider_name) = provider(app, target, facts.thread);
     let terminals = t3_terminal::running_count(app, target);
     let pressure = t3_sidebar_chrome::thread_pressure(app, target);
+    let mut news = facts.news(app, target);
+    let waits = news.as_ref().is_some_and(|news| news.tone == Tone::Asks);
+    let asked = waits.then(|| t3_requests::asked(app, target)).flatten();
+    let (problem, answers, answered) =
+        asked.map(|asked| (asked.problem, asked.answers, asked.sent)).unwrap_or_default();
+    if let Some(text) = problem {
+        news = Some(News { text, tone: Tone::Failed });
+    }
     let view = RowView {
         app,
         target,
+        news,
+        answers,
+        answered,
         terminals,
         pressure,
         driver,
@@ -84,7 +95,7 @@ pub fn build(app: &App, target: &ThreadRef, look: RowLook) -> El {
     let menu_open = is_open(app, SNOOZE_MENU) && rows(app).menu.contains(target);
     let facts = &view.facts;
     let version = (
-        (terminals, &view.pressure),
+        (terminals, &view.pressure, &view.news, &view.answers, view.answered),
         (facts.thread.revision, facts.project.map(|project| project.revision), facts.status),
         (facts.unread, facts.woke, facts.snoozed, facts.snooze_blocker, tick),
         (shape, look, menu_open, &*layout, Split::is_right(app, target, look.selected)),
@@ -216,21 +227,26 @@ impl RowView<'_> {
         }
         let title_line = layout.title_line();
         let all = [Line::Top, Line::Middle, Line::Bottom].into_iter().zip(lines);
-        let lines = all.filter_map(|(line, tokens)| {
-            let tokens = tokens?;
-            let holds_title = line == title_line;
-            let holds_corner = tokens.iter().any(|token| token.item == Item::Time);
-            let height = if holds_title || holds_corner { 20.0 } else { 16.0 };
-            let news = (layout.standard && !holds_title).then(|| self.news()).flatten();
-            let content = self.line(tokens, menu_open, holds_title, news);
-            let content = if holds_title && layout.title_wraps() {
-                content.min_h(height)
-            } else {
-                content.h(height)
-            };
-            Some(content.key(["top", "middle", "bottom"][line as usize]))
-        });
-        self.body(None, lines.collect()).py(6.0)
+        let mut news = self.news();
+        let mut lines: Vec<El> = all
+            .filter_map(|(line, tokens)| {
+                let tokens = tokens?;
+                let holds_title = line == title_line;
+                let holds_corner = tokens.iter().any(|token| token.item == Item::Time);
+                let height = if holds_title || holds_corner { 20.0 } else { 16.0 };
+                let news = news.take_if(|_| layout.standard && !holds_title);
+                let content = self.line(tokens, menu_open, holds_title, news);
+                let content = if holds_title && layout.title_wraps() {
+                    content.min_h(height)
+                } else {
+                    content.h(height)
+                };
+                Some(content.key(["top", "middle", "bottom"][line as usize]))
+            })
+            .collect();
+        // In an arrangement of the person's own, every line already holds what they chose.
+        lines.extend(news.map(own_line));
+        self.body(None, lines).py(6.0)
     }
 
     /// One line of items. `news` takes the line's free room.
@@ -279,8 +295,16 @@ impl RowView<'_> {
     }
 
     fn news(&self) -> Option<El> {
-        let words = text(self.facts.news()?).font(font::SMALL).color(self.app.colors.text_faint);
-        Some(words.truncate().grow(1.0).w(0.0))
+        let c = &self.app.colors;
+        let news = self.news.as_ref()?;
+        let color = match news.tone {
+            Tone::Quiet if self.look.selected => c.text_muted,
+            Tone::Quiet => c.text_faint,
+            Tone::Asks => c.text,
+            Tone::Failed => c.error,
+        };
+        let words = text(news.text.clone()).font(numbers(font::SMALL)).color(color);
+        Some(words.key("news").truncate().grow(1.0).w(0.0))
     }
 
     fn title(&self, wrap: bool, fill: bool) -> El {
@@ -372,7 +396,60 @@ impl RowView<'_> {
                     .mr(6.0)
             }))
             .child(self.corner())
-            .child(self.controls(menu_open))
+            .child(if self.answers.is_empty() { self.controls(menu_open) } else { self.answers() })
+    }
+
+    /// Under the pointer, what answers the thread from here. These take the place of the row's
+    /// other buttons, so that nothing beside Approve does something else. Only the pointer reaches
+    /// them: with the keys a person opens the thread, and no Return lands on Approve by accident.
+    fn answers(&self) -> El {
+        let c = &self.app.colors;
+        let tint = if self.look.selected { c.accent_soft() } else { c.hover() };
+        let behind = t3_sidebar_chrome::ground(self.app);
+        let button = |(index, quick): (usize, &t3_requests::Quick)| {
+            let (target, answer) = (self.target.clone(), quick.clone());
+            let (fill, over, ink) = match quick.is_main() {
+                true => (c.accent, c.accent.mix(c.canvas, 0.14), Color::WHITE),
+                false => (c.text.alpha(0.1), c.text.alpha(0.18), c.text),
+            };
+            row()
+                .key(format!("{}-answer-{index}", row_key(self.target)))
+                .h(20.0)
+                .px(8.0)
+                .center()
+                .radius(6.0)
+                .fill(fill)
+                .hover_fill(over)
+                .press_scale(0.96)
+                .role("button")
+                .label(quick.label.clone())
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    actions::answer(app, tx, &target, &answer);
+                })
+                .child(text(quick.label.clone()).font(font::SMALL_MEDIUM).color(ink))
+        };
+        let ground = |color| el().absolute(0.0, 0.0).w_full().h_full().fill(color);
+        let fade = |color: Color| {
+            let stops = [(0.0, color.alpha(0.0)), (1.0, color)];
+            el().absolute(-FADE, 0.0).w(FADE).h_full().linear_gradient(FRAC_PI_2, stops)
+        };
+        let answers = row()
+            .key("answers")
+            .pin(None, Some(0.0), Some(0.0), None)
+            .h(20.0)
+            .pl(4.0)
+            .gap(4.0)
+            .items_center()
+            .children([fade(behind), ground(behind), fade(tint), ground(tint)])
+            // They stay until the server has the answer, or a second click would press the row.
+            .children(
+                self.answers
+                    .iter()
+                    .enumerate()
+                    .map(button)
+                    .map(|button| if self.answered { button.opacity(0.5) } else { button }),
+            );
+        answers.group_opacity(0.0, 1.0).group_motion(motion::CONTROL, motion::OVERLAY.exit)
     }
 
     fn controls(&self, menu_open: bool) -> El {
@@ -421,6 +498,7 @@ impl RowView<'_> {
         let width = FADE + 31.0 + 22.0 * buttons.len() as f32;
         let c = &self.app.colors;
         let tint = if self.look.selected { c.accent_soft() } else { c.hover() };
+        let behind = t3_sidebar_chrome::ground(self.app);
         let fade = |color: Color| {
             let stops = [(0.0, color.alpha(0.0)), (1.0, color)];
             el().absolute(0.0, 0.0).w(FADE).h_full().linear_gradient(FRAC_PI_2, stops)
@@ -446,8 +524,8 @@ impl RowView<'_> {
             .group_motion(second, motion::CONTROL);
         // Clear the title before the controls arrive, and restore it after they leave.
         let mask = el().absolute(0.0, 0.0).w_full().h_full().children([
-            fade(c.canvas),
-            ground(c.canvas),
+            fade(behind),
+            ground(behind),
             fade(tint),
             ground(tint),
         ]);
@@ -506,7 +584,8 @@ impl RowView<'_> {
             .children(self.pin())
             .children(self.extras(layout, &[Item::Terminals, Item::Issues]))
             .child(self.corner_box(menu_open));
-        self.body(lead, vec![line]).py(4.0)
+        let lines = std::iter::once(line).chain(self.news().map(own_line));
+        self.body(lead, lines.collect()).py(4.0)
     }
 
     fn rail(&self, last: bool, active: bool) -> El {
@@ -518,9 +597,10 @@ impl RowView<'_> {
 
     /// Under a project's heading, in line with it.
     fn folder(&self, layout: &Layout, menu_open: bool, details: bool) -> El {
-        let news = (details && layout.standard).then(|| self.news()).flatten();
+        let mut news = self.news();
         let has = |item| self.has(item);
-        let below = details.then(|| layout.under_title(has, news.is_some())).flatten();
+        let beside = news.is_some() && layout.standard;
+        let below = details.then(|| layout.under_title(has, beside)).flatten();
         let on_title = layout.line(layout.title_line());
         let own = |item| {
             !matches!(
@@ -549,10 +629,18 @@ impl RowView<'_> {
                     .child(self.corner_box(menu_open))
             })
             .key("top");
-        let below =
-            below.map(|tokens| self.line(tokens, menu_open, false, news).key("details").h(16.0));
-        self.body(self.sign(), std::iter::once(line).chain(below).collect()).py(4.0)
+        let below = below.map(|tokens| {
+            let news = news.take_if(|_| layout.standard);
+            self.line(tokens, menu_open, false, news).key("details").h(16.0)
+        });
+        let lines = std::iter::once(line).chain(below).chain(news.map(own_line));
+        self.body(self.sign(), lines.collect()).py(4.0)
     }
+}
+
+/// A line with only the news on it.
+fn own_line(news: El) -> El {
+    row().key("news-line").w_full().h(16.0).items_center().child(news)
 }
 
 fn has_wrapped_title(tokens: &[Token]) -> bool {

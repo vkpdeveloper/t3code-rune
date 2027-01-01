@@ -16,15 +16,15 @@ use t3_ui::{Icon, icon};
 use crate::state::Requests;
 use crate::{approval_text, send};
 
-const VERB: &str = "verb, response to an approval request";
+pub const VERB: &str = "verb, response to an approval request";
 
-struct Choice {
-    decision: Decision,
-    label: String,
-    warning: Option<String>,
+pub struct Choice {
+    pub decision: Decision,
+    pub label: String,
+    pub warning: Option<String>,
 }
 
-fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
+pub fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
     let offered = |option: &ApprovalOption| {
         let decision = Decision::parse(&option.decision);
         let label = if option.scope.as_deref() == Some("project") {
@@ -47,7 +47,7 @@ fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
     ]
 }
 
-fn title(app: &App, request: &ApprovalRequest) -> String {
+pub fn title(app: &App, request: &ApprovalRequest) -> String {
     let words = match request.request_kind {
         _ if request.push_hooks.is_some() => "Push hooks approval",
         RequestKind::FileRead => "File read approval",
@@ -71,7 +71,7 @@ fn override_words(app: &App, why: &str) -> String {
     t(app, words, &[])
 }
 
-fn body(pending: &PendingRequestItem) -> Option<&ApprovalRequest> {
+pub fn body(pending: &PendingRequestItem) -> Option<&ApprovalRequest> {
     match &pending.item.body {
         ItemBody::ApprovalRequest(request) => Some(request),
         _ => None,
@@ -144,7 +144,7 @@ fn section(id: &str) -> El {
     col().key(format!("approval-{id}")).w_full().px(16.0).pt(14.0).pb(12.0).gap(10.0)
 }
 
-fn is_live(pending: &PendingRequestItem) -> bool {
+pub fn is_live(pending: &PendingRequestItem) -> bool {
     &*pending.request.response_capability.kind == "live"
 }
 
@@ -245,6 +245,25 @@ fn feedback(app: &App, thread: &ThreadRef, pending: &PendingRequestItem) -> El {
         .key("feedback")
 }
 
+/// What a button of an approval does, here and on the thread's row.
+pub fn press(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    id: &t3_store::Id,
+    decision: Decision,
+    leads: bool,
+) {
+    let feedback = app.get::<Requests>().feedback.get(thread);
+    let typed = feedback.is_some_and(|edit| !edit.text.trim().is_empty());
+    // Words in the field are the reason for declining, so they go along.
+    if decision == Decision::Decline && leads && typed {
+        send::decline_with_feedback(app, tx, thread);
+    } else {
+        send::decide(app, tx, thread, id, decision);
+    }
+}
+
 fn actions(
     app: &App,
     thread: &ThreadRef,
@@ -254,18 +273,9 @@ fn actions(
 ) -> El {
     let sent = app.get::<Requests>().outbox.contains(&(thread.clone(), pending.id.clone()));
     let off = sent || !is_live(pending);
-    let press = |decision: Decision| {
+    let answer = |decision: Decision| {
         let (thread, id) = (thread.clone(), pending.id.clone());
-        move |app: &mut App, tx: &mut Tx| {
-            let feedback = app.get::<Requests>().feedback.get(&thread);
-            let typed = feedback.is_some_and(|edit| !edit.text.trim().is_empty());
-            // Words in the field are the reason for declining, so they go along.
-            if decision == Decision::Decline && leads && typed {
-                send::decline_with_feedback(app, tx, &thread);
-            } else {
-                send::decide(app, tx, &thread, &id, decision);
-            }
-        }
+        move |app: &mut App, tx: &mut Tx| press(app, tx, &thread, &id, decision, leads)
     };
     let (mut main, mut more) = (Vec::new(), Vec::new());
     for choice in choices(app, request) {
@@ -281,7 +291,7 @@ fn actions(
         let items = more.into_iter().map(|choice| {
             let mut item = MenuItem::new(choice.label)
                 .key(choice.decision.as_str())
-                .on_select(press(choice.decision));
+                .on_select(answer(choice.decision));
             if let Some(warning) = choice.warning {
                 item = item.icon(Icon::TriangleAlert).detail(warning);
             }
@@ -299,7 +309,7 @@ fn actions(
             .kind(kind)
             .size(ButtonSize::Sm)
             .disabled(off)
-            .on_press(press(choice.decision));
+            .on_press(answer(choice.decision));
         if let Some(warning) = choice.warning {
             button = button.lead(Icon::TriangleAlert).tooltip(warning);
         }

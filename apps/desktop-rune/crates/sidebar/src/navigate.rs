@@ -203,7 +203,7 @@ pub fn waiting_threads(app: &App) -> Vec<ThreadRef> {
     let mut waiting: Vec<(Timestamp, ThreadRef)> = connected
         .flat_map(|(environment, shell)| {
             let waits = shell.threads().filter(move |thread| {
-                state::is_shown(store, thread) && shell.status(thread).needs_user()
+                t3_sidebar_row::has_row(store, thread) && shell.status(thread).needs_user()
             });
             waits.map(move |thread| {
                 let id = ThreadRef { environment: environment.clone(), thread: thread.id.clone() };

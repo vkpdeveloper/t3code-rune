@@ -8,6 +8,7 @@ mod link;
 mod machines;
 pub mod pasted;
 mod question;
+mod quick;
 mod secret;
 mod send;
 mod source;
@@ -26,6 +27,7 @@ use state::Requests;
 pub use approval_text::spelled_out;
 pub use children::{WaitingChild, waiting_children};
 pub use question::{focus_question, has_focus, name_folder, paste_answer, type_answer};
+pub use quick::{Asked, Quick, asked, press as press_quick};
 pub use words::{Voice, answer_text, answering, focus_answer, lend_voice, write_answer};
 
 pub fn register(app: &mut App) {

@@ -38,6 +38,8 @@ pub(crate) struct Open {
     pub preview: Option<Box<ThreadDetail>>,
     /// How many views have it open.
     views: usize,
+    /// How many of those show nothing of it themselves, see [`watch_thread`].
+    watches: usize,
     closed_at: u64,
     closed_bytes: usize,
     /// Already asked again after a refusal.
@@ -50,6 +52,10 @@ pub(crate) struct Open {
 impl Open {
     pub fn is_viewed(&self) -> bool {
         self.views > 0
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.views > self.watches
     }
 
     /// Counts a view that never closes, for a thread no server stands behind.
@@ -371,6 +377,23 @@ fn trim_closed(store: &mut Store, thread: &ThreadRef) {
     }
 }
 
+/// [`open_thread`] for someone who only listens to [`DetailChanged`]. While no view shows the
+/// thread, its changes ask for no frame, so the listener has to when it draws something new.
+pub fn watch_thread(app: &mut App, thread: &ThreadRef) {
+    open_thread(app, thread);
+    if let Some(open) = app.get_mut::<Store>().details.get_mut(thread) {
+        open.watches += 1;
+    }
+}
+
+/// Takes back one [`watch_thread`].
+pub fn unwatch_thread(app: &mut App, thread: &ThreadRef) {
+    if let Some(open) = app.get_mut::<Store>().details.get_mut(thread) {
+        open.watches = open.watches.saturating_sub(1);
+    }
+    close_thread(app, thread);
+}
+
 /// Follow an already open conversation through a peer link. Keep its own identity for all
 /// rendering and never route writes through the peer.
 pub fn read_via(app: &mut App, thread: &ThreadRef, host: &EnvironmentId) {
@@ -412,7 +435,7 @@ fn follow_detail(app: &mut App, thread: &ThreadRef) {
     let id = thread.clone();
     let on = move |app: &mut App, tx: &mut Tx, generation: u64, update: Update<DetailEvent>| {
         on_detail(app, tx, &id, generation, update, requested_log.as_ref());
-        true
+        app.get::<Store>().is_shown(&id)
     };
     let stream = follow(app, server, method, payload, DetailEvent::read, on);
     if let Some(open) = app.get_mut::<Store>().details.get_mut(thread) {

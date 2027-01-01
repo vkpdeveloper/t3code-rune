@@ -37,11 +37,25 @@ pub use pull_requests::current_pull_request;
 pub use snooze::dismiss_woke;
 pub use snooze::{ask as custom_snooze, choices as snooze_choices};
 pub use snooze_times::{INDEFINITE, wake_label};
-pub use status::{facts, working_icon};
+pub use status::{facts, has_row, last_line, working_icon};
 pub use worktree::delete_thread;
 
 /// Supplied by the sidebar, as bots themselves use the row through appearance settings.
 pub struct WatchWithBot(pub fn(&App, &ThreadRef) -> Option<t3_ui::MenuItem>);
+
+/// What a thread that works or waits is doing, from the crate that follows them. That one needs
+/// pages that draw rows, so the sidebar hands it over.
+pub struct Live(pub for<'a> fn(&'a App, &ThreadRef) -> Option<LiveLine<'a>>);
+
+pub enum LiveLine<'a> {
+    /// In the agent's words.
+    Asks(&'a str),
+    Works(&'a str),
+    /// It stopped after changing this many files.
+    Changed(usize),
+    /// It stopped with these words.
+    Said(&'a str),
+}
 
 /// The list owns the range covered by dragging a row's action button.
 pub struct SweepAction(pub fn(&mut App, &mut Tx, &ThreadRef, &mut rune::Drag));
@@ -146,6 +160,11 @@ pub fn mark(app: &App, thread: &ThreadRef) -> Option<El> {
 /// The colour and words of [`mark`], for a place too small for it or with room for more.
 pub fn news(app: &App, thread: &ThreadRef) -> Option<(rune::Color, String)> {
     status::facts(app, thread)?.mark(app).map(|mark| (mark.color, mark.label))
+}
+
+/// Whether a row has a second line for what the thread does, asks or came to.
+pub fn speaks(app: &App, thread: &ThreadRef) -> bool {
+    status::facts(app, thread).is_some_and(|facts| facts.speaks(app, thread))
 }
 
 /// The icon of a thread's project, 16 wide.

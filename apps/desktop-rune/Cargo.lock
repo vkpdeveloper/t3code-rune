@@ -4666,14 +4666,12 @@ name = "t3-activity"
 version = "0.1.0"
 dependencies = [
  "rune",
- "rune-kit",
- "serde",
  "serde_json",
  "t3-core",
  "t3-prefs",
+ "t3-sidebar-row",
  "t3-store",
  "t3-timeline-work",
- "t3-ui",
 ]
 
 [[package]]
@@ -5777,6 +5775,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-activity",
  "t3-attachments",
  "t3-bots",
  "t3-branch",
@@ -5831,6 +5830,7 @@ dependencies = [
  "t3-machines",
  "t3-popout",
  "t3-prefs",
+ "t3-requests",
  "t3-sidebar-chrome",
  "t3-store",
  "t3-terminal",

@@ -1,9 +1,12 @@
 //! What a person can do to a thread from its row or menu.
 
+use std::time::Instant;
+
 use rune::{TextEdit, Tx};
 use t3_core::intent::{Navigate, OpenPanel, Panel};
 use t3_core::{App, Route, RpcError, ThreadRef};
 use t3_prefs::{client, t};
+use t3_requests::Quick;
 use t3_store::{Store, Timestamp};
 use t3_ui::{Confirm, Toast, confirm, copy, open_link, open_menu_at, toast};
 
@@ -42,6 +45,14 @@ pub fn press(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         app.emit(tx, OpenBeside(thread.clone()));
     } else {
         app.emit(tx, Navigate(Route::Thread(thread.clone())));
+    }
+}
+
+pub fn answer(app: &mut App, tx: &mut Tx, thread: &ThreadRef, answer: &Quick) {
+    let (rows, now) = (app.get_mut::<Rows>(), Instant::now());
+    if rows.takes_answer(now) {
+        rows.answered = Some(now);
+        t3_requests::press_quick(app, tx, thread, answer);
     }
 }
 
