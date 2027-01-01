@@ -2,36 +2,42 @@
 
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use serde_json::{Value, json};
+use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{t, t_in};
 use t3_store::{FeedbackRequest, Item};
-use t3_ui::{Button, ButtonKind, Icon, Toggle, font};
+use t3_ui::{Icon, Toggle, font};
 
-use crate::line::{self, Line, sheet};
+use crate::line::{self, Line};
 use crate::state::{self, cards};
 
-pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, request: &FeedbackRequest) -> El {
+/// The line that stays in the conversation, with what the report says.
+pub(crate) fn line(app: &App, thread: &ThreadRef, item: &Item, request: &FeedbackRequest) -> El {
     let inherited = item.thread_id != thread.thread;
-    if &*request.feedback_status == "pending" && !inherited {
-        return pending(app, thread, item, request);
-    }
     let (glyph, outcome) = match &*request.feedback_status {
-        "pending" => (Icon::Lock, "Waiting in the original thread"),
-        "sent" => (Icon::Check, "Sent"),
-        "declined" => (Icon::Minus, "Not sent"),
-        _ => (Icon::Minus, "Closed without sending"),
+        "pending" if inherited => (Icon::Lock, Some("Waiting in the original thread")),
+        // The message box asks.
+        "pending" => (Icon::MessageSquare, None),
+        "sent" => (Icon::Check, Some("Sent")),
+        "declined" => (Icon::Minus, Some("Not sent")),
+        _ => (Icon::Minus, Some("Closed without sending")),
     };
     let label = t(app, "Feedback for the T3 team", &[]);
-    let label = format!("{label} \u{b7} {}", t(app, outcome, &[]));
+    let label = match outcome {
+        Some(outcome) => format!("{label} \u{b7} {}", t(app, outcome, &[])),
+        None => label,
+    };
     let key = format!("feedback-{}", item.id);
     Line::new(key.clone(), line::mark(app, glyph), line::words(app, label.clone()), label)
         .detail(app, || preview(app, &key, &request.preview, &request.preview["trace"]))
         .build(app)
 }
 
-fn pending(app: &App, thread: &ThreadRef, item: &Item, request: &FeedbackRequest) -> El {
+/// The row on the message box. It leaves this machine for good, so no key sends it, and only while
+/// all of it can be read.
+pub(crate) fn row_of(app: &App, thread: &ThreadRef, item: &Item, request: &FeedbackRequest) -> Row {
     let c = &app.colors;
-    let key = format!("feedback-{}", item.id);
+    let key = format!("feedback-ask-{}", item.id);
     let include_key = format!("{key}-include");
     let includes = state::is_open(app, &include_key, false);
     let busy = state::is_busy(app, &key);
@@ -42,57 +48,46 @@ fn pending(app: &App, thread: &ThreadRef, item: &Item, request: &FeedbackRequest
         "This is everything that leaves your machine. Nothing is sent unless you press Send.";
     let include = conversation.map(|trace| {
         let label = t(app, "Include the conversation", &[]);
+        let hint = text(conversation_hint(app, trace)).font(font::SMALL).color(c.text_muted);
         let words = col()
             .grow(1.0)
             .shrink()
             .gap(2.0)
-            .child(text(label.clone()).font(font::BODY).color(c.text).wrap())
-            .child(
-                text(conversation_hint(app, trace)).font(font::SMALL).color(c.text_muted).wrap(),
-            );
+            .child(text(label.clone()).font(font::ROW).color(c.text).wrap())
+            .child(hint.wrap());
         let switch = Toggle::new(include_key.clone(), label, includes)
             .disabled(busy)
             .on_change(move |app, on, tx| state::set_open(app, tx, &include_key, on))
             .switch(app);
         row().w_full().gap(12.0).items_center().child(words).child(switch)
     });
-    let button = |answer: &'static str, label: &str, kind| {
-        let (thread, id, key) = (thread.clone(), item.id.clone(), key.clone());
-        Button::new(t(app, label, &[]))
-            .key(format!("{key}-{answer}"))
-            .kind(kind)
-            .disabled(busy)
-            .on_press(move |app, tx| {
-                let payload = json!({
-                    "threadId": thread.thread,
-                    "turnItemId": id,
-                    "answer": answer,
-                    "includeConversation": includes,
-                });
-                send(app, tx, &thread, &key, payload);
-            })
-            .build(app)
-    };
     let failed = app.get::<state::Cards>().failed.get(&key);
     let body = col()
         .w_full()
-        .gap(12.0)
+        .gap(10.0)
         .child(text(t(app, note, &[])).font(font::SMALL).color(c.text_muted).wrap())
-        .children(include)
+        .children(failed.map(|why| line::failed(app, why)))
         .child(preview(app, &key, &request.preview, trace))
-        .children(
-            failed
-                .map(|why| text(why.clone()).font(font::SMALL).color(c.error).wrap().role("alert")),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(button("decline", "Don't send", ButtonKind::Ghost))
-                .child(button("send", "Send", ButtonKind::Primary)),
-        );
-    sheet(app, key, Icon::MessageSquare, &t(app, "Send this report to the T3 team?", &[]), body)
+        .children(include);
+    let action = |answer: &'static str, label: &str| {
+        let (thread, id, key) = (thread.clone(), item.id.clone(), key.clone());
+        let action = Action::new(t(app, label, &[]), move |app, tx| {
+            let payload = json!({
+                "threadId": thread.thread,
+                "turnItemId": id,
+                "answer": answer,
+                "includeConversation": includes,
+            });
+            send(app, tx, &thread, &key, payload);
+        });
+        action.no_number().when_open().disabled_because(busy.then(|| t(app, "Sending...", &[])))
+    };
+    let title = t(app, "Send this report to the T3 team?", &[]);
+    Row::new(key.clone(), Order::Asks, Icon::MessageSquare, title)
+        .detail(t(app, "Written by the agent", &[]))
+        .body(body)
+        .action(action("decline", "Don't send"))
+        .action(action("send", "Send").main())
 }
 
 fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, key: &str, payload: Value) {

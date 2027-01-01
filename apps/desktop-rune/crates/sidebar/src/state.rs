@@ -27,6 +27,9 @@ const TOGGLED: &str = "sidebar.toggled";
 /// Headings of deleted groups would otherwise pile up.
 const TOGGLED_LIMIT: usize = 200;
 
+/// The profiles with a thread that waits, for the projects they were counted in.
+type Waiting = (Rc<Scope>, Rc<HashSet<At>>);
+
 pub struct Sidebar {
     pub frame: Frame,
     pub open: Open,
@@ -51,12 +54,14 @@ pub struct Sidebar {
     expanded: HashSet<String>,
     pub returns: Returns,
     edits: u64,
+    /// The rows with a second line, as one number.
+    speaking: u64,
     armed: Option<Timestamp>,
     cache: RefCell<Option<Cache>>,
     /// The list of the profile in sight beside this one.
     beside: RefCell<Option<Cache>>,
     pub pager: crate::pager::Pager,
-    waiting: RefCell<Option<(Rc<Scope>, Rc<HashSet<At>>)>>,
+    waiting: RefCell<Option<Waiting>>,
 }
 
 /// Differs whenever something the list reads has changed.
@@ -101,6 +106,7 @@ impl Sidebar {
             expanded: HashSet::new(),
             returns: Returns::default(),
             edits: 0,
+            speaking: 0,
             armed: None,
             cache: RefCell::default(),
             beside: RefCell::default(),
@@ -230,7 +236,9 @@ fn gather(
     for (environment, shell) in store.shells() {
         let groups_on = t3_sidebar_row::shows_groups(app, environment);
         for thread in shell.threads() {
-            if !scope.contains(environment, &thread.project_id) || !is_shown(store, thread) {
+            if !scope.contains(environment, &thread.project_id)
+                || !t3_sidebar_row::has_row(store, thread)
+            {
                 continue;
             }
             let id = ThreadRef { environment: environment.clone(), thread: thread.id.clone() };
@@ -272,23 +280,6 @@ fn build(app: &App, sidebar: &Sidebar, scope: &Scope, now: Timestamp) -> (List, 
         drag: sidebar.drag.as_ref().and_then(Dragging::shown),
     });
     (list, until)
-}
-
-/// Threads a task or another machine's copy already stands for have no row of their own.
-pub fn is_shown(store: &Store, thread: &t3_store::Thread) -> bool {
-    if thread.is_archived() || !thread.is_listed() {
-        return false;
-    }
-    if let Some(from) = &thread.delegated_from
-        && let Some(environment) = &from.environment_id
-        && store
-            .thread(&ThreadRef { environment: environment.clone(), thread: from.thread_id.clone() })
-            .is_some()
-    {
-        return false;
-    }
-    let continued = thread.handoff.as_deref().and_then(t3_machines::continues_at);
-    continued.is_none_or(|there| store.thread(&there).is_none())
 }
 
 fn is_at_work(shell: &t3_store::Shell, thread: &t3_store::Thread) -> bool {
@@ -449,10 +440,32 @@ pub fn on_shell_changed(app: &mut App, tx: &mut Tx, environment: &EnvironmentId)
     app.get_mut::<Sidebar>().returns = returns;
     crate::navigate::follow_open_thread(app, tx, environment);
     crate::select::forget_missing(app);
-    if before.is_some_and(|before| before != list(app).version) {
+    let moved = before.is_some_and(|before| before != list(app).version);
+    // Both, since this also remembers the rows.
+    if grew(app) || moved {
         glide(tx);
     }
     arm(app);
+}
+
+/// Most new lines take the place of the last. The rows below move when a row gains or loses its own.
+pub fn on_line_changed(app: &mut App, tx: &mut Tx) {
+    if grew(app) {
+        glide(tx);
+    }
+}
+
+/// Whether other rows than before have a second line.
+fn grew(app: &mut App) -> bool {
+    let speaking = speaking(app, &list(app));
+    std::mem::replace(&mut app.get_mut::<Sidebar>().speaking, speaking) != speaking
+}
+
+fn speaking(app: &App, list: &List) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let speaking = list.threads().filter(|thread| t3_sidebar_row::speaks(app, thread));
+    speaking.for_each(|thread| thread.hash(&mut hasher));
+    hasher.finish()
 }
 
 /// Wakes the list for the next snooze or grace period that ends.

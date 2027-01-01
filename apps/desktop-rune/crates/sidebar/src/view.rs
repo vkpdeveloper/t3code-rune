@@ -185,8 +185,11 @@ fn list_row(app: &App, list: &Rc<List>, index: usize) -> El {
     let wrapper = drags(wrapper, &row.key, false);
     // An element takes a press from the row in it along one axis only. Threads also go sideways,
     // to the page.
-    if matches!(row.kind, Kind::Thread { .. }) {
-        return drags(el().w_full().child(wrapper), &row.key, true);
+    if let Kind::Thread { thread, .. } = &row.kind {
+        let (wrapper, key) = (drags(el().w_full().child(wrapper), &row.key, true), row.key.clone());
+        return t3_sidebar_row::holdable(app, wrapper, thread, move |app, tx, pointer| {
+            drag::on_drag(app, tx, &key, pointer);
+        });
     }
     wrapper
 }

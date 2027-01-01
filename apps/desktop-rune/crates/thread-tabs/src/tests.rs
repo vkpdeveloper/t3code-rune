@@ -400,6 +400,88 @@ fn a_thread_opened_beside_the_one_on_screen_shares_the_window() {
     assert_eq!(tabs(&window.app).partner(a), Some((b, true)));
 }
 
+fn use_panes(window: &mut Window, on: bool) {
+    t3_prefs::client::update(&mut window.app, &mut window.tx, |it| it.thread_panes_enabled = on);
+}
+
+fn others(window: &Window) -> Vec<&ThreadRef> {
+    Split::others(&window.app).collect()
+}
+
+#[test]
+fn a_tab_holds_four_threads_and_refuses_a_fifth() {
+    let [a, b, c, d, e] = &some_threads()[..] else { panic!("too few threads") };
+    let mut window = at(a);
+    use_panes(&mut window, true);
+    for thread in [b, c, d] {
+        window.app.emit(&mut window.tx, OpenBeside(thread.clone()));
+        assert_eq!(&window.here(), thread);
+    }
+    window.expect(&[a, b, c, d], d);
+    assert_eq!(others(&window), [a, b, c]);
+    window.app.emit(&mut window.tx, OpenBeside(e.clone()));
+    window.expect(&[a, b, c, d], d);
+
+    // Going to another gives its place to the one left, and the rest stay where they are.
+    window.arrow(false, false);
+    assert_eq!((&window.here(), others(&window)), (c, vec![a, b, d]));
+    // Past the last one the first follows.
+    window.arrow(true, false);
+    window.arrow(true, false);
+    assert_eq!(&window.here(), a);
+    window.arrow(true, true);
+    window.expect(&[b, a, c, d], a);
+}
+
+#[test]
+fn panes_come_back_after_a_restart_and_without_the_switch_two_stay() {
+    let [a, b, c, ..] = &some_threads()[..] else { panic!("too few threads") };
+    let mut window = at(a);
+    use_panes(&mut window, true);
+    for thread in [b, c] {
+        window.app.emit(&mut window.tx, OpenBeside(thread.clone()));
+    }
+    t3_prefs::flush(&window.app);
+
+    let mut again = Window::start(window.folder.clone());
+    again.go(b);
+    again.expect(&[a, b, c], b);
+    assert_eq!(others(&again), [a, c]);
+    use_panes(&mut again, false);
+    again.expect(&[a, b, c], b);
+    assert_eq!(others(&again), [a]);
+    t3_prefs::flush(&again.app);
+
+    let mut off = Window::start(window.folder.clone());
+    off.go(a);
+    assert_eq!(other_half(&off), Some(b));
+    use_panes(&mut off, true);
+    assert_eq!(others(&off), [b, c]);
+}
+
+#[test]
+fn another_profile_keeps_the_layout_and_takes_no_undo_along() {
+    let [a, b, c, d, ..] = &some_threads()[..] else { panic!("too few threads") };
+    let mut window = at(a);
+    use_panes(&mut window, true);
+    let profiles = serde_json::json!({ "list": [{ "id": "work", "name": "Work" }] });
+    t3_prefs::ui_state::set(&mut window.app, "profiles", &profiles);
+    t3_prefs::flush(&window.app);
+    let mut window = Window::start(window.folder.clone());
+    window.go(a);
+    for thread in [b, c] {
+        window.app.emit(&mut window.tx, OpenBeside(thread.clone()));
+    }
+    window.app.emit(&mut window.tx, OpenBehind(d.clone()));
+    crate::close_by_hand(&mut window.app, &mut window.tx, std::slice::from_ref(d));
+    assert!(crate::can_undo(&window.app));
+    t3_profiles::go(&mut window.app, &mut window.tx, Some("work".into()));
+    assert!(!crate::can_undo(&window.app));
+    assert!(others(&window).is_empty());
+    t3_profiles::go(&mut window.app, &mut window.tx, None);
+    assert_eq!((&window.here(), others(&window)), (c, vec![a, b]));
+}
+
 #[test]
 fn each_profile_keeps_its_own_tabs_also_after_a_restart() {
     let [a, b, c, ..] = &some_threads()[..] else { panic!("too few threads") };

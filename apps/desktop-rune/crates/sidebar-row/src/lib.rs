@@ -12,6 +12,8 @@ mod actions;
 mod card;
 mod group;
 mod group_dialog;
+mod guard;
+mod hold;
 mod items;
 mod layout;
 mod menu;
@@ -27,21 +29,36 @@ use rune::{Cx, El, Tx, el};
 use t3_core::{App, Slot, ThreadRef};
 
 pub use actions::{
-    delete, set_auto_settle, settle, snooze, toggle_pinned, toggle_settled, unpin, unpin_confirmed,
-    unsettle, wake,
+    delete, open_snooze_menu, set_auto_settle, settle, snooze, toggle_pinned, toggle_settled,
+    unarchive, unpin, unpin_confirmed, unsettle, wake,
 };
 pub use group::{GroupHeading, NewThread, Section, group_row, shown_group, shows_groups};
 pub use group_dialog::{add as add_to_group, set as set_group};
+pub use hold::holdable;
 pub use menu::{can_mark_unread, wait_for_turn};
 pub use pull_requests::current_pull_request;
 pub use snooze::dismiss_woke;
 pub use snooze::{ask as custom_snooze, choices as snooze_choices};
 pub use snooze_times::{INDEFINITE, wake_label};
-pub use status::{facts, working_icon};
+pub use status::{facts, has_row, last_line, working_icon};
 pub use worktree::delete_thread;
 
 /// Supplied by the sidebar, as bots themselves use the row through appearance settings.
 pub struct WatchWithBot(pub fn(&App, &ThreadRef) -> Option<t3_ui::MenuItem>);
+
+/// What a thread that works or waits is doing, from the crate that follows them. That one needs
+/// pages that draw rows, so the sidebar hands it over.
+pub struct Live(pub for<'a> fn(&'a App, &ThreadRef) -> Option<LiveLine<'a>>);
+
+pub enum LiveLine<'a> {
+    /// In the agent's words.
+    Asks(&'a str),
+    Works(&'a str),
+    /// It stopped after changing this many files.
+    Changed(usize),
+    /// It stopped with these words.
+    Said(&'a str),
+}
 
 /// The list owns the range covered by dragging a row's action button.
 pub struct SweepAction(pub fn(&mut App, &mut Tx, &ThreadRef, &mut rune::Drag));
@@ -108,6 +125,11 @@ pub enum ThreadChange {
 pub fn register(app: &mut App) {
     app.insert(state::Rows::default());
     app.fill(Slot::Overlay("sidebar-row"), overlay);
+    app.on::<t3_store::ShellChanged>(|app, tx, t3_store::ShellChanged(environment)| {
+        if status::has_news(app, environment) {
+            tx.animated();
+        }
+    });
 }
 
 /// One thread row, in the place the person's sidebar setting says.
@@ -146,6 +168,11 @@ pub fn mark(app: &App, thread: &ThreadRef) -> Option<El> {
 /// The colour and words of [`mark`], for a place too small for it or with room for more.
 pub fn news(app: &App, thread: &ThreadRef) -> Option<(rune::Color, String)> {
     status::facts(app, thread)?.mark(app).map(|mark| (mark.color, mark.label))
+}
+
+/// Whether a row has a second line for what the thread does, asks or came to.
+pub fn speaks(app: &App, thread: &ThreadRef) -> bool {
+    status::facts(app, thread).is_some_and(|facts| facts.speaks(app, thread))
 }
 
 /// The icon of a thread's project, 16 wide.

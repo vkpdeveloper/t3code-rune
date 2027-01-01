@@ -7,7 +7,7 @@ use rune::Tx;
 use serde::{Deserialize, Serialize};
 use t3_core::intent::Navigate;
 use t3_core::{App, Route, ThreadRef};
-use t3_prefs::ui_state;
+use t3_prefs::{client, ui_state};
 use t3_profiles::{At, ProfileChanged, ProfilesEdited};
 use t3_store::Store;
 
@@ -110,6 +110,11 @@ fn changed(app: &mut App, tx: &mut Tx, change: &ProfileChanged) {
         recent: std::mem::take(&mut state.recent),
     };
     state.away.0.insert(change.from.clone(), left);
+    // What was closed there cannot come back here.
+    state.undo = None;
+    // The switch may have been turned since they were on screen.
+    let share = app.get::<ThreadTabs>().share;
+    next.tabs.set_in_panes(client::settings(app).thread_panes_enabled, share);
     let open = next.tabs.open.iter();
     let gone: Vec<ThreadRef> = open.filter(|tab| !is_there(app, tab)).cloned().collect();
     next.tabs.close(&gone);

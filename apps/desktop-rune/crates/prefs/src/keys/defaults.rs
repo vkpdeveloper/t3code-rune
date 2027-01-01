@@ -140,6 +140,9 @@ pub const IN_SHELLS: &[(Rule, &[(&str, &str)])] = &[
 /// wins.
 pub const RUNE: &[Rule] = &[
     ("mod+shift+i", "thread.nextWaiting", ""),
+    ("mod+alt+i", "agents.answerAll", ""),
+    ("mod+alt+arrowup", "agents.overview", ""),
+    ("mod+alt+f", "tabs.fillPane", "threadTabs"),
     // Alt with a number types a sign on a Mac, and the arrows go by word there.
     ("alt+1", "profile.jump.1", "!isMac && !terminalFocus"),
     ("ctrl+1", "profile.jump.1", "isMac"),
@@ -186,6 +189,11 @@ pub const TABS: &[Rule] = &[
     ("mod+alt+arrowright", "tabs.focusRight", "threadTabs"),
     ("mod+alt+shift+arrowleft", "tabs.moveLeft", "threadTabs"),
     ("mod+alt+shift+arrowright", "tabs.moveRight", "threadTabs"),
+    // Only while a tab has panes above one another. The overview keeps its key where it is on.
+    ("mod+alt+arrowup", "tabs.focusUp", "threadTabs && paneAbove && !overviewEnabled"),
+    ("mod+alt+arrowdown", "tabs.focusDown", "threadTabs && paneBelow"),
+    ("mod+alt+shift+arrowup", "tabs.moveUp", "threadTabs && paneAbove"),
+    ("mod+alt+shift+arrowdown", "tabs.moveDown", "threadTabs && paneBelow"),
     ("mod+alt+p", "tabs.pin", "threadTabs && !terminalFocus"),
     ("mod+1", "tabs.jump.1", "threadTabs && !modelPickerOpen && (isMac || !terminalFocus)"),
     ("mod+2", "tabs.jump.2", "threadTabs && !modelPickerOpen && (isMac || !terminalFocus)"),

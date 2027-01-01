@@ -236,6 +236,12 @@ settings! {
         keep_running_in_tray: bool = false,
         /// Only this app has it.
         readable_tabs_enabled: bool = false,
+        /// Only this app has these three.
+        overview_enabled: bool = false,
+        thread_panes_enabled: bool = false,
+        time_map_enabled: bool = false,
+        /// Goes on with the suggested agent by itself when a usage limit stops a run.
+        handoff_by_itself: bool = false,
         persist_composer_context_strip: bool = false,
         shared_panel_width: bool = false,
         /// Used only while the server has none: see `server::favorite_models`.

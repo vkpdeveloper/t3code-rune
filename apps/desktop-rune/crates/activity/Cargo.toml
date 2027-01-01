@@ -1,0 +1,16 @@
+[package]
+name = "t3-activity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { workspace = true }
+t3-core = { path = "../core" }
+t3-store = { path = "../store" }
+t3-sidebar-row = { path = "../sidebar-row" }
+t3-timeline-work = { path = "../timeline-work" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+t3-prefs = { path = "../prefs" }

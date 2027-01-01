@@ -4662,6 +4662,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-activity"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "t3-core",
+ "t3-prefs",
+ "t3-sidebar-row",
+ "t3-store",
+ "t3-timeline-work",
+]
+
+[[package]]
+name = "t3-answer-all"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-bots",
+ "t3-core",
+ "t3-desktop",
+ "t3-markdown",
+ "t3-prefs",
+ "t3-requests",
+ "t3-rpc",
+ "t3-sidebar",
+ "t3-sidebar-chrome",
+ "t3-sidebar-row",
+ "t3-store",
+ "t3-thread-tabs",
+ "t3-timeline-cards",
+ "t3-ui",
+ "tungstenite",
+]
+
+[[package]]
 name = "t3-attachments"
 version = "0.1.0"
 dependencies = [
@@ -4710,6 +4748,7 @@ dependencies = [
  "t3-attachments",
  "t3-branch",
  "t3-composer",
+ "t3-composer-layer",
  "t3-composer-menus",
  "t3-core",
  "t3-machines",
@@ -4741,6 +4780,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-composer-layer",
  "t3-core",
  "t3-images",
  "t3-prefs",
@@ -4819,6 +4859,7 @@ dependencies = [
  "t3-backend",
  "t3-branch",
  "t3-cloud",
+ "t3-composer-layer",
  "t3-composer-menus",
  "t3-core",
  "t3-files",
@@ -4839,6 +4880,17 @@ dependencies = [
  "t3-ui",
  "t3-usage",
  "tungstenite",
+]
+
+[[package]]
+name = "t3-composer-layer"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "t3-core",
+ "t3-prefs",
+ "t3-store",
+ "t3-ui",
 ]
 
 [[package]]
@@ -5055,6 +5107,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "t3-composer-layer",
  "t3-core",
  "t3-prefs",
  "t3-rpc",
@@ -5063,6 +5116,23 @@ dependencies = [
  "t3-timeline-user",
  "t3-ui",
  "tungstenite",
+]
+
+[[package]]
+name = "t3-handoff"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-composer-layer",
+ "t3-core",
+ "t3-model-picker",
+ "t3-prefs",
+ "t3-store",
+ "t3-ui",
+ "t3-usage",
 ]
 
 [[package]]
@@ -5140,6 +5210,7 @@ dependencies = [
  "serde_json",
  "t3-branch",
  "t3-cloud",
+ "t3-composer-layer",
  "t3-core",
  "t3-images",
  "t3-prefs",
@@ -5240,6 +5311,24 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "t3-overview"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde_json",
+ "t3-activity",
+ "t3-composer",
+ "t3-core",
+ "t3-prefs",
+ "t3-requests",
+ "t3-sidebar-chrome",
+ "t3-sidebar-row",
+ "t3-store",
+ "t3-ui",
 ]
 
 [[package]]
@@ -5468,6 +5557,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-composer-layer",
  "t3-core",
  "t3-prefs",
  "t3-store",
@@ -5486,6 +5576,7 @@ dependencies = [
  "serde_json",
  "t3-attachments",
  "t3-cloud",
+ "t3-composer-layer",
  "t3-composer-menus",
  "t3-core",
  "t3-prefs",
@@ -5564,6 +5655,7 @@ dependencies = [
  "serde_json",
  "t3-backend",
  "t3-cloud",
+ "t3-composer-layer",
  "t3-core",
  "t3-prefs",
  "t3-ui",
@@ -5633,6 +5725,7 @@ dependencies = [
  "t3-cloud",
  "t3-core",
  "t3-desktop",
+ "t3-handoff",
  "t3-native",
  "t3-prefs",
  "t3-rpc",
@@ -5722,6 +5815,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-activity",
  "t3-attachments",
  "t3-bots",
  "t3-branch",
@@ -5772,11 +5866,13 @@ dependencies = [
  "serde",
  "serde_json",
  "t3-branch",
+ "t3-composer-layer",
  "t3-core",
  "t3-images",
  "t3-machines",
  "t3-popout",
  "t3-prefs",
+ "t3-requests",
  "t3-sidebar-chrome",
  "t3-store",
  "t3-terminal",
@@ -5863,6 +5959,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "t3-activity",
  "t3-attachments",
  "t3-bots",
  "t3-branch",
@@ -5882,6 +5979,7 @@ dependencies = [
  "t3-machines",
  "t3-markdown",
  "t3-model-picker",
+ "t3-overview",
  "t3-palette",
  "t3-popout",
  "t3-pr-code",
@@ -5910,6 +6008,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-time-map"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-composer",
+ "t3-core",
+ "t3-prefs",
+ "t3-store",
+ "t3-timeline-work",
+ "t3-ui",
+]
+
+[[package]]
 name = "t3-timeline"
 version = "0.1.0"
 dependencies = [
@@ -5921,8 +6035,11 @@ dependencies = [
  "t3-branch",
  "t3-chat-pages",
  "t3-composer",
+ "t3-composer-layer",
  "t3-core",
+ "t3-desktop",
  "t3-guest-share",
+ "t3-handoff",
  "t3-markdown",
  "t3-model-picker",
  "t3-onboarding",
@@ -5938,6 +6055,7 @@ dependencies = [
  "t3-sidebar-chrome",
  "t3-store",
  "t3-thread-find",
+ "t3-time-map",
  "t3-timeline-cards",
  "t3-timeline-user",
  "t3-timeline-work",
@@ -5954,9 +6072,15 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-activity",
+ "t3-attachments",
  "t3-chat-pages",
+ "t3-composer-layer",
+ "t3-composer-menus",
  "t3-core",
+ "t3-handoff",
  "t3-markdown",
+ "t3-model-picker",
  "t3-prefs",
  "t3-requests",
  "t3-rpc",
@@ -6154,6 +6278,8 @@ dependencies = [
  "rune-notify",
  "rusqlite",
  "serde_json",
+ "t3-activity",
+ "t3-answer-all",
  "t3-attachments",
  "t3-backend",
  "t3-bots",
@@ -6161,6 +6287,7 @@ dependencies = [
  "t3-chat-pages",
  "t3-cloud",
  "t3-composer",
+ "t3-composer-layer",
  "t3-composer-menus",
  "t3-core",
  "t3-desktop",
@@ -6170,6 +6297,7 @@ dependencies = [
  "t3-file-preview",
  "t3-files",
  "t3-git-actions",
+ "t3-handoff",
  "t3-header",
  "t3-issues",
  "t3-machines",
@@ -6178,6 +6306,7 @@ dependencies = [
  "t3-native",
  "t3-notify",
  "t3-onboarding",
+ "t3-overview",
  "t3-palette",
  "t3-pets",
  "t3-popout",
@@ -6206,6 +6335,7 @@ dependencies = [
  "t3-thread-details",
  "t3-thread-find",
  "t3-thread-tabs",
+ "t3-time-map",
  "t3-timeline",
  "t3-timeline-cards",
  "t3-timeline-user",

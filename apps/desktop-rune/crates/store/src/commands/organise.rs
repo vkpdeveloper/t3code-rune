@@ -256,6 +256,9 @@ pub fn visit(
         .and_then(|it| it.result_at().or(it.latest_run_completed_at));
     let at = completed.max(Some(Timestamp::now()));
     let change = move |thread: &mut Thread, _, _| {
+        if thread.last_visited_at < at {
+            thread.visited_before = thread.last_visited_at;
+        }
         thread.last_visited_at = thread.last_visited_at.max(at);
     };
     let fields = some(json!({

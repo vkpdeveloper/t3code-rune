@@ -1,14 +1,13 @@
 //! Summarize a large idle conversation once its prompt cache has expired.
 
-use rune::{Cx, El, Tx};
+use rune::{Cx, Tx};
 use t3_core::{App, ThreadRef};
-use t3_prefs::{now_ms, server, t, t_in};
+use t3_prefs::{now_ms, server};
 use t3_store::{Done, ItemBody, NewMessage, RequestKind, SendMode, Status, Store, ThreadDetail};
-use t3_ui::{Button, ButtonKind, ButtonSize};
 
-use crate::Composer;
+use crate::{Composer, nearly};
 
-const MIN_TOKENS: u64 = 200_000;
+pub const MIN_TOKENS: u64 = 200_000;
 const FALLBACK_TTL_MS: i64 = 70 * 60_000;
 
 pub fn manual(text: &str) -> bool {
@@ -107,30 +106,11 @@ pub fn tokens(app: &App, thread: &ThreadRef, cx: Option<&mut Cx<App>>) -> Option
         .then_some(tokens)
 }
 
-pub fn toggle(app: &App, thread: &ThreadRef, tokens: &str, keep: bool) -> El {
-    let (label, tip) = if keep {
-        (
-            t_in(app, "keep full history instead of compacting", "Keep", &[]),
-            t(app, "Click to compact first", &[]),
-        )
-    } else {
-        (
-            t_in(app, "verb, compact history before sending", "Compact", &[]),
-            t(app, "Click to keep full history", &[]),
-        )
-    };
-    let thread = thread.clone();
-    Button::new(format!("{label} {tokens}"))
-        .key("compact-before-send")
-        .kind(ButtonKind::GhostMuted)
-        .size(ButtonSize::Xs)
-        .tooltip(tip)
-        .pressed(!keep)
-        .on_press(move |app, tx| {
-            app.get_mut::<Composer>().draft_mut(&thread).keep_history = !keep;
-            crate::focus(app, tx, &thread);
-        })
-        .build(app)
+/// [`tokens`], unless the person wanted to keep this history and it has not grown much since.
+/// Sending compacts first exactly when this says so, and the row on the message box tells it.
+pub fn offered(app: &App, thread: &ThreadRef, cx: Option<&mut Cx<App>>) -> Option<u64> {
+    let tokens = tokens(app, thread, cx)?;
+    nearly::is_news(app, &nearly::idle(app, thread, tokens)).then_some(tokens)
 }
 
 /// Queue only after the server accepts the command. The same failure callback

@@ -25,6 +25,7 @@ t3-prefs = { path = "../prefs" }
 t3-profiles = { path = "../profiles" }
 t3-requests = { path = "../requests" }
 t3-right-panel = { path = "../right-panel" }
+t3-overview = { path = "../overview" }
 t3-sidebar = { path = "../sidebar" }
 t3-sidebar-chrome = { path = "../sidebar-chrome" }
 t3-sidebar-row = { path = "../sidebar-row" }
@@ -33,6 +34,7 @@ t3-timeline = { path = "../timeline" }
 t3-ui = { path = "../ui" }
 
 [dev-dependencies]
+t3-activity = { path = "../activity" }
 t3-attachments = { path = "../attachments" }
 t3-composer-menus = { path = "../composer-menus" }
 t3-machines = { path = "../machines" }

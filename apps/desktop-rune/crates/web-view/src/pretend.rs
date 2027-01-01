@@ -2,6 +2,7 @@
 //! writes down what it is asked and lets them send what a page would.
 
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -15,6 +16,26 @@ static PRETEND: AtomicBool = AtomicBool::new(false);
 #[doc(hidden)]
 pub fn pretend() {
     PRETEND.store(true, Ordering::Relaxed);
+}
+
+/// A browser somewhere else, to look at the panel with a real page on Linux.
+#[doc(hidden)]
+pub trait Behind: Send + Sync {
+    fn open(&self, url: &str);
+    fn reload(&self);
+    fn evaluate(&self, script: &str) -> Option<String>;
+    fn picture(&self) -> Option<Vec<u8>>;
+    /// Draws the page on `host`.
+    fn draw(&self, host: El) -> El;
+}
+
+static BEHIND: OnceLock<Box<dyn Behind>> = OnceLock::new();
+
+/// Puts a real page behind the stand-in. Never call it from the app.
+#[doc(hidden)]
+pub fn pretend_with(behind: impl Behind + 'static) {
+    pretend();
+    let _ = BEHIND.set(Box::new(behind));
 }
 
 /// What a page sends when it opens a window.
@@ -82,6 +103,9 @@ impl Page {
     }
 
     pub fn stand_in(&self, host: El) -> El {
+        if let Some(behind) = BEHIND.get() {
+            return behind.draw(host);
+        }
         let ink = Color::srgb_u8(0x80, 0x80, 0x88);
         let url = self.url().split(['?', '#']).next().unwrap_or_default().to_owned();
         let words = |line: String| text(line).font(TextStyle::new(12.0, 400.0)).color(ink);
@@ -109,6 +133,9 @@ impl Page {
         visited.truncate(*at + 1);
         visited.push(url.to_owned());
         *at = visited.len() - 1;
+        if let Some(behind) = BEHIND.get() {
+            behind.open(url);
+        }
         self.tell_state(visited, *at);
     }
 
@@ -148,6 +175,10 @@ impl Page {
 
     pub fn reload(&self, fresh: bool) {
         self.ask(if fresh { "reload fresh" } else { "reload" });
+        if let Some(behind) = BEHIND.get() {
+            behind.reload();
+            (self.emit)(Event::Loaded);
+        }
     }
 
     pub fn stop(&self) {
@@ -170,12 +201,20 @@ impl Page {
         self.ask(format!("clear {what:?}"));
     }
 
-    pub fn take_picture(&self, _: std::sync::Arc<str>) {
+    pub fn take_picture(&self, request: std::sync::Arc<str>) {
         self.ask("picture");
+        if let Some(behind) = BEHIND.get() {
+            (self.emit)(Event::Picture(request, behind.picture()));
+        }
     }
 
-    pub fn evaluate(&self, request: std::sync::Arc<str>, _: &str) {
-        self.ask(format!("evaluate {request}"));
+    pub fn evaluate(&self, request: std::sync::Arc<str>, script: &str) {
+        // The script is the same every time. What it is called with is on the last line.
+        let call = script.lines().last().unwrap_or_default();
+        self.ask(format!("evaluate {request} {call}"));
+        if let Some(behind) = BEHIND.get() {
+            (self.emit)(crate::picked(request, behind.evaluate(script)));
+        }
     }
 
     pub fn ask_busy(&self, request: std::sync::Arc<str>) {

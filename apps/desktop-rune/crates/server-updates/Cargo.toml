@@ -11,6 +11,7 @@ serde_json = { workspace = true }
 t3-backend = { path = "../backend" }
 t3-cloud = { path = "../cloud" }
 t3-core = { path = "../core" }
+t3-composer-layer = { path = "../composer-layer" }
 t3-prefs = { path = "../prefs" }
 t3-ui = { path = "../ui" }
 ureq = { version = "3", features = ["json"] }
