@@ -97,6 +97,24 @@ fn beta(app: &App) -> Vec<El> {
         ),
         device_switch(
             app,
+            "overview",
+            "See every running agent at once in a grid, and answer or write to any of them there.",
+            field!(overview_enabled),
+        ),
+        device_switch(
+            app,
+            "thread-panes",
+            "Put as many threads side by side as fit. Drag a thread or a tab to an edge of the page.",
+            field!(thread_panes_enabled),
+        ),
+        device_switch(
+            app,
+            "time-map",
+            "Click how long a finished turn took to see where the time went.",
+            field!(time_map_enabled),
+        ),
+        device_switch(
+            app,
             "task-manager",
             "Show memory and CPU in thread details. Open Task Manager there to inspect local processes.",
             field!(task_manager_enabled),

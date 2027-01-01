@@ -51,6 +51,11 @@ t3-terminal = { path = "crates/terminal" }
 t3-right-panel = { path = "crates/right-panel" }
 t3-palette = { path = "crates/palette" }
 t3-popout = { path = "crates/popout" }
+t3-activity = { path = "crates/activity" }
+t3-answer-all = { path = "crates/answer-all" }
+t3-overview = { path = "crates/overview" }
+t3-handoff = { path = "crates/handoff" }
+t3-time-map = { path = "crates/time-map" }
 t3-port-forward = { path = "crates/port-forward" }
 t3-pr-list = { path = "crates/pr-list" }
 t3-pr-code = { path = "crates/pr-code" }

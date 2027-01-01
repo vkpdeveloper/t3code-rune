@@ -83,6 +83,11 @@ fn register(app: &mut App) {
     t3_right_panel::register(app);
     app.fill(Slot::Overlay("modal"), modal);
     t3_palette::register(app);
+    t3_activity::register(app);
+    t3_handoff::register(app);
+    t3_answer_all::register(app);
+    t3_overview::register(app);
+    t3_time_map::register(app);
     t3_pr_list::register(app);
     t3_pr_code::register(app);
     t3_pr_detail::register(app);

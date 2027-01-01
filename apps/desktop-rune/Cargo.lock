@@ -4662,6 +4662,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-activity"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-core",
+ "t3-prefs",
+ "t3-store",
+ "t3-timeline-work",
+ "t3-ui",
+]
+
+[[package]]
+name = "t3-answer-all"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-activity",
+ "t3-core",
+ "t3-markdown",
+ "t3-prefs",
+ "t3-requests",
+ "t3-sidebar-row",
+ "t3-store",
+ "t3-timeline-work",
+ "t3-ui",
+]
+
+[[package]]
 name = "t3-attachments"
 version = "0.1.0"
 dependencies = [
@@ -5066,6 +5100,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-handoff"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-core",
+ "t3-model-picker",
+ "t3-prefs",
+ "t3-store",
+ "t3-ui",
+ "t3-usage",
+]
+
+[[package]]
 name = "t3-header"
 version = "0.1.0"
 dependencies = [
@@ -5240,6 +5290,26 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "t3-overview"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-activity",
+ "t3-composer",
+ "t3-core",
+ "t3-markdown",
+ "t3-prefs",
+ "t3-requests",
+ "t3-sidebar-row",
+ "t3-store",
+ "t3-timeline-work",
+ "t3-ui",
 ]
 
 [[package]]
@@ -5893,6 +5963,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-time-map"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-core",
+ "t3-prefs",
+ "t3-store",
+ "t3-timeline-work",
+ "t3-ui",
+]
+
+[[package]]
 name = "t3-timeline"
 version = "0.1.0"
 dependencies = [
@@ -6137,6 +6222,8 @@ dependencies = [
  "rune-notify",
  "rusqlite",
  "serde_json",
+ "t3-activity",
+ "t3-answer-all",
  "t3-attachments",
  "t3-backend",
  "t3-bots",
@@ -6153,6 +6240,7 @@ dependencies = [
  "t3-file-preview",
  "t3-files",
  "t3-git-actions",
+ "t3-handoff",
  "t3-header",
  "t3-issues",
  "t3-machines",
@@ -6161,6 +6249,7 @@ dependencies = [
  "t3-native",
  "t3-notify",
  "t3-onboarding",
+ "t3-overview",
  "t3-palette",
  "t3-pets",
  "t3-popout",
@@ -6188,6 +6277,7 @@ dependencies = [
  "t3-thread-details",
  "t3-thread-find",
  "t3-thread-tabs",
+ "t3-time-map",
  "t3-timeline",
  "t3-timeline-cards",
  "t3-timeline-user",
