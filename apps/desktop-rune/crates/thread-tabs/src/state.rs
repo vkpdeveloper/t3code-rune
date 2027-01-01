@@ -279,6 +279,36 @@ impl Tabs {
         self.gather(None);
     }
 
+    /// Puts closed tabs back as they were `before`: beside the same neighbour, in the same split
+    /// view with its layout, and pinned. Tabs that came or went since stay as they are.
+    pub fn restore(&mut self, before: &Tabs, back: &[ThreadRef]) {
+        for (at, tab) in before.open.iter().enumerate().filter(|(_, tab)| back.contains(tab)) {
+            let left = before.open[..at].iter().rev().find_map(|tab| self.index(tab));
+            self.add(tab, Some(left.map_or(0, |left| left + 1)));
+        }
+        for pair in before.pairs.iter().filter(|pair| pair.iter().any(|tab| back.contains(tab))) {
+            if pair.iter().all(|tab| self.partner(tab).is_none()) {
+                self.pairs.push(pair.clone());
+            }
+        }
+        for was in before.panes.iter().filter(|_| self.in_panes && before.in_panes) {
+            let all = was.tree.all();
+            let is_free = |tab: &ThreadRef| {
+                let now = self.panes_of(tab);
+                self.index(tab).is_some()
+                    && now.is_none_or(|now| now.tree.all().iter().all(|other| all.contains(other)))
+            };
+            if all.iter().any(|tab| back.contains(tab)) && all.iter().all(|tab| is_free(tab)) {
+                self.panes.retain(|now| !all.iter().any(|tab| now.tree.has(tab)));
+                self.panes.push(was.clone());
+            }
+        }
+        let pinned = before.pinned.iter().filter(|tab| back.contains(tab));
+        let pinned: Vec<_> = pinned.filter(|tab| !self.is_pinned(tab)).cloned().collect();
+        self.pinned.extend(pinned);
+        self.gather(None);
+    }
+
     pub fn move_to(&mut self, from: usize, to: usize) {
         if from.max(to) < self.open.len() {
             // Past all threads of a tab, not between them.
@@ -360,6 +390,51 @@ mod tests {
         tabs.show(&at("x"));
         assert_eq!(tabs.active, Some(at("x")));
         assert_eq!(order(&tabs), "axybc");
+    }
+
+    #[test]
+    fn closed_tabs_go_back_to_their_neighbours_half_and_pin() {
+        let mut before = tabs("abcde", "c");
+        before.pairs = vec![[at("c"), at("d")]];
+        before.pinned = vec![at("a")];
+        let mut now = before.clone();
+        now.close(&[at("a"), at("d")]);
+        // Something else happens before the person takes it back.
+        now.show(&at("x"));
+        assert_eq!(order(&now), "bcxe");
+        now.restore(&before, &[at("a"), at("d")]);
+        assert_eq!(order(&now), "abcdxe");
+        assert_eq!((now.pairs, now.pinned), (before.pairs.clone(), before.pinned.clone()));
+        // A half that is in another split view by now stays there.
+        let mut now = before.clone();
+        now.close(&[at("d")]);
+        now.pair([at("c"), at("e")], &at("c"));
+        now.restore(&before, &[at("d")]);
+        assert_eq!(now.pairs, [[at("c"), at("e")]]);
+        assert!(now.index(&at("d")).is_some());
+    }
+
+    #[test]
+    fn closed_threads_go_back_to_their_place_side_by_side() {
+        let mut before = Tabs { in_panes: true, ..tabs("abcde", "a") };
+        let tree =
+            Tree::row(at("a"), at("b"), 0.5).put(Some(&at("b")), Side::Below, Tree::One(at("c")));
+        before.arrange(tree, &at("a"), &at("a"));
+        // One of its threads, then the whole tab.
+        for closed in [vec![at("b")], vec![at("a"), at("b"), at("c")]] {
+            let mut now = before.clone();
+            now.close(&closed);
+            now.restore(&before, &closed);
+            assert_eq!((order(&now).as_str(), &now.panes), ("abcde", &before.panes));
+        }
+        // What was put beside something else since stays there.
+        let mut now = before.clone();
+        now.close(&[at("b")]);
+        now.arrange(Tree::row(at("c"), at("d"), 0.5), &at("d"), &at("d"));
+        let since = now.panes.clone();
+        now.restore(&before, &[at("b")]);
+        assert_eq!(now.panes, since);
+        assert!(now.index(&at("b")).is_some());
     }
 
     #[test]

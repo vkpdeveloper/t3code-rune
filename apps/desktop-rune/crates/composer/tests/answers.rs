@@ -75,7 +75,7 @@ fn files(rt: &Runtime<App>, [first, second]: [&ThreadRef; 2]) -> [usize; 2] {
 fn a_file_alone_answers_a_question_and_comes_back_when_it_is_closed() {
     let (mut rt, thread, place) = start("alone");
     attach(&mut rt, &place);
-    rt.click_by_role("button", "Next question");
+    rt.click_by_role("button", "Answer");
     frames(&mut rt);
     let next = t3_requests::answering(&rt.state, &thread).unwrap();
     assert_ne!(next, place, "the file was enough to go on");
@@ -125,7 +125,7 @@ fn what_no_field_took_goes_into_the_answer() {
     rt.update(move |app: &mut App, tx: &mut Tx| {
         let image = ClipboardImage::from_png(DOT.to_vec()).unwrap();
         let picture = ClipboardContent::default().with_image(image);
-        t3_requests::paste_answer(app, tx, &asked, &picture);
+        assert!(t3_requests::paste_reply(app, tx, &asked, &picture));
     });
     frames(&mut rt);
     assert_eq!(files(&rt, [&place, &thread]), [1, 0]);

@@ -11,7 +11,7 @@ use crate::layout::{Item, Token};
 use crate::pull_requests::{self, has_badge};
 use crate::row::Shape;
 use crate::status::{Facts, News};
-use crate::{Place, RowLook, actions};
+use crate::{Place, RowLook, actions, hold};
 
 /// Everything a row is drawn from.
 pub struct RowView<'a> {
@@ -179,7 +179,7 @@ impl RowView<'_> {
         open: impl Fn(&mut App, &mut Tx, &ThreadRef) + 'static,
     ) -> El {
         let target = self.target.clone();
-        row()
+        let badge = row()
             .key(key.to_owned())
             .h(16.0)
             .gap(3.0)
@@ -193,7 +193,8 @@ impl RowView<'_> {
             .focusable(true)
             .press_on_return()
             .focus_ring(1.5, 0.0, self.app.colors.focus)
-            .on_press(move |app: &mut App, tx: &mut Tx| open(app, tx, &target))
+            .on_press(move |app: &mut App, tx: &mut Tx| open(app, tx, &target));
+        hold::own_press(badge)
     }
 
     fn pull_request(&self) -> Option<El> {
@@ -242,11 +243,19 @@ impl RowView<'_> {
             .help(label)
     }
 
+    pub fn is_held(&self) -> bool {
+        hold::stage(self.app, self.target).is_some_and(|stage| stage != hold::Stage::Emptying)
+    }
+
     /// What the row says at its end: what the person should not miss, how long the agent has been
     /// at work, or when it last did something.
     pub fn corner(&self) -> El {
         let c = &self.app.colors;
         let facts = &self.facts;
+        if self.is_held() {
+            let words = text(t(self.app, "Keep holding", &[])).font(font::SMALL);
+            return words.color(c.text_muted).nowrap();
+        }
         if let Some(left) = facts.wakes_in(self.app) {
             return row()
                 .gap(4.0)

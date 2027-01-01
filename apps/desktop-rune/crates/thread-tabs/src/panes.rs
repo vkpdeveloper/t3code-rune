@@ -8,7 +8,7 @@ use t3_ui::{Button, ButtonKind, ButtonSize, Icon, SplitAxis, SplitHandle, Toast,
 
 use crate::split::{GAP, PAGE, PANE_RADIUS, body, half, offers, pane_key};
 use crate::tree::{Bar, MOST, Rect, Side, Tree, next};
-use crate::{ThreadTabs, close, focus_pane, save, show, shown, tabs, update, view};
+use crate::{ThreadTabs, close_by_hand, focus_pane, save, show, shown, tabs, update, view};
 
 /// A thread with less than this cannot be read, or has no room for its message box.
 pub const LEAST: [f32; 2] = [320.0, 280.0];
@@ -379,7 +379,7 @@ fn title(app: &App, thread: &ThreadRef, focused: bool, filled: bool, fits: bool)
     };
     let to = thread.clone();
     let closes = button(Icon::X, "Close", "pane-close")
-        .on_press(move |app, tx| close(app, tx, std::slice::from_ref(&to)));
+        .on_press(move |app, tx| close_by_hand(app, tx, std::slice::from_ref(&to)));
     let style = if focused { font::SMALL_MEDIUM } else { font::SMALL };
     let words = text(name.clone()).font(style).color(if focused { c.text } else { c.text_muted });
     let bar = row()

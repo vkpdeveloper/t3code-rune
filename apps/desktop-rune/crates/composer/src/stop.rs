@@ -62,7 +62,7 @@ pub fn stop_background(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: &str
     interrupt(app, tx, thread, Some(run));
 }
 
-pub(crate) fn stop(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+pub fn stop(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     interrupt(app, tx, thread, None);
 }
 
