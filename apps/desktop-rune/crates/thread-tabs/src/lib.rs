@@ -4,6 +4,7 @@
 //! them together for later.
 
 mod panes;
+mod profiles;
 mod split;
 mod state;
 #[cfg(test)]
@@ -49,6 +50,8 @@ struct ThreadTabs {
     /// Tabs in the order they were on screen, the latest first.
     recent: Vec<ThreadRef>,
     strip: view::Strip,
+    /// The tabs of the profiles the person is not in.
+    away: profiles::Away,
     /// The left half's share of a split view.
     share: f32,
     /// The finished run each thread beside the page's own was last marked visited for.
@@ -67,6 +70,7 @@ struct Undo {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
     open: Vec<(EnvironmentId, Id)>,
     #[serde(default)]
     pairs: Vec<[(EnvironmentId, Id); 2]>,
@@ -85,27 +89,55 @@ struct SavedPanes {
     filled: bool,
 }
 
+impl Saved {
+    fn of(tabs: &Tabs) -> Self {
+        let name = |thread: &ThreadRef| (thread.environment.clone(), thread.thread.clone());
+        // With panes on there are no pairs, but whoever reads this without them needs some.
+        let first = if tabs.in_panes { tabs.first_two() } else { tabs.pairs.clone() };
+        let panes = tabs.panes.iter().map(|panes| SavedPanes {
+            tree: panes.tree.map(&mut { name }),
+            front: name(&panes.front),
+            filled: panes.filled,
+        });
+        Self {
+            open: tabs.open.iter().map(name).collect(),
+            pairs: first.iter().map(|pair| pair.each_ref().map(name)).collect(),
+            pinned: tabs.pinned.iter().map(name).collect(),
+            panes: panes.collect(),
+        }
+    }
+
+    /// Without panes, until [`Tabs::set_in_panes`] says otherwise.
+    fn tabs(self) -> Tabs {
+        let thread = |(environment, thread)| ThreadRef { environment, thread };
+        let open = self.open.into_iter().map(thread).collect();
+        let pairs = self.pairs.into_iter().map(|pair| pair.map(thread)).collect();
+        let pinned = self.pinned.into_iter().map(thread).collect();
+        let panes = self.panes.into_iter().map(|SavedPanes { tree, front, filled }| Panes {
+            tree: tree.map(&mut |it| thread(it.clone())),
+            front: thread(front),
+            filled,
+        });
+        Tabs { open, active: None, pairs, pinned, panes: panes.collect(), in_panes: false }
+    }
+}
+
 pub fn register(app: &mut App) {
     let saved: Saved = ui_state::get(app, SAVED).unwrap_or_default();
-    let thread = |(environment, thread)| ThreadRef { environment, thread };
-    let open: Vec<ThreadRef> = saved.open.into_iter().map(thread).collect();
-    let listed = open.iter().cloned().collect();
-    let pairs = saved.pairs.into_iter().map(|pair| pair.map(thread)).collect();
-    let pinned = saved.pinned.into_iter().map(thread).collect();
-    let panes = saved.panes.into_iter().map(|SavedPanes { tree, front, filled }| Panes {
-        tree: tree.map(&mut |it| thread(it.clone())),
-        front: thread(front),
-        filled,
-    });
-    let panes = panes.collect();
-    let mut tabs = Tabs { open, active: None, pairs, pinned, panes, in_panes: false };
+    let mut tabs = saved.tabs();
+    let listed = tabs.open.iter().cloned().collect();
     let share = ui_state::get(app, split::SHARE).unwrap_or(0.5);
     tabs.set_in_panes(client::settings(app).thread_panes_enabled, share);
-    app.insert(ThreadTabs { tabs, listed, share, ..ThreadTabs::default() });
+    let away = profiles::Away::load(app);
+    app.insert(ThreadTabs { tabs, listed, share, away, ..ThreadTabs::default() });
     app.insert_per_window::<Split>();
     app.insert(PageDrop { hold: view::hold_thread, drop: view::drop_thread });
 
-    app.on::<Navigate>(|app, tx, _| follow(app, tx));
+    profiles::register(app);
+    app.on::<Navigate>(|app, tx, Navigate(route)| {
+        profiles::bring(app, tx, route);
+        follow(app, tx);
+    });
     app.on::<NewThreadShown>(|app, tx, _| follow(app, tx));
     app.on::<ShellChanged>(|app, tx, ShellChanged(environment)| {
         close_deleted(app, tx, environment);
@@ -119,8 +151,12 @@ pub fn register(app: &mut App) {
     });
     app.on::<DraftMoved>(|app, tx, moved| {
         update(app, tx, |tabs| tabs.rename(&moved.from, &moved.to));
+        profiles::everywhere(app, |tabs| tabs.rename(&moved.from, &moved.to));
     });
-    app.on::<Leaving>(|app, tx, Leaving(threads)| leave(app, tx, threads));
+    app.on::<Leaving>(|app, tx, Leaving(threads)| {
+        leave(app, tx, threads);
+        profiles::everywhere(app, |tabs| tabs.close(threads));
+    });
     app.on::<OpenBehind>(|app, tx, OpenBehind(thread)| {
         if is_on(app) {
             update(app, tx, |tabs| tabs.add(thread, None));
@@ -313,21 +349,7 @@ fn update(app: &mut App, tx: &mut Tx, change: impl FnOnce(&mut Tabs)) {
 }
 
 fn save(app: &mut App) {
-    let tabs = tabs(app);
-    let name = |thread: &ThreadRef| (thread.environment.clone(), thread.thread.clone());
-    // With panes on there are no pairs, but whoever reads this without them needs some.
-    let first = if tabs.in_panes { tabs.first_two() } else { tabs.pairs.clone() };
-    let panes = tabs.panes.iter().map(|panes| SavedPanes {
-        tree: panes.tree.map(&mut { name }),
-        front: name(&panes.front),
-        filled: panes.filled,
-    });
-    let saved = Saved {
-        open: tabs.open.iter().map(name).collect(),
-        pairs: first.iter().map(|pair| pair.each_ref().map(name)).collect(),
-        pinned: tabs.pinned.iter().map(name).collect(),
-        panes: panes.collect(),
-    };
+    let saved = Saved::of(tabs(app));
     ui_state::set(app, SAVED, &saved);
 }
 
@@ -400,13 +422,9 @@ fn focus_pane(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     if Split::holds(app, thread) {
         show(app, tx, thread);
     }
-    // Read-only chats and pending approvals have no composer. Never focus an approval button.
+    // Read-only chats have no composer.
     tx.focus(view::tab_key(thread), false);
-    if t3_requests::waiting(app, thread) {
-        t3_requests::focus_question(app, tx, thread);
-    } else {
-        t3_composer::focus(app, tx, thread);
-    }
+    t3_composer::focus(app, tx, thread);
 }
 
 /// The thread on one side of the split view on screen.

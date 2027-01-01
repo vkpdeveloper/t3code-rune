@@ -174,7 +174,7 @@ fn foot(view: &View, cx: &Cx<App>, helper: &Helper) -> Option<El> {
             .child(text(words).font(font::SMALL).color(app.colors.text_muted).wrap())
     } else if helper.agent.is_some_and(|agent| agent.is_stuck()) {
         let room = (cx.window_height() * 0.5).max(260.0);
-        let answer = stuck::answer(view, helper, room);
+        let answer = stuck::answer(view, helper);
         col().key("peek-answer").w_full().max_h(room).scroll(ScrollSpec::default()).child(answer)
     } else {
         return None;

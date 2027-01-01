@@ -84,7 +84,10 @@ fn show(app: &mut App, tx: &mut Tx) {
     let reachable = |g: &&ProjectGroup| {
         g.members.iter().any(|m| !scope.hidden_environments.contains(&m.environment))
     };
-    let order: Vec<String> = scope.pickable().filter(reachable).map(|g| g.key.clone()).collect();
+    let offered = &app.get::<scope::Filter>().offered;
+    let offered = |g: &&ProjectGroup| offered.as_ref().is_none_or(|all| g.has_any(all));
+    let order = scope.pickable().filter(reachable).filter(offered);
+    let order: Vec<String> = order.map(|g| g.key.clone()).collect();
     let chosen = scope.selected.first().and_then(|key| order.iter().position(|k| k == key));
     app.insert(Menu {
         search: TextEdit::new(""),
