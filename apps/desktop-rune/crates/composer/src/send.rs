@@ -9,21 +9,25 @@ use std::time::Duration;
 
 use rune::Tx;
 use serde_json::Value;
-use t3_core::{App, Route, RpcError, ThreadRef, intent};
+use t3_core::{App, EnvironmentId, Route, RpcError, ThreadRef, intent};
 use t3_model_picker::Choice;
 use t3_prefs::client::{self, FollowUpBehavior};
 use t3_prefs::server::capability;
 use t3_prefs::t;
 use t3_settings_system::voice;
 use t3_store::{
-    Attachment, Id, ItemBody, NewMessage, NewThread, SendMode, Status, Store, Workspace, new_id,
+    Attachment, Id, ItemBody, NewMessage, NewThread, SendMode, ShellChanged, Status, Store,
+    Workspace, new_id,
 };
 use t3_ui::{Toast, after, toast};
 
-pub use apart::send_apart;
+pub use apart::{send_apart, send_words};
 
 use crate::draft::Draft;
-use crate::{Composer, balance, compact, dictation, home, input, limits, queued, reply, stop};
+use crate::{
+    Composer, balance, compact, dictation, home, input, limits, notices, offline, queued, reply,
+    stop,
+};
 
 pub(crate) const ATTACHMENTS_ONLY: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
 const LIMIT: usize = 120_000;
@@ -38,6 +42,71 @@ pub(crate) enum How {
     Background,
     AndNew,
     AndNext,
+}
+
+/// Why a message is still in the box after it was sent. Any edit calls it off.
+pub(crate) enum Stuck {
+    /// It goes when its machine is back.
+    Offline(How),
+    /// No machine is free, so the person picks one of these.
+    NoMachine(How, Vec<balance::Busy>),
+}
+
+pub(crate) fn stuck<'a>(app: &'a App, thread: &ThreadRef) -> Option<&'a Stuck> {
+    app.get::<Composer>().drafts.get(thread)?.stuck.as_ref()
+}
+
+/// Keeps the message where it is and says on the box what it waits for.
+pub(crate) fn hold_back(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    why: Stuck,
+    row: &'static str,
+) {
+    app.get_mut::<Composer>().draft_mut(thread).stuck = Some(why);
+    t3_composer_layer::open(app, thread, row);
+    tx.animated();
+}
+
+pub(crate) fn register(app: &mut App) {
+    app.on::<ShellChanged>(|app, tx, ShellChanged(environment)| back(app, tx, environment));
+}
+
+/// Sends what waited for this machine, once it has told which threads it has. Before that a
+/// thread would look like a new one.
+fn back(app: &mut App, tx: &mut Tx, environment: &EnvironmentId) {
+    let drafts = app.get::<Composer>().drafts.iter();
+    let waiting = drafts.filter_map(|(thread, draft)| match draft.stuck {
+        Some(Stuck::Offline(how)) if thread.environment == *environment => {
+            Some((thread.clone(), how))
+        }
+        _ => None,
+    });
+    let waiting: Vec<(ThreadRef, How)> = waiting.collect();
+    let is_ready = app.environments.contains_key(environment)
+        && app.get::<Store>().shell(environment).is_some_and(|shell| shell.is_synchronized());
+    if !is_ready {
+        return;
+    }
+    for (thread, how) in waiting {
+        app.get_mut::<Composer>().draft_mut(&thread).stuck = None;
+        let is_elsewhere = crate::current(app).as_ref() != Some(&thread);
+        // Much can have happened since, so it never takes the person to another page.
+        let how = match how {
+            _ if is_elsewhere && launches(app, &thread) => How::Background,
+            How::Alternate => How::Alternate,
+            _ => How::Default,
+        };
+        send(app, tx, &thread, how);
+    }
+}
+
+/// A message keeps a thread here whose move still waited.
+pub(crate) fn stays(app: &App, thread: &ThreadRef, moving: Option<Id>) {
+    if let Some(moving) = moving {
+        t3_machines::call_off_move(app, thread, &moving);
+    }
 }
 
 /// What the main button does now.
@@ -160,10 +229,12 @@ pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     };
     app.get_mut::<Composer>().resuming.insert(thread.clone());
     let place = thread.clone();
+    let moving = t3_machines::waiting_move(app, thread);
     t3_store::send_message(app, tx, thread, message, move |app, tx, result| {
         app.get_mut::<Composer>().resuming.remove(&place);
         match result {
             Ok(()) => {
+                stays(app, &place, moving);
                 t3_model_picker::sent(app, &place, &choice);
                 if t3_queue::is_held(app, &place) {
                     t3_queue::resume(app, tx, &place);
@@ -181,8 +252,12 @@ pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
 /// Sends what is written, or says why it cannot. The composer is empty at once; a failure brings
 /// everything back.
 pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
-    if crate::read_only(app, thread) || crate::workspace::blocked(app, thread) {
+    if crate::read_only(app, thread) {
         return;
+    }
+    if crate::workspace::blocked(app, thread) {
+        t3_composer_layer::open(app, thread, crate::workspace::ROW);
+        return tx.animated();
     }
     let prompt = crate::text(app, thread).trim().to_owned();
     let files = t3_attachments::count(app, thread);
@@ -215,12 +290,14 @@ pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
         return;
     }
     if is_offline(app, thread) {
-        let title = t(app, "Not connected: message not sent", &[]);
-        let help = t(app, "Reconnecting to the environment. Try again once it is connected.", &[]);
-        return toast(app, tx, Toast::error(title).description(help).key("composer-offline"));
+        return hold_back(app, tx, thread, Stuck::Offline(how), offline::ROW);
     }
     if let Some(reason) = blocked(app, thread) {
-        return fail(app, tx, thread, reason);
+        let Some(row) = notices::blocker(app, thread) else {
+            return fail(app, tx, thread, reason);
+        };
+        t3_composer_layer::open(app, thread, row);
+        return tx.animated();
     }
     let over = prompt.encode_utf16().count().saturating_sub(LIMIT);
     if over > 0 {
@@ -439,15 +516,19 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
         ..sent.message()
     };
     let place = thread.clone();
+    let moving = t3_machines::waiting_move(app, thread);
     compact::send(app, tx, thread, message, compact, move |app, tx, result| match result {
-        Ok(()) => t3_model_picker::sent(app, &place, &choice),
+        Ok(()) => {
+            stays(app, &place, moving);
+            t3_model_picker::sent(app, &place, &choice);
+        }
         Err(error) => {
             sent.give_back(app, tx, &place, words(&error));
             app.get_mut::<Composer>().draft_mut(&place).background_refusal =
                 t3_store::is_background_work_refusal(&error);
         }
     });
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         return;
     }
     match how {
@@ -541,12 +622,12 @@ fn launch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, place: Pla
     if is_new {
         home::finish(app, tx, thread);
     }
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         // The conversation takes the place of the empty page, and the cursor stays in it.
         return crate::focus(app, tx, thread);
     }
     match how {
-        How::Background | How::AndNew if app.route == Route::Home => {
+        How::Background | How::AndNew if app.route == Route::Home || how == How::Background => {
             let title = t(app, "Started in background", &[]);
             let to = thread.clone();
             let open = move |app: &mut App, tx: &mut Tx| {
@@ -635,7 +716,7 @@ fn run_command(app: &mut App, tx: &mut Tx, thread: &ThreadRef, prompt: &str) -> 
 
 /// The last finished run, which is where a fork starts.
 pub(crate) fn fork_point(app: &App, thread: &ThreadRef) -> Option<Id> {
-    if t3_core::ChatPane::Side.thread(app) == Some(thread)
+    if t3_core::ChatPane::is_side(app, thread)
         && app.get::<Store>().thread(thread).is_some_and(|it| !it.lineage.side_chat)
     {
         return None;
@@ -776,6 +857,45 @@ mod tests {
         assert!(app.get::<Composer>().drafts[&thread].context().is_none());
         t3_prefs::flush(app);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_message_for_a_machine_that_is_away_stays_as_written_until_it_changes() {
+        use super::{How, Stuck, send, stuck};
+        use rune::{Key, KeyEvent, Mods};
+
+        let app = &mut App::default();
+        let tx = &mut Tx::default();
+        t3_store::register(app);
+        t3_prefs::register_in(app, &std::env::temp_dir().join(&*t3_store::new_id()));
+        t3_ui::register(app);
+        t3_machines::register(app);
+        t3_branch::register(app);
+        t3_composer_menus::register(app);
+        t3_model_picker::register(app);
+        t3_attachments::register(app);
+        t3_queue::register(app);
+        t3_requests::register(app);
+        crate::register(app);
+        let thread = t3_store::fixtures::fill(app).long;
+        let waits = |app: &App| matches!(stuck(app, &thread), Some(Stuck::Offline(_)));
+        crate::set_text(app, tx, &thread, "Cover **sleep** too");
+        send(app, tx, &thread, How::Default);
+        assert!(waits(app));
+        assert_eq!(t3_composer_layer::opened(app, &thread).as_deref(), Some("offline"));
+        // News from a machine that is still away sends nothing.
+        app.emit(tx, t3_store::ShellChanged(thread.environment.clone()));
+        assert!(waits(app));
+        assert_eq!(crate::text(app, &thread), "Cover **sleep** too");
+
+        crate::insert(app, tx, &thread, "!");
+        assert!(!waits(app));
+        send(app, tx, &thread, How::Default);
+        assert!(waits(app));
+        let escape = KeyEvent { key: Key::Escape, mods: Mods::default() };
+        assert!(crate::input::key(app, tx, &thread, &escape));
+        assert!(!waits(app));
+        assert!(!crate::is_empty(app, &thread));
     }
 
     #[test]

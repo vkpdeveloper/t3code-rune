@@ -4,12 +4,13 @@ use rune::{El, TextStyle, Tx, row, text};
 use t3_core::intent::Panel;
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t};
+use t3_requests::Quick;
 use t3_ui::{Icon, font, icon, machine_icon};
 
 use crate::layout::{Item, Token};
 use crate::pull_requests::{self, has_badge};
 use crate::row::Shape;
-use crate::status::Facts;
+use crate::status::{Facts, News};
 use crate::{Place, RowLook, actions};
 
 /// Everything a row is drawn from.
@@ -24,6 +25,11 @@ pub struct RowView<'a> {
     pub machine: Machine<'a>,
     pub terminals: usize,
     pub pressure: Option<String>,
+    pub news: Option<News>,
+    /// What answers the thread from here.
+    pub answers: Vec<Quick>,
+    /// One of them is on its way.
+    pub answered: bool,
 }
 
 #[derive(Hash)]

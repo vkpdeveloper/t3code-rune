@@ -203,7 +203,7 @@ pub fn waiting_threads(app: &App) -> Vec<ThreadRef> {
     let mut waiting: Vec<(Timestamp, ThreadRef)> = connected
         .flat_map(|(environment, shell)| {
             let waits = shell.threads().filter(move |thread| {
-                state::is_shown(store, thread) && shell.status(thread).needs_user()
+                t3_sidebar_row::has_row(store, thread) && shell.status(thread).needs_user()
             });
             waits.map(move |thread| {
                 let id = ThreadRef { environment: environment.clone(), thread: thread.id.clone() };
@@ -218,7 +218,7 @@ pub fn waiting_threads(app: &App) -> Vec<ThreadRef> {
 
 /// Goes round the threads that wait for the person, on from the one they are in.
 pub fn go_to_waiting(app: &mut App, tx: &mut Tx) {
-    let other_half = Split::thread(app).filter(|_| ChatPane::focused(tx) == ChatPane::Side);
+    let other_half = Split::in_pane(app, ChatPane::focused(tx));
     let here = other_half.or_else(|| open_thread_of(app)).cloned();
     let waiting = waiting_threads(app);
     let at = waiting.iter().position(|thread| Some(thread) == here.as_ref());

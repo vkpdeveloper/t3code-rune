@@ -24,7 +24,8 @@ use t3_core::{App, ThreadRef};
 use t3_store::{Item, ItemBody, Store};
 
 pub use command::display as command_text;
-pub use state::Toggled;
+pub use entry::{Action, changed_lines};
+pub use state::{Toggled, point_out};
 
 pub fn register(app: &mut App) {
     state::register(app);
@@ -71,6 +72,19 @@ pub fn is_work(item: &Item) -> bool {
 /// Whether an item has anything to draw. Thoughts without words and tools that never began do not.
 pub fn is_shown(item: &Item) -> bool {
     entry::Entry::is_visible(item)
+}
+
+/// What kind of work an item was.
+pub fn action(item: &Item) -> Action {
+    entry::Entry::new(item).action
+}
+
+/// What a step's row says, and whether it failed.
+pub fn step_label(app: &App, thread: &ThreadRef, item: &Item) -> (String, bool) {
+    let entry = entry::Entry::new(item);
+    let (tr, root) = (t3_prefs::tr(app), look::root(app, thread));
+    let label = labels::Words { tr: &tr, root: &root }.label(&entry);
+    (labels::one_line(&label), entry.failed())
 }
 
 /// Reuse the live tool label for speech. Reasoning gets the word "Thinking", never its text.

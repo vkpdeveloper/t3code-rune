@@ -36,7 +36,8 @@ fn reply<'a>(app: &'a App, thread: &ThreadRef, item: &str) -> Option<&'a str> {
 
 fn row_id(key: &str) -> Option<Id> {
     let key = rune::runtime::element_path::decode_key_segment(key)?;
-    key.strip_prefix("row:").or_else(|| key.strip_prefix("side-row:")).map(Id::from)
+    let rows = ["row:", "side-row:", "third-row:", "fourth-row:"];
+    rows.iter().find_map(|row| key.strip_prefix(row)).map(Id::from)
 }
 
 /// The first selected words identify where to read or jump back to.
@@ -221,12 +222,11 @@ pub fn excerpt(passage: &str) -> String {
 /// Quotes the selection in the next message.
 pub fn cite_selection(app: &mut App, tx: &mut Tx) {
     let Some(selection) = tx.text_selection() else { return };
-    let pane =
-        if selection.texts().first().is_some_and(|text| text.path().contains(ChatPane::SIDE_KEY)) {
-            ChatPane::Side
-        } else {
-            ChatPane::Main
-        };
+    let within = |pane: &ChatPane| {
+        let first = selection.texts().first();
+        pane.key().is_some_and(|key| first.is_some_and(|text| text.path().contains(key)))
+    };
+    let pane = ChatPane::SIDES.into_iter().find(within).unwrap_or(ChatPane::Main);
     if let Some(thread) = pane.thread(app).cloned()
         && !actions(app, &thread, &selection.text).is_empty()
     {
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn selection_preserves_escaped_message_ids() {
-        for row in ["row:", "side-row:"] {
+        for row in ["row:", "side-row:", "third-row:", "fourth-row:"] {
             let key = rune::path_segment(&format!("{row}a/🦀%2F"));
             assert_eq!(row_id(&key).as_deref(), Some("a/🦀%2F"));
         }

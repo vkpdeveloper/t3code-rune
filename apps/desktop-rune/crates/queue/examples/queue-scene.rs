@@ -97,14 +97,14 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .build(&app.kit)
         .key("composer");
     let queued = t3_queue::queued(app, cx, &field.thread);
-    let stash = t3_queue::stash(app, cx, &field.thread);
+    let stash = t3_composer_layer::view(app, cx, &field.thread, !field.edit.text.is_empty());
     col().w_full().h_full().px(16.0).py(16.0).child(el().grow(1.0)).child(
         col()
             .w_full()
             .max_w(736.0)
             .self_center()
             .gap(8.0)
-            .child(stash)
+            .children(stash)
             .children(queued)
             .child(composer),
     )

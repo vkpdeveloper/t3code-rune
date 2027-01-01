@@ -137,9 +137,22 @@ fn content(app: &App, target: &ThreadRef) -> Option<El> {
             .min_w(width)
             .gap(8.0)
             .child(title.wrap().max_lines(4))
+            .children(asked(app, target))
             .child(col().w_full().gap(4.0).children(lines))
             .children(requests),
     )
+}
+
+/// What it asks in full, and what an approval is about, for whoever answers from the row.
+fn asked(app: &App, target: &ThreadRef) -> Option<El> {
+    let asked = t3_requests::asked(app, target)?;
+    let c = &app.colors;
+    let words = text(asked.words).font(font::ROW).color(c.text).wrap().max_lines(8);
+    let about = asked.about.map(|about| {
+        let about = text(about).font(font::MONO).color(c.text_muted).wrap().max_lines(8);
+        col().w_full().px(8.0).py(6.0).radius(6.0).fill(c.text.alpha(0.05)).child(about)
+    });
+    Some(col().w_full().gap(6.0).child(words).children(about))
 }
 
 /// The agent and model, naming the account when the machine has several for that agent.

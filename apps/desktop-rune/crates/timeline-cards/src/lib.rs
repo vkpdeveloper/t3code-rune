@@ -9,6 +9,7 @@ mod app_card;
 mod asks;
 mod clock;
 mod feedback;
+mod go_on;
 mod lifecycle;
 mod line;
 mod media;
@@ -36,6 +37,7 @@ pub use asks::asks;
 pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, model_switch_note};
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
+pub use plan::{can_implement as can_implement_plan, message as implement_message};
 pub use problem::limit_recovery;
 pub use setup::{
     SetupChanged, SetupPhase, SetupSnapshot, follow_setup, setup, setup_card, setup_chip,
@@ -46,6 +48,7 @@ pub fn register(app: &mut App) {
     app.insert(state::Cards::default());
     app.insert(t3_timeline_user::MessageCard(message_card));
     setup::register(app);
+    panel::register(app);
     app.fill(Slot::Overlay("timeline-cards"), plan::save_dialog);
 }
 

@@ -1,6 +1,5 @@
 //! The list of shortcuts: what each row holds, what it clashes with and what a search finds.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rune::{Chord, ChordKey, KeyPlatform};
@@ -31,6 +30,8 @@ pub struct Row {
     pub command: Arc<str>,
     pub source: Source,
     pub unassigned: bool,
+    /// Saved on this computer and not on the server.
+    pub here: bool,
     /// What a reset puts back.
     pub default: Option<Binding>,
     /// `None` for a command that has no shortcut at all.
@@ -105,6 +106,7 @@ pub fn rows(bindings: &[Binding], defaults: &[Binding]) -> Vec<Row> {
             command: binding.command.clone(),
             source,
             unassigned: same_keys && is_never(binding.when.as_ref()),
+            here: false,
             default,
             binding: Some(binding.clone()),
             id,
@@ -121,6 +123,7 @@ pub fn rows(bindings: &[Binding], defaults: &[Binding]) -> Vec<Row> {
                 command: (*command).into(),
                 source: Source::Default,
                 unassigned: true,
+                here: false,
                 default: None,
                 binding: None,
             });
@@ -132,14 +135,22 @@ pub fn rows(bindings: &[Binding], defaults: &[Binding]) -> Vec<Row> {
     rows
 }
 
-/// Commands that run on the same keys in the same moments, each once.
-pub fn conflicts(
-    rows: &[Row],
+/// Whether the row with this `id` is a default, and not being changed.
+pub fn is_default(rows: &[Row], id: &str, chord: Chord, when: Option<&When>) -> bool {
+    rows.iter().find(|row| row.id == id).is_some_and(|row| {
+        row.source == Source::Default && row.chord() == Some(chord) && row.when() == when
+    })
+}
+
+/// The other rows that run on the same keys in the same moments. `here` is whether the row with
+/// this `id` is saved on this computer.
+pub fn conflicts<'a>(
+    rows: &'a [Row],
     id: &str,
+    here: bool,
     chord: Option<Chord>,
     when: Option<&When>,
-    label: impl Fn(&str) -> String,
-) -> Vec<String> {
+) -> Vec<&'a Row> {
     let Some(chord) = chord else { return Vec::new() };
     let always = |when: Option<&When>| match when {
         None => true,
@@ -151,13 +162,21 @@ pub fn conflicts(
             && !is_never(other)
             && (always(when) || always(other) || clause(when) == clause(other))
     };
+    let is_default = is_default(rows, id, chord, when);
     let platform = KeyPlatform::current();
     let clash = |row: &&Row| {
         let same = row.chord().is_some_and(|other| other.same_keys(&chord, platform));
-        row.id != id && same && meet(row.when())
+        if row.id == id || !same {
+            return false;
+        }
+        if here || row.here {
+            // This app's defaults share keys with the server's on purpose, such as closing a tab.
+            !(is_default && row.source == Source::Default) && keys::can_meet(when, row.when())
+        } else {
+            meet(row.when())
+        }
     };
-    let names: BTreeSet<_> = rows.iter().filter(clash).map(|row| label(&row.command)).collect();
-    names.into_iter().collect()
+    rows.iter().filter(clash).collect()
 }
 
 /// Lower case without the common accents, so "creer" finds "Créer".
@@ -309,11 +328,37 @@ mod tests {
         let rows = rows(&bindings, &[]);
         let clashes = |command: &str| {
             let row = row(&rows, command);
-            conflicts(&rows, &row.id, row.chord(), row.when(), str::to_owned)
+            let found = conflicts(&rows, &row.id, row.here, row.chord(), row.when());
+            found.iter().map(|row| row.command.to_string()).collect::<Vec<_>>()
         };
         assert_eq!(clashes("diff.toggle"), ["chat.new"]);
         assert_eq!(clashes("chat.new"), ["diff.toggle", "terminal.split"]);
         assert!(clashes("chat.find").is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_kept_here_clashes_only_where_it_can_take_the_keys() {
+        let bindings = [
+            binding("terminal.close", "mod+w", "terminalFocus"),
+            binding("rightPanel.close", "mod+w", "!terminalFocus"),
+            binding("tabs.close", "mod+w", "threadTabs && !terminalFocus && !rightPanelFocus"),
+        ];
+        let mut rows = rows(&bindings, &bindings);
+        for row in rows.iter_mut().filter(|row| row.command.starts_with("tabs.")) {
+            row.here = true;
+        }
+        let clashes = |command: &str, chord: &str, when: &str| {
+            let (row, new) = (row(&rows, command), binding(command, chord, when));
+            let found = conflicts(&rows, &row.id, row.here, Some(new.chord), new.when.as_ref());
+            found.iter().map(|row| row.command.to_string()).collect::<Vec<_>>()
+        };
+        let when = "threadTabs && !terminalFocus && !rightPanelFocus";
+        // The defaults share these keys on purpose.
+        assert!(clashes("tabs.close", "mod+w", when).is_empty());
+        assert!(clashes("rightPanel.close", "mod+w", "!terminalFocus").is_empty());
+        assert_eq!(clashes("tabs.close", "mod+w", "!terminalFocus"), ["rightPanel.close"]);
+        assert_eq!(clashes("tabs.close", "mod+w", "terminalFocus"), ["terminal.close"]);
+        assert_eq!(clashes("terminal.close", "mod+w", ""), ["rightPanel.close", "tabs.close"]);
     }
 
     #[test]

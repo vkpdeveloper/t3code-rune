@@ -25,6 +25,8 @@ pub enum Order {
     Runs,
     /// Good to know.
     Notes,
+    /// Put aside by the person. Always last.
+    Aside,
 }
 
 type Press = Rc<dyn Fn(&mut App, &mut Tx)>;
@@ -149,6 +151,10 @@ pub type Provide = fn(&App, &mut Cx<App>, &ThreadRef) -> Vec<Item>;
 struct Place {
     /// Chosen by the person, or kept from before something more pressing came while they typed.
     open: Option<String>,
+    /// The person opened it just now.
+    chosen: bool,
+    /// What stood first when they did. Only something newer takes their row's place.
+    passed: Option<String>,
     shows_all: bool,
     folded: bool,
 }
@@ -167,6 +173,7 @@ pub fn register(app: &mut App) {
 
 /// Adds a source of rows. It runs on every frame the message box is drawn, so it must be cheap.
 pub fn provide(app: &mut App, provide: Provide) {
+    // Tests and scenes register only the features they look at.
     if app.try_get::<Layer>().is_none() {
         register(app);
     }
@@ -177,7 +184,15 @@ pub fn provide(app: &mut App, provide: Provide) {
 pub fn open(app: &mut App, thread: &ThreadRef, key: &str) {
     let layer = app.get_mut::<Layer>();
     let place = layer.places.get_mut().entry(thread.clone()).or_default();
-    *place = Place { open: Some(key.to_owned()), shows_all: false, folded: false };
+    *place = Place { open: Some(key.to_owned()), chosen: true, ..Place::default() };
+}
+
+/// Ends [`open`]: what is most pressing opens again.
+pub fn let_go(app: &mut App, thread: &ThreadRef, key: &str) {
+    let places = app.get_mut::<Layer>().places.get_mut();
+    if let Some(place) = places.get_mut(thread).filter(|it| it.open.as_deref() == Some(key)) {
+        *place = Place::default();
+    }
 }
 
 /// The key of the row that is open now, for a message box that answers it.
@@ -254,14 +269,20 @@ pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, typing: bool) -> Op
 }
 
 /// Which row is open: the one in use while it is there, unless something that waits for the person
-/// came and they are not in the middle of typing.
+/// or stops their next message came and they are not in the middle of typing.
 fn choose(items: &[Item], place: &mut Place, typing: bool) -> usize {
     let kept = place.open.as_ref().and_then(|open| items.iter().position(|it| it.key == *open));
     let Some(kept) = kept else {
         place.folded = false;
         return 0;
     };
-    let pressing = items[0].order < items[kept].order && items[0].order == Order::Asks;
+    let first = &items[0];
+    if std::mem::take(&mut place.chosen) {
+        place.passed = Some(first.key.clone());
+    }
+    let pressing = first.order < items[kept].order
+        && first.order <= Order::Stops
+        && place.passed.as_ref() != Some(&first.key);
     if pressing && !typing && !place.shows_all {
         place.folded = false;
         return 0;
@@ -325,7 +346,9 @@ fn line(app: &App, thread: &ThreadRef, mut item: Item, is_open: bool) -> El {
     });
     let ink = if is_open { c.text } else { c.text_muted };
     let title = text(item.title).font(font::ROW_MEDIUM).color(ink).max_lines(1).shrink();
-    let detail = text(item.detail.unwrap_or_default()).font(font::ROW).color(c.text_muted);
+    let detail = item.detail.unwrap_or_default();
+    let detail = text(detail.clone()).help_when_truncated(detail);
+    let detail = detail.font(font::ROW).color(c.text_muted);
     let words = row()
         .grow(1.0)
         .w(0.0)
@@ -393,6 +416,8 @@ fn button(
         Some(number) => button.trail_el(cap(app, number, action.main)).build(app),
         None => button.build(app),
     }
+    // The cursor stays in the text.
+    .preserve_focus_on_press(true)
 }
 
 fn cap(app: &App, number: usize, on_accent: bool) -> El {
@@ -425,6 +450,17 @@ mod tests {
     fn what_waits_for_the_person_opens_unless_they_type() {
         let items = [item("question", Order::Asks), item("goal", Order::Notes)];
         let mut place = Place { open: Some("goal".into()), ..Place::default() };
+        assert_eq!(choose(&items, &mut place, true), 1);
+        assert_eq!(choose(&items, &mut place, false), 0);
+    }
+
+    #[test]
+    fn a_row_the_person_opened_gives_way_only_to_something_newer() {
+        let mut place = Place { open: Some("goal".into()), chosen: true, ..Place::default() };
+        let items = [item("move", Order::Stops), item("goal", Order::Runs)];
+        assert_eq!(choose(&items, &mut place, false), 1);
+        assert_eq!(choose(&items, &mut place, false), 1);
+        let items = [item("offline", Order::Stops), item("goal", Order::Runs)];
         assert_eq!(choose(&items, &mut place, true), 1);
         assert_eq!(choose(&items, &mut place, false), 0);
     }
