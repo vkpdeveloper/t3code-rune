@@ -12,6 +12,8 @@ serde_json = { workspace = true }
 t3-activity = { path = "../activity" }
 t3-chat-pages = { path = "../chat-pages" }
 t3-core = { path = "../core" }
+t3-composer-layer = { path = "../composer-layer" }
+t3-handoff = { path = "../handoff" }
 t3-sidebar-row = { path = "../sidebar-row" }
 t3-store = { path = "../store" }
 t3-thread-find = { path = "../thread-find" }

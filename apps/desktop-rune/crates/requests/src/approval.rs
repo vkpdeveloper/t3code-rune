@@ -18,13 +18,14 @@ use crate::{approval_text, send};
 
 const VERB: &str = "verb, response to an approval request";
 
-struct Choice {
-    decision: Decision,
-    label: String,
-    warning: Option<String>,
+pub struct Choice {
+    pub decision: Decision,
+    pub label: String,
+    pub warning: Option<String>,
 }
 
-fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
+/// Every decision the provider offers on a request.
+pub fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
     let offered = |option: &ApprovalOption| {
         let decision = Decision::parse(&option.decision);
         let label = if option.scope.as_deref() == Some("project") {
@@ -144,7 +145,8 @@ fn section(id: &str) -> El {
     col().key(format!("approval-{id}")).w_full().px(16.0).pt(14.0).pb(12.0).gap(10.0)
 }
 
-fn is_live(pending: &PendingRequestItem) -> bool {
+/// Whether an answer can still reach the agent that asks.
+pub fn is_live(pending: &PendingRequestItem) -> bool {
     &*pending.request.response_capability.kind == "live"
 }
 
@@ -172,7 +174,8 @@ pub fn stop_button(app: &App, thread: &ThreadRef) -> Option<Button> {
     Some(button.on_press(move |app, tx| interrupt(app, tx, &thread, Some(&run), quiet)))
 }
 
-fn detail(app: &App, id: &str, request: &ApprovalRequest) -> El {
+/// What a request asks to do, word for word.
+pub fn detail(app: &App, id: &str, request: &ApprovalRequest) -> El {
     let c = &app.colors;
     let frame = col().w_full().gap(6.0).px(12.0).py(10.0).radius(8.0).fill(c.text.alpha(0.05));
     if let Some(hooks) = &request.push_hooks {

@@ -111,8 +111,8 @@ pub const GROUPS: [&str; 8] = [
 pub fn group_of(command: &str) -> usize {
     match command.split('.').next().unwrap_or_default() {
         "navigation" | "sidebar" | "rightPanel" | "commandPalette" | "filePicker"
-        | "projectSearch" | "editor" => 0,
-        "thread" | "chat" | "pullRequest" => 1,
+        | "projectSearch" | "editor" | "tabs" => 0,
+        "thread" | "chat" | "pullRequest" | "agents" => 1,
         "composer" | "modelPicker" => 2,
         "terminal" => 3,
         "preview" | "diff" => 4,
