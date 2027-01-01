@@ -248,7 +248,7 @@ fn current(app: &App) -> Option<ThreadRef> {
     if is_open(app, &here) {
         return Some(here);
     }
-    let other = Split::thread(app).filter(|other| is_open(app, other));
+    let other = Split::others(app).find(|other| is_open(app, other));
     Some(other.cloned().unwrap_or(here))
 }
 
@@ -258,7 +258,7 @@ fn other_half(app: &App, thread: &ThreadRef) -> Option<ThreadRef> {
     if here == *thread {
         return Some(other.clone());
     }
-    (other == thread).then_some(here)
+    Split::holds(app, thread).then_some(here)
 }
 
 /// The panel that stands beside or over a thread, which either half of a split view can own.
@@ -445,7 +445,7 @@ fn panel_owner(app: &App, source: &ThreadRef) -> ThreadRef {
     }
     let Some(main) = ChatPane::Main.thread(app) else { return source.clone() };
     // Follow links from the side chat and from a tab that has since replaced it.
-    if ChatPane::Side.thread(app) == Some(source)
+    if ChatPane::is_side(app, source)
         || tabs(app, main)
             .filter(|tabs| tabs.open)
             .and_then(Tabs::active)
@@ -505,8 +505,11 @@ fn update(app: &mut App, tx: &mut Tx, thread: &ThreadRef, change: impl FnOnce(&m
     proactive::chose(app, thread);
     let toggled = apply(app, tx, thread, change);
     // The halves of a split view share one panel. Closed, it must not uncover another.
-    if let Some(other) = other_half(app, thread).filter(|_| toggled) {
-        apply(app, tx, &other, Tabs::hide);
+    if toggled && other_half(app, thread).is_some() {
+        let all = Split::others(app).cloned().chain(t3_composer::current(app));
+        for other in all.filter(|it| it != thread).collect::<Vec<_>>() {
+            apply(app, tx, &other, Tabs::hide);
+        }
     }
 }
 

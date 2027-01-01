@@ -7,7 +7,7 @@ use t3_core::{App, ThreadRef};
 use t3_prefs::{keys, t, t_in};
 use t3_ui::{Icon, font, icon, outline_badge};
 
-use crate::choice::{Situation, State, ask_mode_limits, pick_model, pick_options};
+use crate::choice::{Situation, State, ask_mode_limits, pick_options, pick_with};
 use crate::effort::{self, Summary};
 use crate::mark::Mark;
 use crate::options::{Bars, Speed};
@@ -20,15 +20,21 @@ fn key(thread: &ThreadRef) -> String {
     format!("model-picker:{}:{}", thread.environment, thread.thread)
 }
 
-fn with_subject<R>(thread: &ThreadRef, now: &Situation, then: impl FnOnce(&Subject) -> R) -> R {
+fn with_subject<R>(
+    app: &App,
+    thread: &ThreadRef,
+    now: &Situation,
+    then: impl FnOnce(&Subject) -> R,
+) -> R {
     let of = thread.clone();
     let change: OnChange = Rc::new(move |app: &mut App, tx: &mut Tx, change| match change {
-        Change::Model { instance, model, more } => {
-            pick_model(app, tx, &of, &instance, &model, more);
+        Change::Model { instance, model, more, set, is_effort } => {
+            pick_with(app, tx, &of, &instance, &model, more, &set, is_effort);
             ask_mode_limits(app, &of);
         }
         Change::Options { options, is_effort } => pick_options(app, tx, &of, options, is_effort),
     });
+    let saved = |instance: &str, model: &str| now.saved_options(app, instance, model);
     then(&Subject {
         key: &key(thread),
         environment: &thread.environment,
@@ -38,18 +44,19 @@ fn with_subject<R>(thread: &ThreadRef, now: &Situation, then: impl FnOnce(&Subje
         several: now.several(),
         ultrathink: now.ultrathink,
         keep_hidden: now.has_started,
+        saved: &saved,
         change,
     })
 }
 
 pub fn view(app: &App, thread: &ThreadRef) -> El {
-    if app.route == t3_core::Route::Home && t3_core::ChatPane::Side.thread(app) != Some(thread) {
+    if app.route == t3_core::Route::Home && !t3_core::ChatPane::is_side(app, thread) {
         app.get::<State>().picker.thread.replace(Some(thread.clone()));
     }
     let now = Situation::of(app, thread);
     let key = key(thread);
     let anchor = format!("{key}-trigger");
-    let trigger = with_subject(thread, &now, |subject| {
+    let trigger = with_subject(app, thread, &now, |subject| {
         picker::popup(app, subject, &anchor, || Some(permissions::menu(app, thread, &now)));
         model_button(app, thread, subject, &now)
     });

@@ -78,9 +78,13 @@ pub(crate) fn interrupted(
         .child(text(label.clone()).font(line::TEXT).color(c.text_muted).group_color(c.text))
         .children(reason.map(|reason| line::prose(reason, c.text_faint)))
         .children(stopped_by.map(|by| thread_link(app, &item.id, thread, by)));
-    Line::new(format!("stop-{}", item.id), line::mark(app, Icon::CircleStop), content, label)
-        .end_opt(retry(app, thread, item))
-        .build(app)
+    let mut line =
+        Line::new(format!("stop-{}", item.id), line::mark(app, Icon::CircleStop), content, label)
+            .end_opt(retry(app, thread, item));
+    if let Some(on) = crate::go_on::buttons(app, thread, item.run_id.as_ref(), vec![]) {
+        line = line.below(on.py(4.0));
+    }
+    line.build(app)
 }
 
 /// The thread whose agent stopped the run, when no person did.

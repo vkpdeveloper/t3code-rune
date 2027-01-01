@@ -318,7 +318,7 @@ mod tests {
     fn words_go_to_the_picked_ones_and_stay_with_the_last_when_all_are_let_go() {
         let [a, b] = ["a", "b"].map(thread);
         let mut state = Overview { marked: Some(a.clone()), ..Overview::default() };
-        assert_eq!(state.targets(), [a.clone()]);
+        assert_eq!(state.targets(), std::slice::from_ref(&a));
         state.line_mut(&a).insert("hello");
         state.toggle(&a);
         state.toggle(&b);

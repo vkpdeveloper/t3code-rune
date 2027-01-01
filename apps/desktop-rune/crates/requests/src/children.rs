@@ -2,8 +2,11 @@
 
 use std::collections::HashSet;
 
+use rune::{El, col};
 use t3_core::{App, ThreadRef};
 use t3_store::{Store, Thread, ThreadStatus};
+
+use crate::{approval, item_card, question, state};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaitingChild {
@@ -12,6 +15,20 @@ pub struct WaitingChild {
     pub side_chat: bool,
     /// It waits for an approval, else for an answer.
     pub approval: bool,
+}
+
+/// All that a helper waits for, with what answers it, for a list that names the helper itself. None
+/// until its conversation is here: it has to be open, see [`t3_store::open_thread`].
+pub fn helper_requests(app: &App, helper: &ThreadRef, room: f32) -> Option<El> {
+    let detail = app.get::<Store>().detail(helper)?;
+    let approvals = detail.pending_requests();
+    let mut parts: Vec<El> =
+        approvals.iter().filter_map(|pending| approval::brief(app, helper, pending)).collect();
+    let questions = detail.pending_questions();
+    parts.extend(questions.first().map(|it| question::brief(app, helper, it, room)));
+    let items = state::waiting_items(detail);
+    parts.extend(items.iter().filter_map(|item| item_card(app, helper, item)));
+    (!parts.is_empty()).then(|| col().w_full().gap(12.0).children(parts))
 }
 
 /// Every thread at any depth below this one that waits for the person, the nearest first. Tasks

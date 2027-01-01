@@ -1,5 +1,7 @@
 //! One shortcut's row, and the row that writes a new one.
 
+use std::collections::BTreeSet;
+
 use rune::{El, KeyEvent, Tx, col, row, text};
 use t3_core::App;
 use t3_prefs::{keys, t_in};
@@ -105,11 +107,14 @@ fn pill(app: &App, row_of: &Row, label: &str) -> El {
         .on_press(move |app: &mut App, tx: &mut Tx| start_recording(app, tx, &id))
 }
 
-fn conflict_mark(app: &App, id: &str, draft: &Draft) -> Option<El> {
+fn conflict_mark(app: &App, id: &str, here: bool, draft: &Draft) -> Option<El> {
     let rows = &app.get::<Keybindings>().rows;
-    let label = |command: &str| format!("\"{}\"", keys::command_label(app, command));
-    let clashes = rows::conflicts(rows, id, draft.chord, draft.when.as_ref(), label);
-    let said = match clashes.as_slice() {
+    let clashes = rows::conflicts(rows, id, here, draft.chord, draft.when.as_ref());
+    let names: BTreeSet<_> = clashes
+        .iter()
+        .map(|row| format!("\"{}\"", keys::command_label(app, &row.command)))
+        .collect();
+    let said = match Vec::from_iter(names).as_slice() {
         [] => return None,
         [command] => t(app, "Conflicts with {command}.", &[("command", command)]),
         commands => {
@@ -123,7 +128,21 @@ fn conflict_mark(app: &App, id: &str, draft: &Draft) -> Option<El> {
             t(app, line, &[("commands", &named)])
         }
     };
-    let rule = "The most recent matching binding wins when both conditions can apply.";
+    let changed = |chord| !rows::is_default(rows, id, chord, draft.when.as_ref());
+    let wins = here && draft.chord.is_some_and(changed)
+        || clashes.iter().any(|row| row.here && row.source != Source::Default);
+    let rule = if wins {
+        Some("The shortcut kept on this computer wins when both conditions can apply.")
+    } else if here || clashes.iter().any(|row| row.here) {
+        // Which one wins depends on the command.
+        None
+    } else {
+        Some("The most recent matching binding wins when both conditions can apply.")
+    };
+    let help = match rule {
+        Some(rule) => format!("{said} {}", t(app, rule, &[])),
+        None => said.clone(),
+    };
     let mark = icon(Icon::TriangleAlert, 14.0).color(app.colors.attention);
     Some(
         row()
@@ -131,8 +150,8 @@ fn conflict_mark(app: &App, id: &str, draft: &Draft) -> Option<El> {
             .focusable(true)
             .radius(4.0)
             .focus_ring(1.5, 1.0, app.colors.focus)
-            .label(said.clone())
-            .help(format!("{said} {}", t(app, rule, &[])))
+            .label(said)
+            .help(help)
             .child(mark),
     )
 }
@@ -217,8 +236,9 @@ pub fn build(app: &App, row_of: &Row, label: String) -> El {
     let recording = keybindings.recording.as_deref() == Some(id);
 
     let badge = (row_of.source != Source::Default).then(|| {
-        let label = t_in(app, "keybinding source badge", row_of.source.label(), &[]);
-        outline_badge(app, label)
+        // The others are on the server, for every device that uses it.
+        let label = if row_of.here { "On this computer" } else { row_of.source.label() };
+        outline_badge(app, t_in(app, "keybinding source badge", label, &[]))
     });
     let title = row()
         .gap(8.0)
@@ -239,7 +259,7 @@ pub fn build(app: &App, row_of: &Row, label: String) -> El {
     } else {
         pill(app, row_of, &label)
     };
-    let mut parts: Vec<El> = conflict_mark(app, id, draft)
+    let mut parts: Vec<El> = conflict_mark(app, id, row_of.here, draft)
         .into_iter()
         .chain(actions(app, row_of, &label, &key))
         .chain(dirty.then(|| save_button(app, id, draft.chord.is_none())))
@@ -276,13 +296,14 @@ pub fn adding(app: &App) -> El {
         .tooltip(t(app, "Cancel", &[]))
         .on_press(stop_adding)
         .build(app);
+    let here = command.as_deref().is_some_and(|command| keys::is_kept_here(app, command));
     let missing = command.is_none() || draft.chord.is_none();
     let control = row()
         .gap(8.0)
         .items_center()
         .flex_wrap()
         .child(commands(app, command.as_deref()))
-        .children(conflict_mark(app, NEW, draft))
+        .children(conflict_mark(app, NEW, here, draft))
         .child(field(app, NEW, draft, keys))
         .child(save_button(app, NEW, missing))
         .child(cancel);

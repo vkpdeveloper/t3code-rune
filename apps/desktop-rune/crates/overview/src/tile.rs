@@ -233,7 +233,8 @@ fn now(app: &App, thread: &ThreadRef) -> El {
     // Nothing follows a thread that waits for its helpers, but the list says what it waits for.
     let waits = || {
         let facts = t3_sidebar_row::facts(app, thread)?;
-        (facts.status == ThreadStatus::Waiting).then(|| facts.news()).flatten()
+        let waits = facts.status == ThreadStatus::Waiting;
+        waits.then(|| facts.news(app, thread)).flatten().map(|news| news.text)
     };
     let step = step.or_else(|| waits().map(|words| (words, c.text_muted)));
     let step = step.map(|(words, color)| {

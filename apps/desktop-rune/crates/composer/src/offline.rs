@@ -1,13 +1,18 @@
-//! The notice over the message box while the thread's machine is out of reach.
+//! The row on the message box while the thread's machine is out of reach.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, Tx, text};
 use t3_backend::{ConnectionInfo, ConnectionKind, FailureKind, Phase};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, EnvironmentId, Route, ThreadRef, intent};
 use t3_prefs::{now_ms, server, t};
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon};
+use t3_ui::{Icon, Tone, font};
+
+use crate::send::{self, Stuck};
+
+pub(crate) const ROW: &str = "offline";
 
 /// A connection that comes back this quickly is not worth a word.
 const GRACE: i64 = 2_000;
@@ -149,9 +154,16 @@ fn find(app: &App, environment: &EnvironmentId) -> Option<Lost> {
     })
 }
 
-pub(crate) fn banner(app: &App, cx: &Cx<App>, thread: &ThreadRef) -> Option<El> {
+pub(crate) fn item(app: &App, cx: &Cx<App>, thread: &ThreadRef) -> Option<Item> {
     let environment = &thread.environment;
-    let lost = find(app, environment)?;
+    let held = send::stuck(app, thread).is_some_and(|it| matches!(it, Stuck::Offline(_)))
+        && send::is_offline(app, thread);
+    let Some(lost) = find(app, environment) else {
+        // Nobody knows the machine any more, but the message still waits for it.
+        let title = t(app, "Not connected: message not sent", &[]);
+        return held
+            .then(|| Item::new(ROW, Order::Stops, Icon::WifiOff, title).tone(Tone::Warning));
+    };
     let since = app.get::<Since>();
     let since = since.lost.get(environment).copied().unwrap_or(since.started);
     let held_for = |wait: i64| {
@@ -162,59 +174,36 @@ pub(crate) fn banner(app: &App, cx: &Cx<App>, thread: &ThreadRef) -> Option<El> 
         is_over
     };
     let is_updating = t3_server_updates::is_running(app, environment);
-    if lost.away == Away::Reconnecting && (is_updating || !held_for(GRACE)) {
+    if lost.away == Away::Reconnecting && !held && (is_updating || !held_for(GRACE)) {
         return None;
     }
-    let c = &app.colors;
-    let title = text(lost.away.title(app, &lost.machine)).font(font::ROW).color(c.text).wrap();
-    let reason = lost.reason.as_ref().map(|reason| {
-        text(reason.clone())
-            .font(font::SMALL)
-            .color(c.text_muted)
-            .wrap()
-            .max_lines(3)
-            .help_when_truncated(reason.clone())
-    });
-    let button = |label: &str, key: &str| {
-        Button::new(t(app, label, &[])).key(key).kind(ButtonKind::Ghost).size(ButtonSize::Sm)
+    let title = lost.away.title(app, &lost.machine);
+    let short = title.clone();
+    let title = if held { t!(app, "Not sent, {reason}", reason = title.as_str()) } else { title };
+    let mut item = Item::new(ROW, Order::Stops, Icon::WifiOff, title)
+        .short(short)
+        .tone(if lost.has_failed { Tone::Error } else { Tone::Warning });
+    if held {
+        item = item.detail(t(app, "It goes by itself when the machine is back.", &[]));
+    }
+    item = match lost.reason {
+        Some(reason) if held || lost.has_failed => item
+            .body(text(reason).font(font::SMALL).color(app.colors.text_muted).wrap().max_lines(3)),
+        Some(reason) => item.detail(reason),
+        None => item,
     };
     // The button that tries again stays last, so that this one never slides under the pointer.
-    let let_go = (lost.is_foreign && held_for(LONG)).then(|| {
-        let (way, environment) = (lost.way.clone(), environment.clone());
-        let button = button("Disconnect server", "offline-disconnect");
-        let help = "Hide this server's threads. Switch it on again in Environments.";
-        let button = match way {
-            Way::Backend(_) => button.tooltip(t(app, help, &[])),
-            Way::Connect => button,
-        };
-        let machine = lost.machine.clone();
-        button.on_press(move |app, tx| disconnect(app, tx, &way, &environment, &machine)).build(app)
-    });
+    if lost.is_foreign && held_for(LONG) {
+        let (way, id, machine) = (lost.way.clone(), environment.clone(), lost.machine.clone());
+        let let_go = move |app: &mut App, tx: &mut Tx| disconnect(app, tx, &way, &id, &machine);
+        item = item.action(Action::new(t(app, "Disconnect server", &[]), let_go).no_number());
+    }
     let (away, way, id) = (lost.away, lost.way, environment.clone());
-    let retry = button(away.retry(), "offline-retry")
-        .disabled(lost.is_trying)
-        .on_press(move |app, tx| retry(app, tx, away, &way, &id))
-        .build(app);
-    let key = format!("offline-{}-{}", environment, thread.thread);
-    let narrow = cx.layout_size(&key).is_some_and(|[width, _]| width < 480.0);
-    let mark = icon(Icon::WifiOff, 16.0).color(if lost.has_failed { c.error } else { c.attention });
-    let lines = col().grow(1.0).w(0.0).child(title).children(reason);
-    let ends = row().gap(4.0).items_center().children(let_go).child(retry);
-    let words = row().w_full().gap(8.0).items_center().child(mark).child(lines);
-    let (words, below) =
-        if narrow { (words, Some(ends.w_full().justify_end())) } else { (words.child(ends), None) };
-    Some(
-        col()
-            .key(key)
-            .w_full()
-            .pl(16.0)
-            .pr(8.0)
-            .py(8.0)
-            .gap(4.0)
-            .role("alert")
-            .child(words)
-            .children(below),
-    )
+    let again = Action::new(t(app, away.retry(), &[]), move |app, tx| {
+        retry(app, tx, away, &way, &id);
+    });
+    let trying = lost.is_trying.then(|| t(app, "Connecting\u{2026}", &[]));
+    Some(item.action(again.main().disabled_because(trying)))
 }
 
 fn retry(app: &mut App, tx: &mut Tx, away: Away, way: &Way, environment: &EnvironmentId) {

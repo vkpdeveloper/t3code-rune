@@ -32,6 +32,7 @@ t3-timeline = { path = "../timeline" }
 t3-ui = { path = "../ui" }
 
 [dev-dependencies]
+t3-activity = { path = "../activity" }
 t3-attachments = { path = "../attachments" }
 t3-composer-menus = { path = "../composer-menus" }
 t3-machines = { path = "../machines" }
