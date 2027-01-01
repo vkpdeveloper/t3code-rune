@@ -138,7 +138,12 @@ pub const IN_SHELLS: &[(Rule, &[(&str, &str)])] = &[
 
 /// Commands only this app has. A server never lists them, and a rule it does list for the same keys
 /// wins.
-pub const RUNE: &[Rule] = &[("mod+shift+i", "thread.nextWaiting", "")];
+pub const RUNE: &[Rule] = &[
+    ("mod+shift+i", "thread.nextWaiting", ""),
+    ("mod+alt+i", "agents.answerAll", ""),
+    ("mod+alt+arrowup", "agents.overview", ""),
+    ("mod+alt+f", "tabs.fillPane", "threadTabs"),
+];
 
 /// For the tabs above the conversation, which only this app has. They count in the main
 /// window, after server defaults but before assigned recent-thread shortcuts.

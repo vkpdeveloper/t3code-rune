@@ -25,6 +25,7 @@ const PITCH: f32 = 34.0;
 const HEADING_PITCH: f32 = 48.0;
 const LIMIT_SIZE: f32 = 24.0;
 
+#[allow(clippy::large_enum_variant, reason = "nearly every row is a model")]
 pub enum Row {
     Model(ModelRow),
     Heading(Heading),

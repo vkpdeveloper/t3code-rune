@@ -48,6 +48,7 @@ fn register(app: &mut App) {
     // The sidebar opens the last thread during registration, including offline.
     t3_store::keep_on_disk(app, t3_prefs::state_dir().join("rune-threads"));
     t3_ui::register(app);
+    t3_composer_layer::register(app);
     t3_backend::register(app);
     t3_server_updates::register(app);
     t3_port_forward::register(app);
@@ -83,6 +84,11 @@ fn register(app: &mut App) {
     t3_right_panel::register(app);
     app.fill(Slot::Overlay("modal"), modal);
     t3_palette::register(app);
+    t3_activity::register(app);
+    t3_handoff::register(app);
+    t3_answer_all::register(app);
+    t3_overview::register(app);
+    t3_time_map::register(app);
     t3_pr_list::register(app);
     t3_pr_code::register(app);
     t3_pr_detail::register(app);
@@ -179,7 +185,11 @@ fn window(app: &App, cx: &mut Cx<App>) -> El {
     if cfg!(windows) && strip.is_some() {
         cx.titlebar_height(t3_thread_tabs::HEIGHT * t3_desktop::scale(app));
     }
-    let window = window.child(main.children(strip).child(page));
+    let under_tabs = strip.is_some();
+    // The page stays as it is below the stack, and only takes no input meanwhile.
+    let page = if t3_answer_all::is_open(app) { page.inert() } else { page };
+    let stack = t3_answer_all::stack(app, under_tabs);
+    let window = window.child(main.children(strip).child(page).children(stack));
     app.compose(el().w_full().h_full().child(window), cx)
 }
 

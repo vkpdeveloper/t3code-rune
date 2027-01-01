@@ -13,6 +13,7 @@ t3-branch = { path = "../branch" }
 t3-sidebar-chrome = { path = "../sidebar-chrome" }
 t3-terminal = { path = "../terminal" }
 t3-core = { path = "../core" }
+t3-composer-layer = { path = "../composer-layer" }
 t3-images = { path = "../images" }
 t3-store = { path = "../store" }
 t3-ui = { path = "../ui" }

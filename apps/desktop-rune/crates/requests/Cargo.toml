@@ -14,6 +14,7 @@ ureq = { version = "3", features = ["json"] }
 t3-attachments = { path = "../attachments" }
 t3-composer-menus = { path = "../composer-menus" }
 t3-core = { path = "../core" }
+t3-composer-layer = { path = "../composer-layer" }
 t3-cloud = { path = "../cloud" }
 t3-settings-connections = { path = "../settings-connections" }
 t3-store = { path = "../store" }
