@@ -15,7 +15,6 @@ use t3_store::{GuestShare, Store};
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, font, icon, toast};
 
 pub use dialog::open;
-pub use waiting::{is_waiting, waiting};
 
 #[derive(Default)]
 struct Guests {
@@ -28,6 +27,7 @@ struct Guests {
 
 pub fn register(app: &mut App) {
     app.insert(Guests::default());
+    t3_composer_layer::provide(app, waiting::rows);
     app.on::<ShareWithGuest>(|app, tx, thread| dialog::open(app, tx, &thread.0));
     app.fill(Slot::Overlay("guest-share"), |app, _| {
         dialog::build(app);

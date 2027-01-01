@@ -234,8 +234,8 @@ pub(crate) fn card(
         .children(body)
 }
 
-/// A card for something that waits on the person.
-pub(crate) fn sheet(app: &App, key: impl IntoMemoKey, glyph: Icon, title: &str, body: El) -> El {
-    let named = text(title).wrap().shrink();
-    card(app, key, glyph, named, title, None, Some(body.pb(4.0)))
+/// Why an answer did not go through, in a row on the message box.
+pub(crate) fn failed(app: &App, why: &str) -> El {
+    let why = text(why.to_owned()).key("failed").font(font::SMALL).color(app.colors.error);
+    why.wrap().role("alert")
 }

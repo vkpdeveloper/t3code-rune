@@ -12,6 +12,7 @@ serde_json = { workspace = true }
 t3-composer = { path = "../composer" }
 t3-core = { path = "../core" }
 t3-composer-layer = { path = "../composer-layer" }
+t3-desktop = { path = "../desktop" }
 t3-settings-appearance = { path = "../settings-appearance" }
 t3-settings-system = { path = "../settings-system" }
 t3-store = { path = "../store" }
@@ -23,6 +24,7 @@ t3-time-map = { path = "../time-map" }
 t3-timeline-user = { path = "../timeline-user" }
 t3-timeline-cards = { path = "../timeline-cards" }
 t3-guest-share = { path = "../guest-share" }
+t3-handoff = { path = "../handoff" }
 t3-model-picker = { path = "../model-picker" }
 t3-settings-connections = { path = "../settings-connections" }
 t3-settings-providers = { path = "../settings-providers" }

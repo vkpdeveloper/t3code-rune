@@ -55,6 +55,7 @@ fn register(app: &mut App) {
     t3_markdown::register(app);
     t3_sidebar_row::register(app);
     t3_sidebar_chrome::register(app);
+    t3_profiles::register(app);
     // Before the sidebar, whose next thread is only wanted when no tab is left.
     t3_thread_tabs::register(app);
     t3_sidebar::register(app);
@@ -119,6 +120,7 @@ fn connect(app: &mut App) {
     if t3_native::MAC {
         web_links::register(app);
     }
+    t3_composer_layer::provide(app, t3_timeline::rows);
     app.on::<t3_desktop::Quitting>(|app, _, _| t3_store::flush(app));
     app.on::<t3_backend::Removed>(|app, tx, removed| {
         t3_store::forget_environment(app, tx, &removed.0);

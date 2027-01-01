@@ -99,6 +99,67 @@ pub(crate) fn preview(body: &str) -> String {
     shown.join("\n")
 }
 
+/// The steps of a plan that numbers them, in a few words each: its numbered headings, or else its
+/// longest numbered list. Empty for a plan without numbers.
+pub(crate) fn steps(markdown: &str) -> Vec<String> {
+    let (mut headings, mut lists) = (Vec::new(), Vec::<Vec<String>>::new());
+    let (mut fenced, mut last) = (false, 0);
+    for line in markdown.lines() {
+        if is_fence(line) {
+            fenced = !fenced;
+        }
+        // Four spaces in, a number belongs to the step above it.
+        if fenced || line.starts_with("   ") || line.starts_with('\t') {
+            continue;
+        }
+        if let Some(heading) = atx(line) {
+            headings.extend(numbered_heading(heading).map(short));
+        } else if let Some((number, step)) = numbered(line.trim_start()) {
+            // Markdown also counts a list whose every item says 1.
+            let goes_on = number == last + 1 || number == last && number == 1;
+            match lists.last_mut().filter(|_| goes_on && last > 0) {
+                Some(list) => list.push(short(step)),
+                None => lists.push(vec![short(step)]),
+            }
+            last = number;
+        }
+    }
+    let most = lists.iter().map(Vec::len).max().unwrap_or_default();
+    let list = lists.into_iter().find(|list| list.len() == most).unwrap_or_default();
+    let steps = if headings.len() > 1 { headings } else { list };
+    if steps.len() > 1 { steps } else { Vec::new() }
+}
+
+/// `1. Words` or `1) Words`.
+fn numbered(line: &str) -> Option<(u32, &str)> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let number = line[..digits].parse().ok()?;
+    let step = line[digits..].strip_prefix(['.', ')'])?;
+    let step = step.strip_prefix([' ', '\t'])?.trim();
+    (!step.is_empty()).then_some((number, step))
+}
+
+/// `1. Words`, `Step 1: Words` or `Phase 1 - Words`.
+fn numbered_heading(heading: &str) -> Option<&str> {
+    if let Some((_, step)) = numbered(heading) {
+        return Some(step);
+    }
+    let (word, rest) = heading.split_once(' ')?;
+    if !["step", "phase"].iter().any(|known| word.eq_ignore_ascii_case(known)) {
+        return None;
+    }
+    let named = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let step = named.trim_start_matches([':', '.', ')', '-', '\u{2013}', '\u{2014}', ' ']);
+    (named.len() < rest.len() && !step.is_empty()).then_some(step)
+}
+
+/// The bold words a step begins with are its name, and what follows explains it.
+fn short(step: &str) -> String {
+    let name = step.strip_prefix("**").and_then(|rest| rest.split_once("**"));
+    let name = name.map_or(step, |(name, _)| name);
+    crate::text::plain(name).trim().trim_end_matches(['.', ':']).to_owned()
+}
+
 /// What is copied, downloaded and saved.
 pub(crate) fn export(markdown: &str) -> String {
     format!("{}\n", markdown.trim_end())
@@ -163,6 +224,16 @@ mod tests {
         let preview = preview(&body);
         assert!(preview.ends_with("line\n```\n\n..."), "{preview}");
         assert_eq!(super::preview("one\n\ntwo"), "one\n\ntwo");
+    }
+
+    #[test]
+    fn steps_are_the_numbers_of_the_plan_in_short() {
+        let list = "# Plan\n\n1. **Stop the timer.** Listen for `sleep`.\n   1. not this\n\n   ```\n1. nor this\n   ```\n2. Start [again](a.md):\n\n## Risks\n\n1. One\n";
+        assert_eq!(steps(list), ["Stop the timer", "Start again"]);
+        assert_eq!(steps("1. One\n1. Two\n1. Three"), ["One", "Two", "Three"]);
+        let headings = "## Phase 1: Read\n1. a\n2. b\n3. c\n## Phase 2 - Write\n1. d\n";
+        assert_eq!(steps(headings), ["Read", "Write"]);
+        assert!(steps("# Plan\n\n- one\n- two\n\nIn 2026. Then\n1. alone").is_empty());
     }
 
     #[test]
