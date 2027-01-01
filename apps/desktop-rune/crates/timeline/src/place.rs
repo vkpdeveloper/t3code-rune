@@ -11,7 +11,7 @@ use t3_core::{App, ChatPane, Route, Split, ThreadRef};
 use t3_prefs::client;
 use t3_store::{DetailState, Store};
 
-use crate::derive::{Key, Row};
+use crate::derive::{Key, Row, RowKind};
 use crate::state::{Goal, Laid, Place, Timeline, Turn, laid, row_key, rows_key, viewport_key};
 
 /// Space above a message that a jump puts at the top.
@@ -222,6 +222,19 @@ pub fn reveal(
     timeline.passage = None;
     if let Some(laid) = laid(app, thread) {
         seek(app, tx, thread, &laid);
+    }
+}
+
+/// Marks one step, also within the group that holds it, instead of the whole row.
+pub fn point_out(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: &str) {
+    let Some(laid) = laid(app, thread) else { return };
+    let group = laid.rows.iter().find_map(|row| match &row.kind {
+        RowKind::Group { items, .. } if row.shows(item) => items.first(),
+        _ => None,
+    });
+    if group.is_some() {
+        ChatPane::of(app, thread).get_mut::<Timeline>(app).marked = None;
+        t3_timeline_work::point_out(app, tx, thread, item, group);
     }
 }
 

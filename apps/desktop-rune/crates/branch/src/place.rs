@@ -126,7 +126,7 @@ impl<'a> Place<'a> {
     }
 }
 
-pub(crate) fn machine_label(app: &App, environment: &str) -> String {
+pub fn machine_label(app: &App, environment: &str) -> String {
     let label = app.environments.get(environment).map_or(environment, |it| it.label.trim());
     if matches!(label.to_lowercase().as_str(), "" | "local" | "local environment") {
         return t(app, "This device", &[]);

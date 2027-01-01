@@ -21,7 +21,7 @@ use rune::Tx;
 use t3_core::intent::Navigate;
 use t3_core::{App, Slot, ThreadRef};
 use t3_prefs::client::ClientSettingsChanged;
-use t3_sidebar_row::{Leaving, SelectThread, SelectionMenu};
+use t3_sidebar_row::{Leaving, LiveLine, SelectThread, SelectionMenu};
 use t3_store::ShellChanged;
 use t3_thread_find::search::ThreadMenu;
 
@@ -39,11 +39,13 @@ pub fn register(app: &mut App) {
     app.insert(sidebar);
     app.insert(t3_sidebar_row::SweepAction(sweep::drag));
     app.insert(t3_sidebar_row::WatchWithBot(t3_bots::watch_item));
+    app.insert(t3_sidebar_row::Live(live_line));
     app.fill(Slot::Sidebar, view::sidebar);
     app.on::<Navigate>(|app, tx, Navigate(route)| navigate::on_navigate(app, tx, route));
     app.on::<ShellChanged>(|app, tx, ShellChanged(environment)| {
         state::on_shell_changed(app, tx, environment);
     });
+    app.on::<t3_activity::LineChanged>(|app, tx, _| state::on_line_changed(app, tx));
     app.on::<ClientSettingsChanged>(|app, tx, _| {
         app.get_mut::<Sidebar>().touch();
         tx.animated();
@@ -65,6 +67,19 @@ pub fn register(app: &mut App) {
     app.command("thread.previous", |app, tx| navigate::move_by(app, tx, false));
     app.command("thread.next", |app, tx| navigate::move_by(app, tx, true));
     app.command("thread.nextWaiting", navigate::go_to_waiting);
+}
+
+fn live_line<'a>(app: &'a App, thread: &ThreadRef) -> Option<LiveLine<'a>> {
+    match t3_activity::line(app, thread) {
+        Some(line) => Some(match line.kind {
+            t3_activity::Kind::Asks => LiveLine::Asks(&line.text),
+            t3_activity::Kind::Works => LiveLine::Works(&line.text),
+        }),
+        None => match t3_activity::outcome(app, thread)? {
+            outcome if outcome.files > 0 => Some(LiveLine::Changed(outcome.files)),
+            outcome => outcome.words.as_deref().map(LiveLine::Said),
+        },
+    }
 }
 
 /// The last conversation, until the sidebar confirms it or the user goes elsewhere.

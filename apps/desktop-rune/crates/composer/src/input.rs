@@ -88,6 +88,7 @@ pub(crate) fn changed(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     let draft = composer.draft_mut(thread);
     draft.preview = None;
     draft.error = None;
+    draft.stuck = None;
     let text = draft.edit.text.to_string();
     let caret = draft.edit.range().1;
     saved::touch(app, thread);
@@ -249,7 +250,9 @@ pub(crate) fn key(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEve
     }
     let composer = app.get_mut::<Composer>();
     if event.key == Key::Escape
-        && (composer.held.remove(thread).is_some() || composer.finding.remove(thread).is_some())
+        && (composer.held.remove(thread).is_some()
+            || composer.finding.remove(thread).is_some()
+            || composer.draft_mut(thread).stuck.take().is_some())
     {
         tx.animated();
         return true;
@@ -258,6 +261,20 @@ pub(crate) fn key(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEve
         return true;
     }
     if suggestion::key(app, tx, thread, event) {
+        return true;
+    }
+    if let Key::Text(typed) = &event.key
+        && let Ok(number @ 1..=9) = typed.parse::<usize>()
+        && !(event.mods.cmd || event.mods.alt || event.mods.ctrl)
+        && crate::is_empty(app, thread)
+        && t3_composer_layer::press(app, tx, thread, number)
+    {
+        return true;
+    }
+    if event.key == Key::Escape
+        && crate::is_empty(app, thread)
+        && t3_composer_layer::fold(app, tx, thread)
+    {
         return true;
     }
     if event.key == Key::Escape && crate::chips::close(app, tx, thread) {
@@ -346,6 +363,7 @@ pub(crate) fn paste(
     } else if let Some(rest) = keys.intercept(content.text()) {
         composer.held.remove(thread);
         composer.finding.remove(thread);
+        composer.draft_mut(thread).stuck = None;
         if !rest.is_empty() || start != end {
             replace(app, tx, thread, start..end, &rest);
         }

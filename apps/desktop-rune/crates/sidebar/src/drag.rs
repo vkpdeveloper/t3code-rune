@@ -14,10 +14,13 @@ use crate::{order, select};
 /// Pointer travel that turns a press into a drag.
 const START: f32 = 6.0;
 
+/// A thread on its way and where the pointer has it.
+pub type Carried<'a> = (&'a ThreadRef, [f32; 2]);
+
 /// Supplied by the tabs, which show a thread dropped on the page beside the open one.
 pub struct PageDrop {
     /// Hears where a dragged thread is, or None once it is let go. True while it is over the page.
-    pub hold: fn(&mut App, Option<(&ThreadRef, [f32; 2])>) -> bool,
+    pub hold: fn(&mut App, Option<Carried>) -> bool,
     pub drop: fn(&mut App, &mut Tx, &ThreadRef, [f32; 2]),
 }
 

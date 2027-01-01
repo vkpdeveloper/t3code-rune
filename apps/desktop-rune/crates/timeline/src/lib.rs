@@ -58,6 +58,10 @@ pub fn register(app: &mut App) {
         }
     });
     app.on::<RevealItem>(|app, tx, it| place::reveal(app, tx, &it.thread, &it.item, None));
+    app.on::<t3_time_map::GoToStep>(|app, tx, it| {
+        place::reveal(app, tx, &it.thread, &it.item, None);
+        place::point_out(app, tx, &it.thread, &it.item);
+    });
     // Navigation from a pop-out is asynchronous. Do both steps in the destination
     // window so the reveal cannot run against the outgoing timeline.
     struct Jump(Option<std::sync::Arc<str>>, t3_core::citation::Citation);

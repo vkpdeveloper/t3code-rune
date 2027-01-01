@@ -23,6 +23,7 @@ mod input;
 mod limits;
 mod markdown;
 pub mod notes;
+mod notices;
 mod offline;
 mod queued;
 mod reply;
@@ -157,6 +158,7 @@ pub fn register(app: &mut App) {
     }));
     app.insert_per_window::<EditorMotion>();
     app.fill(Slot::Composer, view::composer);
+    t3_composer_layer::provide(app, notices::rows);
     t3_branch::keep_machine_while(app, keeps_machine);
     t3_branch::keep_project_while(app, keeps_project);
     citation::register(app);
@@ -168,6 +170,7 @@ pub fn register(app: &mut App) {
     input::register(app);
     workspace::register(app);
     offline::register(app);
+    send::register(app);
     stop::register(app);
     suggestion::register(app);
     app.on::<intent::ComposeTask>(|app, tx, draft| {
