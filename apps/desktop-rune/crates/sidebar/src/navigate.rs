@@ -115,8 +115,12 @@ pub fn on_navigate(app: &mut App, tx: &mut Tx, route: &Route) {
     if present {
         visit(app, tx, &thread, true, None, quiet);
     }
+    // Another profile comes back scrolled as it was left.
+    if t3_profiles::is_changing(app) {
+        return;
+    }
     // Pressing a row it already shows moves nothing; one further away scrolls into view.
-    tx.scroll_into_view_in(state::LIST, thread_key(&thread, settled));
+    tx.scroll_into_view_in(crate::pager::here(app), thread_key(&thread, settled));
 }
 
 /// Keeps the open thread read as it finishes, and leaves it when it is deleted.
@@ -203,7 +207,7 @@ pub fn waiting_threads(app: &App) -> Vec<ThreadRef> {
     let mut waiting: Vec<(Timestamp, ThreadRef)> = connected
         .flat_map(|(environment, shell)| {
             let waits = shell.threads().filter(move |thread| {
-                state::is_shown(store, thread) && shell.status(thread).needs_user()
+                t3_sidebar_row::has_row(store, thread) && shell.status(thread).needs_user()
             });
             waits.map(move |thread| {
                 let id = ThreadRef { environment: environment.clone(), thread: thread.id.clone() };
@@ -218,7 +222,7 @@ pub fn waiting_threads(app: &App) -> Vec<ThreadRef> {
 
 /// Goes round the threads that wait for the person, on from the one they are in.
 pub fn go_to_waiting(app: &mut App, tx: &mut Tx) {
-    let other_half = Split::thread(app).filter(|_| ChatPane::focused(tx) == ChatPane::Side);
+    let other_half = Split::in_pane(app, ChatPane::focused(tx));
     let here = other_half.or_else(|| open_thread_of(app)).cloned();
     let waiting = waiting_threads(app);
     let at = waiting.iter().position(|thread| Some(thread) == here.as_ref());

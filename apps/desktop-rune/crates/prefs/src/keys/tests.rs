@@ -194,3 +194,163 @@ fn assigned_recent_shortcuts_take_precedence_over_window_tabs() {
         assert_eq!(chord_in(&assigned, tab, platform), None);
     }
 }
+
+/// An app with its own settings folder, holding `saved` as the shortcuts kept on this computer.
+#[cfg(not(target_os = "macos"))]
+fn app_with(name: &str, saved: Option<Value>) -> (App, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("t3-keys-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some(saved) = saved {
+        let state = json!({ own::SAVED: saved }).to_string();
+        std::fs::write(dir.join("rune-ui-state.json"), state).unwrap();
+    }
+    (open(&dir), dir)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open(dir: &std::path::Path) -> App {
+    let mut app = App::default();
+    client::register(&mut app, dir);
+    crate::ui_state::register(&mut app, dir);
+    register(&mut app);
+    when(&mut app, "threadTabs", |_, _| true);
+    app
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rule(keys: &str, command: &str, when: &str) -> Binding {
+    let when = (!when.is_empty()).then(|| When::parse(when).unwrap());
+    Binding { command: command.into(), chord: Chord::parse(keys).unwrap(), when }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn of(app: &App, command: &str) -> Vec<Binding> {
+    bindings(app).iter().filter(|rule| &*rule.command == command).cloned().collect()
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_change_kept_here_shows_at_once_survives_a_restart_and_resets() {
+    let (mut app, dir) = app_with("change", None);
+    let tx = &mut Tx::default();
+    assert_eq!(label(&app, "tabs.focusLeft").as_deref(), Some("Ctrl+Alt+←"));
+    let old = of(&app, "tabs.focusLeft").pop().unwrap();
+    let new = rule("mod+alt+j", "tabs.focusLeft", "threadTabs");
+    save(&mut app, tx, &new, Some(&old));
+    assert_eq!(label(&app, "tabs.focusLeft").as_deref(), Some("Ctrl+Alt+J"));
+    // Its other default stays.
+    assert_eq!(of(&app, "tabs.focusLeft").len(), 2);
+    crate::ui_state::flush(&app);
+    drop(app);
+
+    let mut app = open(&dir);
+    assert_eq!(label(&app, "tabs.focusLeft").as_deref(), Some("Ctrl+Alt+J"));
+    save(&mut app, tx, &old, Some(&new));
+    assert_eq!(label(&app, "tabs.focusLeft").as_deref(), Some("Ctrl+Alt+←"));
+    assert_eq!(crate::ui_state::get::<Value>(&app, own::SAVED), None);
+
+    let extra = rule("f9", "agents.answerAll", "");
+    save(&mut app, tx, &extra, None);
+    assert_eq!(of(&app, "agents.answerAll").len(), 2);
+    remove(&mut app, tx, &extra);
+    assert_eq!(label(&app, "agents.answerAll").as_deref(), Some("Ctrl+Alt+I"));
+
+    let off = rule("mod+alt+i", "agents.answerAll", "false");
+    let on = of(&app, "agents.answerAll").pop();
+    save(&mut app, tx, &off, on.as_ref());
+    assert_eq!(label(&app, "agents.answerAll"), None);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_shortcut_kept_here_wins_over_the_servers_where_its_condition_holds() {
+    let (mut app, dir) = app_with("clash", None);
+    let palette = ctrl(Key::Command('k'), false);
+    assert_eq!(command(&app, &palette).as_deref(), Some("commandPalette.toggle"));
+    let old = of(&app, "tabs.pin").pop();
+    let new = rule("mod+k", "tabs.pin", "rightPanelOpen");
+    save(&mut app, &mut Tx::default(), &new, old.as_ref());
+    assert_eq!(command(&app, &palette).as_deref(), Some("commandPalette.toggle"));
+    when(&mut app, "rightPanelOpen", |_, _| true);
+    assert_eq!(command(&app, &palette).as_deref(), Some("tabs.pin"));
+    assert!(
+        conflicts(&app, &new.chord, "tabs.pin").iter().any(|it| it.command.starts_with("comm"))
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_changed_shortcut_still_leaves_its_keys_to_a_shell() {
+    let (mut app, dir) = app_with("shell", None);
+    let old = of(&app, "tabs.new").pop().unwrap();
+    let new = Binding { chord: Chord::parse("mod+r").unwrap(), ..old.clone() };
+    save(&mut app, &mut Tx::default(), &new, Some(&old));
+    let search = ctrl(Key::Command('r'), false);
+    assert_eq!(command(&app, &search).as_deref(), Some("tabs.new"));
+    when(&mut app, "terminalFocus", |_, _| true);
+    assert_eq!(command(&app, &search), None);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn broken_saved_shortcuts_leave_the_defaults() {
+    for (name, saved) in [("text", json!("nonsense")), ("map", json!({"tabs.new": 1}))] {
+        let (app, dir) = app_with(name, Some(saved));
+        assert_eq!(label(&app, "tabs.new").as_deref(), Some("Ctrl+T"));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    let saved = json!([
+        7,
+        {"key": "mod+", "command": "tabs.new"},
+        {"key": "mod+y", "command": "tabs.close", "when": "&&"},
+        {"key": "mod+y", "command": "tabs.pin", "when": 3},
+        // The server has this one.
+        {"key": "mod+y", "command": "sidebar.toggle"},
+        {"key": "mod+y", "command": "tabs.split"},
+    ]);
+    let (mut app, dir) = app_with("rules", Some(saved));
+    for (command, keys) in [
+        ("tabs.new", "Ctrl+T"),
+        ("tabs.close", "Ctrl+W"),
+        ("tabs.pin", "Ctrl+Alt+P"),
+        ("sidebar.toggle", "Ctrl+B"),
+        ("tabs.split", "Ctrl+Y"),
+    ] {
+        assert_eq!(label(&app, command).as_deref(), Some(keys), "{command}");
+    }
+    let old = of(&app, "tabs.new").pop();
+    let new = rule("mod+alt+y", "tabs.new", "threadTabs");
+    save(&mut app, &mut Tx::default(), &new, old.as_ref());
+    assert_eq!(label(&app, "tabs.new").as_deref(), Some("Ctrl+Alt+Y"));
+    assert_eq!(label(&app, "tabs.split").as_deref(), Some("Ctrl+Y"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_labs_feature_that_is_off_holds_no_keys() {
+    let saved = json!([{"key": "mod+k", "command": "agents.overview"}]);
+    let (mut app, dir) = app_with("labs", Some(saved));
+    let palette = ctrl(Key::Command('k'), false);
+    assert_eq!(command(&app, &palette).as_deref(), Some("commandPalette.toggle"));
+    assert_eq!(label(&app, "agents.overview"), None);
+    assert_eq!(label(&app, "tabs.fillPane"), None);
+    client::update(&mut app, &mut Tx::default(), |settings| {
+        settings.overview_enabled = true;
+        settings.thread_panes_enabled = true;
+    });
+    assert_eq!(command(&app, &palette).as_deref(), Some("agents.overview"));
+    assert_eq!(label(&app, "agents.overview").as_deref(), Some("Ctrl+K"));
+    assert_eq!(label(&app, "tabs.fillPane").as_deref(), Some("Ctrl+Alt+F"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

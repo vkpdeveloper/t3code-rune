@@ -10,15 +10,15 @@ use t3_prefs::t;
 use t3_store::Id;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, text_area};
 
-use crate::capture;
 use crate::note::{self, EDGE, Element, LINE, Marks, Point, Rect};
 use crate::state::{Browser, browser, browser_mut, failed};
 use crate::stream::Size;
 use crate::surface::Placed;
 use crate::web_tabs::{self, PictureFor};
+use crate::{adjust, capture};
 
 pub const COMMENT: &str = "browser-annotation-comment";
-const COVER: &str = "browser-annotation";
+pub const COVER: &str = "browser-annotation";
 /// A press that hardly moves marks nothing.
 const LEAST: f32 = 6.0;
 const CARD: [f32; 2] = [320.0, 96.0];
@@ -70,7 +70,8 @@ pub fn comment_mut<'a>(app: &'a mut App, note: &Id) -> Option<&'a mut TextEdit> 
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tool {
-    /// Only where the app can ask the page what is at a point.
+    /// These two only where the app can ask the page what is at a point.
+    Adjust,
     Select,
     #[default]
     Region,
@@ -78,7 +79,8 @@ enum Tool {
     Erase,
 }
 
-const TOOLS: [(Tool, &str, &str, &str); 4] = [
+const TOOLS: [(Tool, &str, &str, &str); 5] = [
+    (Tool::Adjust, "a", "Adjust", "Change an element by hand (A)"),
     (Tool::Select, "v", "Select", "Select elements (V)"),
     (Tool::Region, "r", "Region", "Draw a region (R)"),
     (Tool::Draw, "d", "Draw", "Draw freehand (D)"),
@@ -130,13 +132,14 @@ pub fn toggle(app: &mut App, tx: &mut Tx) {
     if browser(app).annotation.is_some() {
         return close(app);
     }
-    let tool = if picks(app) { Tool::Select } else { Tool::default() };
+    let tool = if picks(app) { Tool::Adjust } else { Tool::default() };
     let id = t3_store::new_id();
     browser_mut(app).annotation = Some(Annotation { id, tool, ..Annotation::default() });
     tx.focus_when_shown(COVER, false);
 }
 
 fn close(app: &mut App) {
+    adjust::let_go(app);
     browser_mut(app).annotation = None;
     settle(app);
 }
@@ -158,7 +161,12 @@ fn picks(app: &App) -> bool {
     web_tabs::shown(app).is_some()
 }
 
+fn needs_picks(tool: Tool) -> bool {
+    matches!(tool, Tool::Adjust | Tool::Select)
+}
+
 fn use_tool(app: &mut App, tool: Tool) {
+    adjust::let_go(app);
     if let Some(note) = &mut browser_mut(app).annotation {
         (note.tool, note.aim) = (tool, Aim::default());
     }
@@ -170,6 +178,8 @@ fn mark(app: &mut App, tx: &mut Tx, placed: Placed, page: Size, drag: &Drag) {
     let adds = tx.mods().shift;
     let Some(note) = &mut browser_mut(app).annotation else { return };
     match (drag.phase, note.tool) {
+        // That tool has a cover of its own.
+        (Phase::Down, Tool::Adjust) => {}
         (Phase::Down, Tool::Select) => aim(app, point, Press::Yes { adds }),
         (Phase::Down, Tool::Erase) => note.marks.erase(point),
         (Phase::Down, Tool::Region) => note.live = Some(Live::Region(point, point)),
@@ -324,12 +334,12 @@ fn finish(app: &mut App, tx: &mut Tx, id: &Id, to: To) {
     });
 }
 
-fn on_key(app: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
+pub fn on_key(app: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
     match &event.key {
         Key::Escape => close(app),
         Key::Text(typed) if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt => {
             let tool = TOOLS.iter().find(|(_, key, ..)| typed.eq_ignore_ascii_case(key));
-            let Some((tool, ..)) = tool.filter(|(tool, ..)| *tool != Tool::Select || picks(app))
+            let Some((tool, ..)) = tool.filter(|(tool, ..)| !needs_picks(*tool) || picks(app))
             else {
                 return false;
             };
@@ -342,6 +352,9 @@ fn on_key(app: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
 
 /// Covers the page while marking, so the page gets none of the presses.
 pub fn overlay(app: &App, note: &Annotation, placed: Placed, page: Size) -> El {
+    if note.tool == Tool::Adjust {
+        return adjust::overlay(app, placed, page, toolbar(app, note));
+    }
     let c = &app.colors;
     let cover = el()
         .key(COVER)
@@ -401,7 +414,7 @@ pub fn overlay(app: &App, note: &Annotation, placed: Placed, page: Size) -> El {
 }
 
 fn toolbar(app: &App, note: &Annotation) -> El {
-    let offered = TOOLS.into_iter().filter(|(tool, ..)| *tool != Tool::Select || picks(app));
+    let offered = TOOLS.into_iter().filter(|(tool, ..)| !needs_picks(*tool) || picks(app));
     let tools = offered.map(|(tool, key, label, tip)| {
         Button::new(t(app, label, &[]))
             .key(format!("tool-{key}"))

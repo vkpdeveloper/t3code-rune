@@ -6,6 +6,7 @@ use t3_core::{App, EnvironmentId};
 use t3_prefs::client::BrowserViewport;
 use t3_web_view::WebView;
 
+pub use crate::frames::decode;
 use crate::sessions::{Nav, TabId};
 use crate::state::{self, browser, browser_mut};
 use crate::{annotate, capture, chrome, web_tabs};

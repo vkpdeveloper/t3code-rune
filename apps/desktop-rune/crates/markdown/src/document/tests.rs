@@ -331,3 +331,28 @@ fn task_offsets_allow_a_tab_or_a_line_break_after_the_bullet() {
         assert_eq!(piece.tasks.as_slice(), &[(at, raw.find("[ ]").unwrap())], "{raw}");
     }
 }
+
+#[test]
+fn a_growing_line_shows_whole_words_only() {
+    for (line, shown) in [
+        ("Every line was mea", "Every line was "),
+        ("Every line was measured.", "Every line was measured."),
+        ("Every line was measured ", "Every line was measured "),
+        ("Hel", ""),
+        ("- **bo", "- **"),
+        ("It costs $5", "It costs $"),
+        ("変更しまし", "変更しまし"),
+        ("変更 heig", "変更 "),
+        ("変更heig", "変更"),
+    ] {
+        assert_eq!(whole_words(line), shown, "{line}");
+    }
+    let long = "x".repeat(LONGEST_WORD + 1);
+    assert_eq!(whole_words(&long), long);
+    // Nothing is left out once the message is whole.
+    let mut doc = Doc::default();
+    doc.update("It is do", true, &rules(false), 0);
+    assert_eq!(written(&doc.parts), "It is ");
+    doc.update("It is done", false, &rules(false), 0);
+    assert_eq!(written(&doc.parts).trim_end(), "It is done");
+}

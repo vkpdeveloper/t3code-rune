@@ -24,7 +24,7 @@ pub use run::{
     update, update_quietly,
 };
 pub use version::app_version;
-pub use view::{action, banner, line, pill, update_all};
+pub use view::{action, line, pill, update_all};
 
 const TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -55,6 +55,7 @@ pub fn register_as(app: &mut App, version: &str) {
         updated: HashMap::new(),
         next_run: 0,
     });
+    t3_composer_layer::provide(app, view::rows);
     app.on::<ServerConfigChanged>(|app, tx, changed| {
         let environment = &changed.environment;
         app.get_mut::<Servers>().updated.remove(environment);

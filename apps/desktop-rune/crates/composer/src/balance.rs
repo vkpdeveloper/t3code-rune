@@ -3,17 +3,20 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use rune::{El, Tx, el};
+use rune::{El, Tx, el, row};
 use serde::Deserialize;
 use serde_json::json;
 use t3_branch::{Balancing, Machine};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_prefs::{client, server, t};
 use t3_store::Id;
-use t3_ui::{Toast, after, toast};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Tone, after};
 
 use crate::Composer;
-use crate::send::{self, How};
+use crate::send::{self, How, Stuck};
+
+const ROW: &str = "machine";
 
 /// A machine that does not answer by then is passed over.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -193,26 +196,16 @@ fn finish(app: &mut App, tx: &mut Tx, thread: &ThreadRef, id: &Id) {
         let is_open = t3_branch::balanced_machines(app, thread).is_some();
         let state = (is_open && !is_empty).then_some(Balancing::Failed);
         t3_branch::show_balancing(app, thread, state);
-        if check.then.is_some() && is_open {
-            warn(app, tx, thread);
+        if let Some(how) = sends.filter(|_| is_open) {
+            ask(app, tx, thread, how, check.readings);
         }
         return;
     };
     if check.then.is_some() && sends.is_none() {
         return;
     }
-    if found.environment != thread.environment {
-        t3_model_picker::copy_draft(
-            app,
-            thread,
-            &ThreadRef { environment: found.environment.clone(), thread: thread.thread.clone() },
-        );
-    }
-    let to = t3_branch::balance_draft(app, tx, thread, &found.environment, &found.project);
-    if let Some(how) = sends {
-        app.get_mut::<Composer>().finding.insert(to.clone(), id.clone());
-        send_when_ready(app, tx, to, id.clone(), how, TRIES);
-    }
+    let sends = sends.map(|how| (id.clone(), how));
+    go(app, tx, thread, &found.environment, &found.project, sends);
 }
 
 /// Sends once the branch to start from is known on the machine.
@@ -231,16 +224,131 @@ fn send_when_ready(app: &mut App, tx: &mut Tx, thread: ThreadRef, id: Id, how: H
     tx.animated();
 }
 
-fn warn(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
-    let mentions = mentioned_machines(app, thread);
-    let title = t(app, "Choose a machine to continue", &[]);
-    let words = if mentions.is_empty() || !eligible(app, thread).is_empty() {
-        "No eligible machine has available resources. Choose a machine in the composer to override."
-    } else {
-        "No machine can read every attached thread. Choose a machine in the composer or remove the threads."
+/// A machine to pick when none is free, with how much of it is in use.
+pub(crate) struct Busy {
+    environment: EnvironmentId,
+    project: Id,
+    /// In percent: its processors or its memory, whichever is fuller. None when it did not say.
+    used: Option<u8>,
+}
+
+/// What can be picked instead, the best one last, as the layer wants it.
+fn to_pick(readings: Vec<Reading>) -> Vec<Busy> {
+    let used = |it: &Resources| {
+        let memory = 1.0 - it.available_memory_bytes / it.total_memory_bytes;
+        let most = it.cpu_utilization.unwrap_or(0.0).max(memory);
+        (most.clamp(0.0, 1.0) * 100.0).round() as u8
     };
-    let words = t(app, words, &[]);
-    toast(app, tx, Toast::warning(title).description(words).key("composer-balance"));
+    let mut machines: Vec<Busy> = readings
+        .into_iter()
+        .map(|it| Busy {
+            used: it.resources.as_ref().map(used),
+            environment: it.environment,
+            project: it.project,
+        })
+        .collect();
+    machines.sort_by_key(|it| std::cmp::Reverse(it.used.unwrap_or(u8::MAX)));
+    machines
+}
+
+/// Nothing was found for a message: it stays, with the machines to pick from.
+fn ask(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How, readings: Vec<Reading>) {
+    let mut machines = to_pick(readings);
+    if machines.is_empty() {
+        // None can read every thread the message names, which is no reason not to pick one.
+        let all = t3_branch::balanced_machines(app, thread).unwrap_or_default().into_iter();
+        let here = all.filter(|(environment, _)| app.environments.contains_key(environment));
+        machines =
+            here.map(|(environment, project)| Busy { environment, project, used: None }).collect();
+    }
+    send::hold_back(app, tx, thread, Stuck::NoMachine(how, machines), ROW);
+}
+
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
+    const BUTTONS: usize = 3;
+    let Stuck::NoMachine(how, machines) = send::stuck(app, thread)? else { return None };
+    let label = |it: &Busy| {
+        let name = t3_branch::machine_label(app, &it.environment);
+        match it.used {
+            Some(used) => format!("{name}, {used}%"),
+            None => name,
+        }
+    };
+    let press = |it: &Busy| {
+        let (of, how) = (thread.clone(), *how);
+        let (environment, project) = (it.environment.clone(), it.project.clone());
+        move |app: &mut App, tx: &mut Tx| pick(app, tx, &of, &environment, &project, how)
+    };
+    let words = if machines.is_empty() {
+        "None of them is connected."
+    } else if machines.iter().any(|it| it.used.is_some()) {
+        "All of them are busy."
+    } else if mentioned_machines(app, thread).is_empty() {
+        "None of them said how busy it is."
+    } else {
+        "None of them can read every attached thread."
+    };
+    let title = t(app, "Choose a machine to continue", &[]);
+    let mut item = Item::new(ROW, Order::Stops, Icon::Monitor, title)
+        .tone(Tone::Warning)
+        .detail(t(app, words, &[]));
+    let (more, best) = machines.split_at(machines.len().saturating_sub(BUTTONS));
+    if !more.is_empty() {
+        let more = more.iter().rev().map(|it| {
+            Button::new(label(it))
+                .key(format!("machine-{}", it.environment))
+                .kind(ButtonKind::Ghost)
+                .size(ButtonSize::Sm)
+                .on_press(press(it))
+                .build(app)
+        });
+        item = item.body(row().w_full().gap(4.0).flex_wrap().children(more));
+    }
+    for (at, it) in best.iter().enumerate() {
+        let action = Action::new(label(it), press(it));
+        item = item.action(if at + 1 == best.len() { action.main() } else { action });
+    }
+    Some(item)
+}
+
+fn pick(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    environment: &EnvironmentId,
+    project: &Id,
+    how: How,
+) {
+    // It can have left since. The row goes on offering the others.
+    if app.environments.contains_key(environment) {
+        go(app, tx, thread, environment, project, Some((t3_store::new_id(), how)));
+    }
+}
+
+/// Puts the draft on a machine, and sends it from there.
+fn go(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    environment: &EnvironmentId,
+    project: &Id,
+    sends: Option<(Id, How)>,
+) {
+    if *environment != thread.environment {
+        t3_model_picker::copy_draft(
+            app,
+            thread,
+            &ThreadRef { environment: environment.clone(), thread: thread.thread.clone() },
+        );
+    }
+    let to = t3_branch::balance_draft(app, tx, thread, environment, project);
+    // Something in the draft can tie it to the machine it is on.
+    if let Some((id, how)) = sends.filter(|_| to.environment == *environment) {
+        let composer = app.get_mut::<Composer>();
+        composer.draft_mut(&to).stuck = None;
+        composer.finding.insert(to.clone(), id.clone());
+        send_when_ready(app, tx, to, id, how, TRIES);
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +379,41 @@ mod tests {
         let preferred = reading("preferred", 100, Some(0.4), 0.5, true);
         let free = reading("free", 50, Some(0.1), 0.5, true);
         assert_eq!(chosen(&[free, preferred]), Some("preferred"));
+    }
+
+    #[test]
+    fn offers_the_least_busy_machine_as_the_best_one() {
+        let hot = reading("hot", 50, Some(0.98), 0.5, true);
+        let full = reading("full", 50, Some(0.1), 0.04, true);
+        let silent = Reading { resources: None, ..reading("silent", 50, None, 1.0, true) };
+        let machines = to_pick(vec![full, silent, hot]);
+        let shown: Vec<_> = machines.iter().map(|it| (&*it.environment, it.used)).collect();
+        assert_eq!(shown, [("silent", None), ("hot", Some(98)), ("full", Some(96))]);
+    }
+
+    #[test]
+    fn without_a_free_machine_the_message_stays_with_the_choice_until_it_changes() {
+        let app = &mut App::default();
+        let tx = &mut Tx::default();
+        t3_store::register(app);
+        t3_prefs::register_in(app, &std::env::temp_dir().join(&*t3_store::new_id()));
+        t3_branch::register(app);
+        t3_model_picker::register(app);
+        t3_composer_menus::register(app);
+        app.insert(Composer::default());
+        t3_composer_layer::provide(app, |_, _, _| Vec::new());
+        let thread = ThreadRef { environment: "busy".into(), thread: "new".into() };
+        crate::set_text(app, tx, &thread, "Find out why");
+        let readings = || vec![reading("busy", 50, Some(0.98), 0.5, true)];
+        ask(app, tx, &thread, How::Default, readings());
+        assert!(item(app, &thread).is_some());
+        assert_eq!(t3_composer_layer::opened(app, &thread).as_deref(), Some(ROW));
+        assert_eq!(crate::text(app, &thread), "Find out why");
+        // A machine that left since takes nothing.
+        pick(app, tx, &thread, &"busy".into(), &"p".into(), How::Default);
+        assert!(item(app, &thread).is_some());
+        crate::insert(app, tx, &thread, " it is slow");
+        assert!(item(app, &thread).is_none());
     }
 
     #[test]

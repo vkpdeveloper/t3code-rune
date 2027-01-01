@@ -30,6 +30,16 @@ pub(crate) fn model(app: &App, environment: &str, instance: &str, model: &str) -
     rest.filter(|rest| !rest.is_empty()).unwrap_or(name).to_owned()
 }
 
+/// What the person calls an agent: the name they gave it, or what it is.
+pub fn agent(app: &App, environment: &str, instance: &str) -> String {
+    let known = server::provider(app, environment, instance);
+    let given = known.and_then(|it| it.display_name.as_deref()).map(str::trim);
+    given.filter(|name| !name.is_empty()).map_or_else(
+        || t3_model_picker::kind_label(known.map_or(instance, |it| &it.driver)),
+        str::to_owned,
+    )
+}
+
 /// A provider's model, or its own name when nothing says which model.
 pub(crate) fn endpoint(app: &App, environment: &str, instance: &str, slug: Option<&str>) -> String {
     match slug.filter(|slug| !slug.is_empty()) {
