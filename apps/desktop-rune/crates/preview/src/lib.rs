@@ -3,6 +3,7 @@
 //! drive only the latter, so this client registers no automation host.
 
 mod address;
+mod adjust;
 mod agents;
 mod annotate;
 mod capture;
@@ -145,7 +146,7 @@ pub fn panel(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     if let Some(control) = pages::control_bar(app) {
         root = root.child(control).child(line("control"));
     }
-    root.child(pages::body(app, thread))
+    root.child(pages::body(app, thread)).children(adjust::dock(app))
 }
 
 #[cfg(test)]

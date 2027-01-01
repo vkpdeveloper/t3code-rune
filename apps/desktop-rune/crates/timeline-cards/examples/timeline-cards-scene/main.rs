@@ -35,6 +35,10 @@ fn setup(app: &mut App) {
     t3_store::register(app);
     t3_markdown::register(app);
     t3_timeline_user::register(app);
+    t3_timeline_work::register(app);
+    t3_composer_menus::register(app);
+    t3_attachments::register(app);
+    t3_requests::register(app);
     t3_timeline_cards::register(app);
     if std::env::var("T3_MODE").is_ok_and(|mode| mode == "light") {
         use t3_settings_appearance::library::{Mode, set_mode};

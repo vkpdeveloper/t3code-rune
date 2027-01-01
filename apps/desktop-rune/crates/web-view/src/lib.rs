@@ -51,7 +51,7 @@ pub use mac::{clear_profile, keeps_named_profiles, open_in_safari, set_cookies};
 #[cfg(not(any(target_os = "macos", windows)))]
 use pretend as system;
 #[cfg(not(any(target_os = "macos", windows)))]
-pub use pretend::{pretend, pretend_popup};
+pub use pretend::{Behind, pretend, pretend_popup, pretend_with};
 pub use relay::{Proxy, proxy_handshake, proxy_supported};
 pub use shortcuts::app_shortcuts;
 #[cfg(windows)]
@@ -222,7 +222,7 @@ pub enum Event {
     Found(bool),
     /// The PNG [`WebView::take_picture`] asked for. `None` when the page could not be drawn.
     Picture(Arc<str>, Option<Vec<u8>>),
-    /// What [`WebView::pick`] found: `tag`, `label`, `selector`, `html`, `styles` and `rect`, the
+    /// What [`WebView::adjust`] answered, or what [`WebView::pick`] found: `tag`, `label`, `selector`, `html`, `styles` and `rect`, the
     /// last as left, top, width and height.
     Picked(Arc<str>, Option<Value>),
 }
@@ -407,6 +407,13 @@ impl WebView {
     pub fn pick(&self, request: Arc<str>, [x, y]: [f32; 2]) {
         let script = include_str!("pick.js").trim_end().trim_end_matches(';');
         self.page.evaluate(request, &format!("({script})({x}, {y})"));
+    }
+
+    /// Changes elements of the page by hand, in the page only. `adjust.js` says what can be asked.
+    /// Answers with [`Event::Picked`].
+    pub fn adjust(&self, request: Arc<str>, question: &Value) {
+        let script = include_str!("adjust.js").trim_end().trim_end_matches(';');
+        self.page.evaluate(request, &format!("({script})({question})"));
     }
 
     pub fn is_downloading(&self) -> bool {

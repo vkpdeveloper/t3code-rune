@@ -12,6 +12,7 @@ use t3_ui::{Icon, icon, motion};
 
 use crate::snooze_times::{wake_label, wake_minutes};
 use crate::state::Rows;
+use crate::{Live, LiveLine};
 
 const SECOND: i64 = 1000;
 const MINUTE: i64 = 60 * SECOND;
@@ -31,6 +32,21 @@ pub struct Facts<'a> {
     pub snoozed: bool,
     pub snooze_blocker: Option<&'static str>,
     pub now: Timestamp,
+}
+
+/// What a row says under its title.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct News {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tone {
+    Quiet,
+    /// The person should read it.
+    Asks,
+    Failed,
 }
 
 /// The one sign a row carries. A thread with nothing new has none.
@@ -259,30 +275,65 @@ impl Facts<'_> {
         }
     }
 
-    /// What the agent last said while it works or since the person last looked, or what it waits
-    /// for. Plain words on one line.
-    pub fn news(&self) -> Option<String> {
-        let thread = self.thread;
-        let said = match self.status {
-            ThreadStatus::Waiting => {
-                let tasks = &thread.pending_background_tasks;
-                let awaited = tasks.iter().find(|task| task.awaited == Some(true));
-                awaited?.description.as_deref()?
+    /// Whether there is something to tell beyond the title: what it does, asks, or came to.
+    /// Everything at rest keeps to one line.
+    pub fn speaks(&self, app: &App, target: &ThreadRef) -> bool {
+        match self.status {
+            ThreadStatus::Preparing
+            | ThreadStatus::Working
+            | ThreadStatus::Approval
+            | ThreadStatus::Input
+            | ThreadStatus::Action => true,
+            ThreadStatus::Waiting => self.awaited().is_some(),
+            ThreadStatus::Ready => {
+                let fresh = self.unread && !self.snoozed && !self.thread.is_settled();
+                fresh && live(app, target).is_some()
             }
-            ThreadStatus::Working | ThreadStatus::Ready if self.unread || thread.is_working() => {
-                let since = thread.working_since();
-                let message = thread.latest_visible_message.as_ref().filter(|message| {
-                    &*message.role == "assistant"
-                        && since.is_none_or(|since| message.updated_at >= since)
-                });
-                &message?.text
+            _ => false,
+        }
+    }
+
+    /// That line. It is there from the start, so the rows below move only when the thread starts
+    /// or stops.
+    pub fn news(&self, app: &App, target: &ThreadRef) -> Option<News> {
+        if !self.speaks(app, target) {
+            return None;
+        }
+        let live = live(app, target);
+        let quiet = |text: String| Some(News { text, tone: Tone::Quiet });
+        let asks = |text: String| Some(News { text, tone: Tone::Asks });
+        match (self.status, live) {
+            (ThreadStatus::Approval | ThreadStatus::Input, Some(LiveLine::Asks(words))) => {
+                asks(t(app, "Asks: {question}", &[("question", words.into())]))
             }
-            _ => return None,
-        };
-        let line = said.lines().map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ']));
-        let line = line.map(str::trim).find(|line| !line.is_empty())?;
-        let plain = line.chars().filter(|letter| !matches!(letter, '`' | '*'));
-        Some(plain.take(NEWS).collect())
+            // A subagent asks, or there are more threads than the app follows.
+            (ThreadStatus::Approval, _) => asks(t(app, "Needs your approval", &[])),
+            (ThreadStatus::Input, _) => asks(t(app, "Has a question for you", &[])),
+            (ThreadStatus::Action, _) => {
+                let tasks = self.thread.pending_background_tasks.iter();
+                let mut blocked = tasks.filter(|task| task.needs_user_action == Some(true));
+                let task = blocked.find_map(|task| first_line(task.description.as_deref()?));
+                asks(task.unwrap_or_else(|| t(app, "Has a question for you", &[])))
+            }
+            (ThreadStatus::Waiting, _) => quiet(self.awaited()?),
+            (ThreadStatus::Ready, Some(LiveLine::Changed(files))) => {
+                let words =
+                    "{count, plural, one {{count} file changed} other {{count} files changed}}";
+                quiet(t(app, words, &[("count", (files as i64).into())]))
+            }
+            (ThreadStatus::Ready, Some(LiveLine::Said(words))) => quiet(words.to_owned()),
+            (ThreadStatus::Ready, _) => None,
+            (_, Some(LiveLine::Works(step))) => quiet(step.to_owned()),
+            (ThreadStatus::Preparing, _) => quiet(t(app, "Setting up", &[])),
+            _ => quiet(t_in(app, "thread status", "Working", &[])),
+        }
+    }
+
+    /// The background work it stands still for.
+    fn awaited(&self) -> Option<String> {
+        let tasks = &self.thread.pending_background_tasks;
+        let awaited = tasks.iter().filter(|task| task.is_waited_for());
+        awaited.filter_map(|task| task.description.as_deref()).find_map(first_line)
     }
 
     /// When the thread last did something, or settled.
@@ -329,6 +380,43 @@ impl Facts<'_> {
     }
 }
 
+/// Threads a task or another machine's copy already stands for have no row of their own.
+pub fn has_row(store: &Store, thread: &t3_store::Thread) -> bool {
+    if thread.is_archived() || !thread.is_listed() {
+        return false;
+    }
+    if let Some(from) = &thread.delegated_from
+        && let Some(environment) = &from.environment_id
+        && store
+            .thread(&ThreadRef { environment: environment.clone(), thread: from.thread_id.clone() })
+            .is_some()
+    {
+        return false;
+    }
+    let continued = thread.handoff.as_deref().and_then(t3_machines::continues_at);
+    continued.is_none_or(|there| store.thread(&there).is_none())
+}
+
+fn live<'a>(app: &'a App, target: &ThreadRef) -> Option<LiveLine<'a>> {
+    app.try_get::<Live>()?.0(app, target)
+}
+
+fn first_line(words: &str) -> Option<String> {
+    words.lines().find_map(plain)
+}
+
+/// The last line with words in it, which is where an answer says what came of it.
+pub fn last_line(words: &str) -> Option<String> {
+    words.lines().rev().find_map(plain)
+}
+
+/// A line without its Markdown. None for a rule, a fence or the edge of a table.
+fn plain(line: &str) -> Option<String> {
+    let line = line.trim_start_matches(['#', '>', '-', '*', ' ']).trim();
+    let says = line.chars().any(char::is_alphanumeric) && !line.starts_with("```");
+    says.then(|| line.chars().filter(|it| !matches!(it, '`' | '*')).take(NEWS).collect())
+}
+
 /// How urgent a member is for the heading of a folded group, lowest first.
 pub fn urgency(facts: &Facts) -> Option<u8> {
     Some(match facts.status {
@@ -346,6 +434,58 @@ pub fn urgency(facts: &Facts) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_the_last_line_with_words() {
+        let answer = "## Plan\n\nI split the work.\n\n**All `12` tests pass.**\n\n---\n```";
+        assert_eq!(last_line(answer).as_deref(), Some("All 12 tests pass."));
+        assert_eq!(first_line(answer).as_deref(), Some("Plan"));
+        assert_eq!(last_line("\n---\n"), None);
+    }
+
+    #[test]
+    fn a_copy_of_a_thread_on_another_machine_has_no_row() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        let long = t3_store::fixtures::fill(&mut app).long;
+        let has_row = |app: &App| {
+            let store = app.get::<Store>();
+            has_row(store, store.thread(&long).unwrap())
+        };
+        assert!(has_row(&app));
+        let task = |thread: &str| serde_json::json!({ "delegatedFrom": { "environmentId": "fixtures", "threadId": thread } });
+        let mut tx = rune::Tx::default();
+        t3_store::fixtures::patch(&mut app, &mut tx, "long", task("asking"));
+        assert!(!has_row(&app), "the thread it came from stands for it");
+        t3_store::fixtures::patch(&mut app, &mut tx, "long", task("elsewhere"));
+        assert!(has_row(&app), "nothing else here does");
+    }
+
+    #[test]
+    fn only_threads_with_something_to_tell_take_a_second_line() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        let asking = t3_store::fixtures::fill(&mut app).asking;
+        let speaks = |app: &App, patch: fn(&mut Facts)| {
+            let mut facts = facts(app, &asking).unwrap();
+            patch(&mut facts);
+            facts.speaks(app, &asking)
+        };
+        assert!(speaks(&app, |_| {}), "it asks");
+        assert!(speaks(&app, |it| it.status = ThreadStatus::Working));
+        let unread = |it: &mut Facts| (it.status, it.unread) = (ThreadStatus::Ready, true);
+        assert!(!speaks(&app, unread), "nothing is known of how it ended");
+        app.insert(Live(|_, _| Some(LiveLine::Changed(3))));
+        assert!(speaks(&app, unread));
+        assert!(!speaks(&app, |it| (it.status, it.unread) = (ThreadStatus::Ready, false)), "read");
+        assert!(!speaks(&app, |it| it.status = ThreadStatus::Offline));
+        assert!(
+            !speaks(&app, |it| {
+                (it.status, it.unread, it.snoozed) = (ThreadStatus::Ready, true, true);
+            }),
+            "put off until later"
+        );
+    }
 
     #[test]
     fn only_a_run_seen_at_work_ends_in_a_check_and_only_once() {

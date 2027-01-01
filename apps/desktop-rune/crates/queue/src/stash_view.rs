@@ -1,84 +1,54 @@
-//! The stash above the composer: a small count at rest, the list of prompts when open.
+//! The stash as a row on the message box.
 
-use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cx, El, Key, KeyEvent, Tx, col, row, text};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef, motion};
 use t3_prefs::{keys, now_ms, t, t_in, tr};
 use t3_store::Id;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, disclosure_chevron, font, icon};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon};
 
 use crate::stash::{self, Entry, Stash, snippet};
 use crate::thumbs::{is_image, thumbnail};
 
 pub const LIST: &str = "stash-list";
-const ROW: f32 = 28.0;
+/// The layer's name for it.
+pub const ROW: &str = "stash";
+const LINE: f32 = 28.0;
 
 pub fn row_key(id: &str) -> String {
     format!("stash-{id}")
 }
 
-pub fn stash(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+/// The stash on the message box: the last prompt at rest, all of them when open.
+pub fn rows(app: &App, _: &mut Cx<App>, thread: &ThreadRef) -> Vec<Item> {
     let stash = app.get::<Stash>();
-    let holder = col().key("stash").w_full();
-    match stash.open_in(thread) {
-        Some(open) => holder.child(panel(app, cx, thread, &stash.entries, open.highlighted)),
-        None if stash.entries.is_empty() => holder,
-        None => holder.child(badge(app, thread.clone(), stash.entries.len())),
-    }
+    let open = stash.open_in(thread);
+    let count = stash.entries.len();
+    let (title, short) = if count == 0 {
+        // The shortcut opens it to say how it is filled.
+        let title = t_in(app, "noun, saved prompts set aside for later", "Stash", &[]);
+        (title.clone(), title)
+    } else {
+        let words = "{count, plural, one {{count} stashed prompt} other {{count} stashed prompts}}";
+        (t!(app, words, count = count), t!(app, "{count} stashed", count = count))
+    };
+    let item = Item::new(ROW, Order::Aside, Icon::Bookmark, title).short(short);
+    let item = match (open, stash.entries.first()) {
+        (Some(open), _) => item
+            .body(list(app, thread, &stash.entries, open.highlighted))
+            .action(Action::new(t(app, "Hide", &[]), |app, tx| stash::close(app, tx, true))),
+        (None, Some(last)) => {
+            let thread = thread.clone();
+            let show = move |app: &mut App, tx: &mut Tx| stash::toggle_stash(app, tx, &thread);
+            item.detail(snippet(app, last)).action(Action::new(t(app, "Show", &[]), show))
+        }
+        (None, None) => return Vec::new(),
+    };
+    vec![item]
 }
 
-fn title(app: &App) -> String {
-    t_in(app, "noun, saved prompts set aside for later", "Stash", &[])
-}
-
-fn badge(app: &App, thread: ThreadRef, count: usize) -> El {
+fn list(app: &App, thread: &ThreadRef, entries: &[Entry], highlighted: usize) -> El {
     let c = &app.colors;
-    row()
-        .key("stash-badge")
-        .self_end()
-        .h(24.0)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .hover_group()
-        .hover_fill(c.hover())
-        .role("button")
-        .label(t!(app, "Stashed prompts: {count}. Open stash.", count = count))
-        .expanded(false)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(1.5, 0.0, c.focus)
-        .on_press(move |app: &mut App, tx: &mut Tx| stash::toggle_stash(app, tx, &thread))
-        .child(icon(Icon::Bookmark, 14.0).color(c.text_faint).group_color(c.text))
-        .child(text(title(app)).font(font::SMALL).color(c.text_muted).group_color(c.text))
-        .child(t3_ui::motion::number(app, "stash-count", count, font::SMALL, c.text_faint))
-        .transition(motion::swap())
-}
-
-fn panel(
-    app: &App,
-    cx: &mut Cx<App>,
-    thread: &ThreadRef,
-    entries: &[Entry],
-    highlighted: usize,
-) -> El {
-    let c = &app.colors;
-    let header = row()
-        .key("stash-header")
-        .h(36.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .hover_group()
-        .role("button")
-        .label(t(app, "Close stash", &[]))
-        .expanded(true)
-        .on_press(|app: &mut App, tx: &mut Tx| stash::close(app, tx, true))
-        .child(icon(Icon::Bookmark, 14.0).color(c.text_faint))
-        .child(text(title(app)).font(font::SMALL_MEDIUM).color(c.text_muted))
-        .child(el().grow(1.0))
-        .child(t3_ui::motion::number(app, "stash-count", entries.len(), font::SMALL, c.text_faint))
-        .child(disclosure_chevron(app, true, 12.0));
     let rows = entries
         .iter()
         .enumerate()
@@ -93,28 +63,15 @@ fn panel(
         });
         let line = |words: String, color| text(words).font(font::SMALL).color(color).wrap();
         col()
-            .px(8.0)
-            .pb(8.0)
             .gap(2.0)
             .child(line(t(app, "Nothing stashed yet.", &[]), c.text_muted))
             .children(hint.map(|hint| line(hint, c.text_faint)))
     });
-    let tallest = 384.0_f32.min(cx.window_size().1 * 0.4);
-    let list = col()
-        .max_h(tallest)
-        .px(8.0)
-        .pb(8.0)
-        .scroll(ScrollSpec::default())
-        .children(rows)
-        .children(empty);
     let place = thread.clone();
     let owner = thread.clone();
     col()
         .key(LIST)
         .w_full()
-        .radius(16.0)
-        .fill(c.composer)
-        .border(1.0, c.composer_border)
         .role("list")
         .label(t(app, "Stashed prompts", &[]))
         .focusable(true)
@@ -125,9 +82,8 @@ fn panel(
                 stash::close(app, tx, false);
             }
         })
-        .child(header)
-        .child(list)
-        .transition(motion::popup(1.0, 1.0))
+        .children(rows)
+        .children(empty)
 }
 
 fn key(app: &mut App, event: &KeyEvent, tx: &mut Tx, thread: &ThreadRef) -> bool {
@@ -185,7 +141,7 @@ fn line(app: &App, thread: &ThreadRef, entry: &Entry, index: usize, highlighted:
         .build(app);
     row()
         .key(key.clone())
-        .h(ROW)
+        .h(LINE)
         .px(8.0)
         .gap(8.0)
         .center_y()

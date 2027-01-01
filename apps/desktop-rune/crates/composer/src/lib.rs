@@ -22,7 +22,9 @@ mod home;
 mod input;
 mod limits;
 mod markdown;
+mod nearly;
 pub mod notes;
+mod notices;
 mod offline;
 mod queued;
 mod reply;
@@ -48,13 +50,15 @@ use t3_prefs::client;
 
 pub use anywhere::{paste_anywhere, type_anywhere};
 use draft::Draft;
+pub use limits::fallback;
+pub use nearly::nearly;
 pub use offline::Away;
 pub use reply::{lead, reply_to};
 pub use saved::save_all as save_drafts;
-pub use send::{send_apart, side_chat_blocked, start_side_chat};
-pub use stop::{is_stopping, stop_background};
+pub use send::{resume, send_apart, send_words, side_chat_blocked, start_side_chat, try_again};
+pub use stop::{is_stopping, stop, stop_background};
 pub use unsent::{Unsent, discard_if_blank, discard_unsent, first_line, is_blank, unsent};
-pub use view::{drop_target, embedded};
+pub use view::{drop_target, embedded, width};
 pub use workspace::MissingWorkspace;
 
 #[derive(Default)]
@@ -85,6 +89,10 @@ pub(crate) struct Composer {
     pub limits: Option<ThreadRef>,
     /// The used up allowance whose fallback notice was closed.
     pub quiet_fallback: Option<(String, Option<i64>)>,
+    /// What was said about a full account or conversation, and read.
+    pub read: nearly::Read,
+    /// What the message box says about it now, by thread.
+    pub told: RefCell<HashMap<ThreadRef, nearly::Signal>>,
     /// Only the composer that requested a plain paste may bypass key detection.
     pub paste_as_text: Option<ThreadRef>,
     pub rich: bool,
@@ -157,6 +165,7 @@ pub fn register(app: &mut App) {
     }));
     app.insert_per_window::<EditorMotion>();
     app.fill(Slot::Composer, view::composer);
+    t3_composer_layer::provide(app, notices::rows);
     t3_branch::keep_machine_while(app, keeps_machine);
     t3_branch::keep_project_while(app, keeps_project);
     citation::register(app);
@@ -166,8 +175,10 @@ pub fn register(app: &mut App) {
     app.on(folders::added);
     home::register(app);
     input::register(app);
+    nearly::register(app);
     workspace::register(app);
     offline::register(app);
+    send::register(app);
     stop::register(app);
     suggestion::register(app);
     app.on::<intent::ComposeTask>(|app, tx, draft| {
@@ -360,8 +371,8 @@ fn asks(app: &App, thread: &ThreadRef) -> bool {
 
 fn focused(app: &App, tx: &Tx) -> Option<ThreadRef> {
     let thread = match t3_core::ChatPane::focused(tx) {
-        t3_core::ChatPane::Side => t3_core::ChatPane::Side.thread(app).cloned(),
         t3_core::ChatPane::Main => current(app),
+        side => side.thread(app).cloned(),
     }?;
     (!read_only(app, &thread)).then_some(thread)
 }

@@ -9,6 +9,7 @@ use t3_store::{Store, Timestamp, close_thread, open_thread};
 
 use crate::group::GroupHeading;
 use crate::group_dialog::GroupDialog;
+use crate::guard::Guard;
 use crate::layout::{Layout, Stored};
 use crate::snooze::CustomSnooze;
 use crate::status::Finishing;
@@ -30,6 +31,7 @@ pub struct Rows {
     pub layout: RefCell<Option<(Stored, Rc<Layout>)>>,
     /// When the next label on screen changes.
     pub wake: Cell<Option<i64>>,
+    pub guard: Guard,
     /// Threads seen at work, and those that just finished, until when they say so.
     pub finishing: RefCell<Finishing>,
     pub hold: Option<crate::hold::Hold>,

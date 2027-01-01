@@ -78,6 +78,8 @@ pub(crate) struct About<'a> {
     pub selection: Option<&'a ModelSelection>,
     pub status: AgentStatus,
     pub elapsed: Option<String>,
+    /// How long ago it did something, for one at rest.
+    pub updated: Option<String>,
     pub report: Option<&'a str>,
     pub parent: Option<&'a Thread>,
     pub child: Option<&'a Thread>,
@@ -114,6 +116,7 @@ pub(crate) fn about(app: &App, about: About) -> El {
         .child(icon(glyph, 12.0).color(ink))
         .child(text(status_label(app, about.status)).font(font::SMALL_MEDIUM).color(ink))
         .child(el().grow(1.0))
+        .children(about.updated.map(|ago| line::note(app, ago)))
         .children(about.elapsed.map(|spent| line::note(app, spent)));
     let provider = names::mark(app, about.environment, about.instance, about.driver, 12.0);
     let places = places(app, about.environment, about.parent, about.child);
@@ -326,6 +329,7 @@ fn draw(app: &App, parent: &ThreadRef, record: &Subagent, shown: Shown) -> El {
                     .or(child_thread.map(|thread| &thread.model_selection)),
                 status: shown_status,
                 elapsed: spent(false),
+                updated: None,
                 report,
                 parent: store.thread(parent).map(Arc::as_ref),
                 child: child_thread.map(Arc::as_ref),
