@@ -300,13 +300,12 @@ fn let_go(app: &mut App, tx: &mut Tx, way: i32, speed: f32) {
 /// Two fingers sideways take the row with them.
 fn swipe(app: &mut App, tx: &mut Tx, event: &WheelEvent) {
     let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
-    let began = !open.row.is_held();
-    let act = open.row.feel(event);
+    let (act, took) = open.row.feel(event);
     watch(app);
-    follow(app, tx, act, began);
+    follow(app, tx, act, took);
 }
 
-fn follow(app: &mut App, tx: &mut Tx, act: Act, began: bool) {
+fn follow(app: &mut App, tx: &mut Tx, act: Act, took: bool) {
     match act {
         // Points per millisecond.
         Act::Let(way, speed) => return let_go(app, tx, way, speed * 1000.0),
@@ -318,7 +317,7 @@ fn follow(app: &mut App, tx: &mut Tx, act: Act, began: bool) {
         Act::Scroll | Act::Keep => {}
     }
     // Only the row moves, but a jump may have left another picture beside this one.
-    if began { tx.instant() } else { tx.live_only() }
+    if took { tx.instant() } else { tx.live_only() }
 }
 
 /// Looks again when the hand may be off, since not every trackpad says so.
@@ -469,8 +468,13 @@ pub(crate) fn overlay(app: &App, cx: &mut Cx<App>) -> El {
         .a11y_hidden()
         .transition(fade())
         .on_press(close);
-    // Before the row asks for one more, which could push out those that were ready.
-    media::in_use(app, &open.near());
+    let near = open.near();
+    // Before one more is asked for, which could push out those that were ready.
+    media::in_use(app, &near);
+    // After a jump the picture that was left has the place of a neighbour for a moment.
+    for source in &near {
+        media::image(app, source, None);
+    }
     let pictures = open.row.slots(open.index, count).into_iter().map(|slot| {
         let x = open.row.x(slot.place, w);
         let item = &open.items[slot.index];

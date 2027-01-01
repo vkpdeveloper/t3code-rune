@@ -1,5 +1,7 @@
 //! What can be done with a picture or video: copy it, save it, or find its file.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use rune::{El, Tx};
 use t3_core::intent::{OpenPanel, Panel};
 use t3_core::{App, ThreadRef};
@@ -82,20 +84,22 @@ pub(crate) fn save_media(app: &mut App, tx: &mut Tx, item: &Media) {
 
 /// Puts a picture or video in the Downloads folder without asking.
 pub(crate) fn download(app: &mut App, tx: &mut Tx, item: &Media) {
-    const KEY: &str = "download-media";
+    // Each has its own message, also when several run.
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let key = format!("download-media-{}", COUNT.fetch_add(1, Ordering::Relaxed));
     let (busy, failed) = if item.video {
         (t!(app, "Preparing video download…"), t!(app, "Could not save video"))
     } else {
         (t!(app, "Preparing image download…"), t!(app, "Could not save image"))
     };
-    toast(app, tx, Toast::loading(busy).key(KEY));
+    toast(app, tx, Toast::loading(busy).key(&key));
     let name = item.name.clone();
     let finish = move |app: &mut App, tx: &mut Tx, saved: Result<String, String>| {
         let told = match saved {
             Ok(name) => Toast::success(t!(app, "Downloaded {name}", name = &name)),
             Err(why) => Toast::error(failed).description(why),
         };
-        toast(app, tx, told.key(KEY));
+        toast(app, tx, told.key(&key));
     };
     media::fetch(app, &item.source, move |app, tx, file| match file {
         Ok(bytes) => media::away(app, move || write_download(&name, &bytes), finish),
@@ -105,13 +109,21 @@ pub(crate) fn download(app: &mut App, tx: &mut Tx, item: &Media) {
 
 /// The name it got, which has a number when there was one like it.
 fn write_download(name: &str, bytes: &[u8]) -> Result<String, String> {
-    use std::io::Write;
-    let path = t3_web_view::free_download_path(name).ok_or("There is no Downloads folder.")?;
-    let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-    saved
-        .and_then(|()| std::fs::File::create_new(&path)?.write_all(bytes))
-        .map_err(|error| error.to_string())?;
-    Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    use std::io::{ErrorKind, Write};
+    loop {
+        let path = t3_web_view::free_download_path(name).ok_or("There is no Downloads folder.")?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            // Another download took the name just now.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        file.write_all(bytes).map_err(|error| error.to_string())?;
+        return Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    }
 }
 
 /// Asks where to put a file, then downloads it there.

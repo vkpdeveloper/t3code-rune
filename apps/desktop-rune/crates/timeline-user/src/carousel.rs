@@ -27,8 +27,8 @@ pub(crate) struct Carousel {
     moved: Live<[f32; 2]>,
     /// The place in the row of the picture that is open.
     place: i32,
-    /// The picture that was left and its place, which a jump puts beside the new one.
-    left: Option<(i32, usize)>,
+    /// The pictures on their way out and their places. After a jump they are not the neighbours.
+    left: Vec<(i32, usize)>,
     pitch: Cell<f32>,
     /// How far the row is away from its place, positive towards the next picture.
     off: f32,
@@ -46,7 +46,7 @@ impl Default for Carousel {
             heard: (0.0, Instant::now()),
             moved: Live::new([0.0; 2]),
             place: 0,
-            left: None,
+            left: Vec::new(),
             pitch: Cell::new(1000.0),
             off: 0.0,
             base: 0.0,
@@ -97,14 +97,12 @@ impl Carousel {
             let (first, last) = ((passing + 0.01).floor(), (passing - 0.01).ceil());
             (first as i32).clamp(-MOST, -1)..=(last as i32).clamp(1, MOST)
         };
-        let left = self.left.filter(|_| passing.abs() > 0.01);
+        let left = if passing.abs() > 0.01 { &self.left[..] } else { &[] };
         let mut all: Vec<Slot> = sides
             .map(|away| {
                 let place = self.place + away;
-                let index = match left {
-                    Some((at, index)) if at == place && away != 0 => index,
-                    _ => beside(index, away as isize, count),
-                };
+                let passes = left.iter().find(|(at, _)| *at == place && away != 0);
+                let index = passes.map_or_else(|| beside(index, away as isize, count), |it| it.1);
                 Slot { place, index, away }
             })
             .collect();
@@ -148,7 +146,11 @@ impl Carousel {
         let speed = speed.or_else(|| Some(self.flight.as_ref()?.speed())).unwrap_or(0.0);
         let from = self.off_now() - way as f32 * self.pitch.get();
         if way != 0 {
-            self.left = Some((self.place, left));
+            if self.off_now().abs() < self.pitch.get() * 0.01 {
+                self.left.clear();
+            }
+            self.left.retain(|(at, _)| *at != self.place);
+            self.left.push((self.place, left));
             self.place += way;
         }
         self.off = 0.0;
@@ -156,19 +158,17 @@ impl Carousel {
         self.moved.set_with_velocity([self.home(), 0.0], [-speed, 0.0]);
     }
 
-    pub fn is_held(&self) -> bool {
-        self.hand.is_pushing()
-    }
-
-    pub fn feel(&mut self, wheel: &WheelEvent) -> Act {
+    /// What the hand means, and whether it has just taken the row up.
+    pub fn feel(&mut self, wheel: &WheelEvent) -> (Act, bool) {
         let at = wheel.time.map_or_else(|| self.now(), |time| time * 1000.0);
         self.heard = (at, Instant::now());
-        let fresh = !self.hand.is_pushing();
         let act = self.hand.feel(Event::of(wheel, at));
-        if fresh && matches!(act, Act::Pull(_) | Act::Let(..)) {
+        // Its first events may be too small to tell, and one push can follow right on another.
+        let took = self.flight.is_some() && matches!(act, Act::Pull(_) | Act::Let(..));
+        if took {
             self.take();
         }
-        act
+        (act, took)
     }
 
     fn now(&self) -> f64 {
@@ -234,6 +234,28 @@ mod tests {
         // Once there, its real neighbour takes that place.
         row.flight = None;
         assert_eq!(drawn(&row, 20, 40), [(0, 19), (1, 20), (2, 21)]);
+    }
+
+    #[test]
+    fn a_picture_left_by_a_jump_stays_while_the_next_press_passes_it() {
+        let mut row = Carousel::default();
+        row.go(1, 0, None);
+        row.go(1, 20, None);
+        let all = drawn(&row, 21, 40);
+        assert!(all.ends_with(&[(0, 0), (1, 20), (2, 21), (3, 22)]), "{all:?}");
+    }
+
+    #[test]
+    fn a_swipe_in_a_slide_takes_the_row_up_where_it_is() {
+        let wheel = |dx: f32, time: f64| WheelEvent::new(dx, 0.0).precise(true).time(Some(time));
+        let mut row = Carousel::default();
+        row.go(1, 0, None);
+        // Too little to tell yet, so the row goes on.
+        assert_eq!(row.feel(&wheel(-1.0, 1.0)), (Act::Keep, false));
+        let (act, took) = row.feel(&wheel(-20.0, 1.008));
+        assert!(matches!(act, Act::Pull(_)) && took);
+        assert!(row.flight.is_none() && row.base < 0.0, "{}", row.base);
+        assert!(!row.feel(&wheel(-20.0, 1.016)).1);
     }
 
     #[test]
