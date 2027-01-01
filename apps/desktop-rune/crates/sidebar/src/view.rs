@@ -7,8 +7,9 @@ use rune::{
 };
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
+use t3_profiles::At;
 use t3_sidebar_chrome::{
-    clear_scope, footer, header, highlighted_result, recent_searches, scope, search_query,
+    Scope, clear_scope, footer, header, highlighted_result, recent_searches, scope, search_query,
     set_environments_hidden,
 };
 use t3_sidebar_row::{GroupHeading, Place, RowLook, group_row, lazy_row, project_icon, row_key};
@@ -19,8 +20,8 @@ use t3_ui::{Button, ButtonSize, Icon, font};
 use crate::drag::{self, RowTag};
 use crate::list::{Group, Kind, List, Row, Section};
 use crate::navigate::open_thread_of;
-use crate::state::{self, LIST, Sidebar};
-use crate::{drafts, frame, headings, menus, select};
+use crate::state::{self, Sidebar};
+use crate::{drafts, frame, headings, menus, pager, select};
 
 /// The common row, on two lines or in folders on one. Rows are measured once they are near.
 const ROW_ESTIMATE: f32 = 52.0;
@@ -31,6 +32,8 @@ pub fn sidebar(app: &App, cx: &mut Cx<App>) -> El {
         return el();
     }
     menus::draw(app);
+    let width = frame::width(app, cx.window_width());
+    let side = if t3_sidebar_chrome::is_open(app) { width } else { 0.0 };
     // A narrow header would otherwise show past the edge of a hidden pane.
     let content = col()
         .role("navigation")
@@ -39,23 +42,40 @@ pub fn sidebar(app: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .clip_x()
         .child(header(app, cx).key("sidebar-header"))
-        .child(body(app))
+        .child(body(app, width))
+        .children(t3_profiles::marks(app, width, side, &state::waiting(app)))
         .child(footer(app, cx).key("sidebar-footer"));
-    let content = crate::drop_files::sidebar(app, content);
+    let content = crate::drop_files::sidebar(app, content).on_wheel(pager::wheel);
     frame::view(app, cx, content, ghost(app))
 }
 
-fn body(app: &App) -> El {
+fn body(app: &App, width: f32) -> El {
     if let Some(recent) = recent_searches(app) {
         return viewport(el().w_full().child(recent)).key("sidebar-recent");
     }
     if !search_query(app).is_empty() {
         return results(app);
     }
-    let list = state::list(app);
-    let drafts = drafts::listed(app);
+    pager::view(app, width, |at, beside| {
+        let list = if beside { state::list_beside(app, at) } else { state::list(app) };
+        let page = pager::remembers(app, at, page(app, at, &list));
+        match t3_profiles::title(app, at) {
+            Some(title) => col().w_full().grow(1.0).min_h(0.0).child(title).child(page),
+            None => page,
+        }
+    })
+}
+
+/// The rows of one profile, in a list that scrolls.
+fn page(app: &App, at: &At, list: &Rc<List>) -> El {
+    let list = list.clone();
+    let scope = t3_profiles::scope_of(app, at);
+    let key = pager::list_key(at);
+    let drafts = drafts::listed_in(app, &scope);
+    let guest = guest(app, at);
+    let bots = t3_bots::sidebar_section(app).into_iter();
     let mut above: Vec<El> =
-        t3_bots::sidebar_section(app).into_iter().chain(drafts::section(app, &drafts)).collect();
+        guest.into_iter().chain(bots).chain(drafts::section(app, &drafts, !list.beside)).collect();
     // Who waits for the person comes first, whatever else the sidebar holds. The threads under
     // them can lack a heading of their own, so a line ends the section.
     if list.first > 0 {
@@ -68,11 +88,11 @@ fn body(app: &App) -> El {
         above = (0..list.first).map(row).chain(end).chain(above).collect();
     }
     if list.is_empty() {
-        let empty = empty(app);
+        let empty = empty(app, at, &scope);
         if above.is_empty() {
             return empty;
         }
-        return viewport(col().w_full().children(above).child(empty)).key(LIST);
+        return viewport(col().w_full().children(above).child(empty)).key(key);
     }
     let first = list.first;
     let version = list.version;
@@ -91,7 +111,7 @@ fn body(app: &App) -> El {
         )
         .virtual_rows_version(version);
     let rows = viewport(col().w_full().children(above).child(rows))
-        .key(LIST)
+        .key(key)
         .focusable(true)
         .landmark_entry()
         .focus_ring(1.5, -1.5, app.colors.focus)
@@ -99,7 +119,7 @@ fn body(app: &App) -> El {
         .label(t(app, "Threads", &[]));
     if settled_only
         && drag::active(app).is_none()
-        && let Some(note) = nothing_in_projects(app, true)
+        && let Some(note) = nothing_in_projects(app, &scope, true)
     {
         return col().w_full().grow(1.0).min_h(0.0).child(note.grow(0.0)).child(rows);
     }
@@ -140,7 +160,7 @@ fn list_row(app: &App, list: &Rc<List>, index: usize) -> El {
                     .map_or(Place::List, |until| Place::Returned { until }),
                 None => Place::List,
             };
-            thread_row(app, thread, place)
+            thread_row(app, thread, place, !list.beside)
         }
         Kind::Group(group) => group_row(app, &group_heading(app, group)),
         Kind::NeedsYou(threads) => headings::needs_you(app, &row.key, *threads),
@@ -185,10 +205,10 @@ fn is_lifted(drag: &drag::Dragging, row: &Row) -> bool {
     }
 }
 
-fn thread_row(app: &App, thread: &ThreadRef, place: Place) -> El {
+fn thread_row(app: &App, thread: &ThreadRef, place: Place, can_be_open: bool) -> El {
     let sidebar = app.get::<Sidebar>();
     let look = RowLook {
-        selected: open_thread_of(app) == Some(thread),
+        selected: can_be_open && open_thread_of(app) == Some(thread),
         marked: sidebar.sweep.as_ref().filter(|sweep| !sweep.threads.is_empty()).map_or_else(
             || sidebar.selection.contains(thread),
             |sweep| sweep.threads.contains(thread),
@@ -281,9 +301,41 @@ fn note(app: &App, words: String, action: Option<Button>) -> El {
         .children(action.map(|action| action.size(ButtonSize::Xs).build(app)))
 }
 
+/// The open thread of a project that is not in this profile, and a way to put it in.
+fn guest(app: &App, at: &At) -> Option<El> {
+    let thread =
+        open_thread_of(app).filter(|_| at.is_some() && *at == t3_profiles::current(app))?;
+    let store = app.get::<Store>();
+    let project = store.thread(thread)?.project_id.clone();
+    if t3_profiles::is_making(app) || t3_profiles::holds(app, at, &thread.environment, &project) {
+        return None;
+    }
+    let c = &app.colors;
+    let found = store.project(&thread.environment, &project)?;
+    let environment = thread.environment.clone();
+    let add = Button::new(t(app, "Add", &[]))
+        .key("profile-guest-add")
+        .lead(Icon::Plus)
+        .size(ButtonSize::Xs)
+        .tooltip(t(app, "Add this project to the profile", &[]))
+        .on_press(move |app, tx| t3_profiles::join(app, tx, &environment, &project))
+        .build(app);
+    let name = text(found.title.clone()).font(font::ROW_STRONG).color(c.text_muted);
+    let heading = rune::row()
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(t3_images::project(app, &thread.environment, found, 16.0))
+        .child(name.truncate().grow(1.0).w(0.0))
+        .child(add);
+    let row = thread_row(app, thread, Place::List, true);
+    Some(col().key("profile-guest").w_full().pb(8.0).child(heading).child(row))
+}
+
 /// Says that the chosen projects have nothing to show. None when no project is chosen.
-fn nothing_in_projects(app: &App, has_settled: bool) -> Option<El> {
-    let scope = scope(app);
+fn nothing_in_projects(app: &App, scope: &Scope, has_settled: bool) -> Option<El> {
     let selected: Vec<_> = scope.selected_groups().collect();
     let words = match (selected.as_slice(), has_settled) {
         ([], _) => return None,
@@ -302,8 +354,7 @@ fn nothing_in_projects(app: &App, has_settled: bool) -> Option<El> {
     Some(note(app, words, Some(all.on_press(clear_scope))))
 }
 
-fn empty(app: &App) -> El {
-    let scope = scope(app);
+fn empty(app: &App, at: &At, scope: &Scope) -> El {
     let store = app.get::<Store>();
     let action = |label: &str| Button::new(t(app, label, &[])).key("sidebar-empty-action");
     if store.projects().next().is_none() {
@@ -317,7 +368,13 @@ fn empty(app: &App) -> El {
         });
         return note(app, t(app, "No projects yet", &[]), Some(add));
     }
-    if let Some(note) = nothing_in_projects(app, false) {
+    if let Some(id) = at.clone().filter(|_| scope.groups.is_empty()) {
+        let choose = action("Choose projects");
+        let choose = choose.on_press(move |app, tx| t3_profiles::edit(app, tx, &id, false));
+        let choose = (!t3_profiles::is_making(app)).then_some(choose);
+        return note(app, t(app, "No projects yet", &[]), choose);
+    }
+    if let Some(note) = nothing_in_projects(app, scope, false) {
         return note;
     }
     if !scope.hidden_environments.is_empty() {
@@ -360,7 +417,7 @@ fn step(app: &mut App, tx: &mut Tx, key: &Key, selecting: bool) {
         select::extend(app, tx, thread);
     }
     app.get_mut::<Sidebar>().cursor = Some(row.key.clone());
-    tx.scroll_into_view_in(LIST, row.key.clone());
+    tx.scroll_into_view_in(pager::here(app), row.key.clone());
     tx.focus_when_shown(focus, true);
 }
 

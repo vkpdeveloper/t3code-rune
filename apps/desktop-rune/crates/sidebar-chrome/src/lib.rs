@@ -37,8 +37,8 @@ pub use provider_updates::set_provider_updates;
 use rune::{Color, Cx, El, col};
 pub use scope::{
     EnvironmentName, OpenProjectSettings, Scope, ScopeChanged, clear_scope, environments,
-    open_project_settings, scope, set_environments_hidden, set_project_order, set_scope,
-    toggle_scope,
+    offer_only, open_project_settings, scope, set_environments_hidden, set_project_order,
+    set_scope, toggle_scope,
 };
 pub use scope_menu::group_icon;
 pub use search::{

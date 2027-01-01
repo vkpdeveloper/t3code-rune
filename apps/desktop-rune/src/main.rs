@@ -54,6 +54,7 @@ fn register(app: &mut App) {
     t3_markdown::register(app);
     t3_sidebar_row::register(app);
     t3_sidebar_chrome::register(app);
+    t3_profiles::register(app);
     // Before the sidebar, whose next thread is only wanted when no tab is left.
     t3_thread_tabs::register(app);
     t3_sidebar::register(app);

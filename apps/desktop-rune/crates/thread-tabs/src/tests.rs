@@ -27,6 +27,7 @@ impl Window {
         t3_bots::register(&mut app);
         t3_sidebar_row::register(&mut app);
         t3_sidebar_chrome::register(&mut app);
+        t3_profiles::register(&mut app);
         crate::register(&mut app);
         t3_sidebar::register(&mut app);
         t3_branch::register(&mut app);
@@ -397,4 +398,40 @@ fn a_thread_opened_beside_the_one_on_screen_shares_the_window() {
     window.app.emit(&mut window.tx, OpenBeside(b.clone()));
     window.expect(&[a, b], b);
     assert_eq!(tabs(&window.app).partner(a), Some((b, true)));
+}
+
+#[test]
+fn each_profile_keeps_its_own_tabs_also_after_a_restart() {
+    let [a, b, c, ..] = &some_threads()[..] else { panic!("too few threads") };
+    let mut first = at(a);
+    let scope = t3_sidebar_chrome::scope(&first.app);
+    let members = scope.groups.iter().flat_map(|group| &group.members);
+    let projects: Vec<&str> = members.map(|member| member.key.as_str()).collect();
+    let work = serde_json::json!({ "id": "work", "name": "Work", "projects": projects });
+    let profiles = serde_json::json!({ "list": [work] });
+    t3_prefs::ui_state::set(&mut first.app, "profiles", &profiles);
+    t3_prefs::flush(&first.app);
+
+    let mut window = Window::start(first.folder.clone());
+    window.go(a);
+    let work = Some("work".into());
+    t3_profiles::go(&mut window.app, &mut window.tx, work.clone());
+    for thread in [b, c, b] {
+        window.go(thread);
+    }
+    let theirs = tabs(&window.app).open.clone();
+    assert!(!theirs.contains(a) && theirs.contains(c));
+    t3_profiles::go(&mut window.app, &mut window.tx, None);
+    window.expect(&[a], a);
+    // A thread that is gone leaves the profiles one is not in, too.
+    window.app.emit(&mut window.tx, Leaving(vec![c.clone()]));
+    t3_prefs::flush(&window.app);
+
+    let mut again = Window::start(window.folder.clone());
+    again.go(a);
+    t3_profiles::go(&mut again.app, &mut again.tx, work);
+    assert_eq!(again.here(), *b);
+    assert!(!tabs(&again.app).open.contains(c) && !tabs(&again.app).open.contains(a));
+    t3_profiles::go(&mut again.app, &mut again.tx, None);
+    again.expect(&[a], a);
 }

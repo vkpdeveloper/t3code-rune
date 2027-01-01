@@ -8,7 +8,7 @@ use t3_store::{self as store, Id, Store, ThreadGroup, Timestamp};
 
 use crate::actions::{self, or_toast};
 use crate::list::{Kind, List, Section};
-use crate::state::{self, LIST, Sidebar};
+use crate::state::{self, Sidebar};
 use crate::{order, select};
 
 /// Pointer travel that turns a press into a drag.
@@ -151,7 +151,7 @@ fn on_move(app: &mut App, tx: &mut Tx, drag: &Drag) {
     let Some(dragging) = &mut sidebar.drag else { return };
     dragging.on_page = on_page;
     if !on_page {
-        tx.elements_at_in(LIST, x, y, aim);
+        tx.elements_at_in(crate::pager::here(app), x, y, aim);
     }
 }
 

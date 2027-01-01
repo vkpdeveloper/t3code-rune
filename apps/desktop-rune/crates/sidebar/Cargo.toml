@@ -16,6 +16,7 @@ t3-ui = { path = "../ui" }
 t3-prefs = { path = "../prefs" }
 t3-sidebar-row = { path = "../sidebar-row" }
 t3-sidebar-chrome = { path = "../sidebar-chrome" }
+t3-profiles = { path = "../profiles" }
 t3-composer = { path = "../composer" }
 t3-bots = { path = "../bots" }
 t3-native = { path = "../native" }

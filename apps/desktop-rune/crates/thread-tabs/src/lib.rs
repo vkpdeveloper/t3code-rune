@@ -3,6 +3,7 @@
 //! Two tabs can share a split view. Going to either shows both, and going to another tab leaves
 //! them together for later.
 
+mod profiles;
 mod split;
 mod state;
 #[cfg(test)]
@@ -40,6 +41,8 @@ struct ThreadTabs {
     /// Tabs in the order they were on screen, the latest first.
     recent: Vec<ThreadRef>,
     strip: view::Strip,
+    /// The tabs of the profiles the person is not in.
+    away: profiles::Away,
     /// The left half's share of a split view.
     share: f32,
     /// The finished run the thread in the other half was last marked visited for.
@@ -48,6 +51,7 @@ struct ThreadTabs {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
     open: Vec<(EnvironmentId, Id)>,
     #[serde(default)]
     pairs: Vec<[(EnvironmentId, Id); 2]>,
@@ -55,20 +59,40 @@ struct Saved {
     pinned: Vec<(EnvironmentId, Id)>,
 }
 
+impl Saved {
+    fn of(tabs: &Tabs) -> Self {
+        let name = |thread: &ThreadRef| (thread.environment.clone(), thread.thread.clone());
+        Self {
+            open: tabs.open.iter().map(name).collect(),
+            pairs: tabs.pairs.iter().map(|pair| pair.each_ref().map(name)).collect(),
+            pinned: tabs.pinned.iter().map(name).collect(),
+        }
+    }
+
+    fn tabs(self) -> Tabs {
+        let thread = |(environment, thread)| ThreadRef { environment, thread };
+        let open = self.open.into_iter().map(thread).collect();
+        let pairs = self.pairs.into_iter().map(|pair| pair.map(thread)).collect();
+        let pinned = self.pinned.into_iter().map(thread).collect();
+        Tabs { open, active: None, pairs, pinned }
+    }
+}
+
 pub fn register(app: &mut App) {
     let saved: Saved = ui_state::get(app, SAVED).unwrap_or_default();
-    let thread = |(environment, thread)| ThreadRef { environment, thread };
-    let open: Vec<ThreadRef> = saved.open.into_iter().map(thread).collect();
-    let listed = open.iter().cloned().collect();
-    let pairs = saved.pairs.into_iter().map(|pair| pair.map(thread)).collect();
-    let pinned = saved.pinned.into_iter().map(thread).collect();
-    let tabs = Tabs { open, active: None, pairs, pinned };
+    let tabs = saved.tabs();
+    let listed = tabs.open.iter().cloned().collect();
     let share = ui_state::get(app, split::SHARE).unwrap_or(0.5);
-    app.insert(ThreadTabs { tabs, listed, share, ..ThreadTabs::default() });
+    let away = profiles::Away::load(app);
+    app.insert(ThreadTabs { tabs, listed, share, away, ..ThreadTabs::default() });
     app.insert_per_window::<Split>();
     app.insert(PageDrop { hold: view::hold_thread, drop: view::drop_thread });
 
-    app.on::<Navigate>(|app, tx, _| follow(app, tx));
+    profiles::register(app);
+    app.on::<Navigate>(|app, tx, Navigate(route)| {
+        profiles::bring(app, tx, route);
+        follow(app, tx);
+    });
     app.on::<NewThreadShown>(|app, tx, _| follow(app, tx));
     app.on::<ShellChanged>(|app, tx, ShellChanged(environment)| {
         close_deleted(app, tx, environment);
@@ -77,8 +101,12 @@ pub fn register(app: &mut App) {
     });
     app.on::<DraftMoved>(|app, tx, moved| {
         update(app, tx, |tabs| tabs.rename(&moved.from, &moved.to));
+        profiles::everywhere(app, |tabs| tabs.rename(&moved.from, &moved.to));
     });
-    app.on::<Leaving>(|app, tx, Leaving(threads)| leave(app, tx, threads));
+    app.on::<Leaving>(|app, tx, Leaving(threads)| {
+        leave(app, tx, threads);
+        profiles::everywhere(app, |tabs| tabs.close(threads));
+    });
     app.on::<OpenBehind>(|app, tx, OpenBehind(thread)| {
         if is_on(app) {
             update(app, tx, |tabs| tabs.add(thread, None));
@@ -210,11 +238,7 @@ fn update(app: &mut App, tx: &mut Tx, change: impl FnOnce(&mut Tabs)) {
         return;
     }
     let name = |thread: &ThreadRef| (thread.environment.clone(), thread.thread.clone());
-    let saved = Saved {
-        open: tabs.open.iter().map(name).collect(),
-        pairs: tabs.pairs.iter().map(|pair| pair.each_ref().map(name)).collect(),
-        pinned: tabs.pinned.iter().map(name).collect(),
-    };
+    let saved = Saved::of(tabs);
     if let Some(active) = tabs.active.as_ref().filter(|_| tabs.active != before.active) {
         tx.scroll_into_view_in(view::STRIP, view::tab_key(active));
     }

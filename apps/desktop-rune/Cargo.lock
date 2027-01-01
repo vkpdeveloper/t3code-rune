@@ -5446,6 +5446,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3-profiles"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-core",
+ "t3-prefs",
+ "t3-sidebar-chrome",
+ "t3-store",
+ "t3-ui",
+]
+
+[[package]]
 name = "t3-queue"
 version = "0.1.0"
 dependencies = [
@@ -5718,6 +5733,7 @@ dependencies = [
  "t3-model-picker",
  "t3-native",
  "t3-prefs",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-settings-appearance",
@@ -5872,6 +5888,7 @@ dependencies = [
  "t3-pr-detail",
  "t3-prefs",
  "t3-preview",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-right-panel",
@@ -6170,6 +6187,7 @@ dependencies = [
  "t3-pr-list",
  "t3-prefs",
  "t3-preview",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-right-panel",

@@ -115,8 +115,12 @@ pub fn on_navigate(app: &mut App, tx: &mut Tx, route: &Route) {
     if present {
         visit(app, tx, &thread, true, None, quiet);
     }
+    // Another profile comes back scrolled as it was left.
+    if t3_profiles::is_changing(app) {
+        return;
+    }
     // Pressing a row it already shows moves nothing; one further away scrolls into view.
-    tx.scroll_into_view_in(state::LIST, thread_key(&thread, settled));
+    tx.scroll_into_view_in(crate::pager::here(app), thread_key(&thread, settled));
 }
 
 /// Keeps the open thread read as it finishes, and leaves it when it is deleted.

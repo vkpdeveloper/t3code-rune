@@ -9,6 +9,7 @@ use std::time::Duration;
 use rune::Tx;
 use t3_core::{App, EnvironmentId, ThreadRef, motion};
 use t3_prefs::{client, ui_state};
+use t3_profiles::At;
 use t3_sidebar_chrome::Scope;
 use t3_store::{Id, Status, Store, ThreadStatus, Timestamp};
 
@@ -19,7 +20,7 @@ use crate::list::{self, Entry, FolderInput, Input, List, SETTLED_FIRST};
 use crate::navigate::Open;
 use crate::select::Selection;
 
-/// Key of the scrolling list, for revealing rows and finding the one under the pointer.
+/// Key of the scrolling list of All projects. See [`crate::pager::here`].
 pub const LIST: &str = "sidebar-list";
 
 const TOGGLED: &str = "sidebar.toggled";
@@ -52,6 +53,10 @@ pub struct Sidebar {
     edits: u64,
     armed: Option<Timestamp>,
     cache: RefCell<Option<Cache>>,
+    /// The list of the profile in sight beside this one.
+    beside: RefCell<Option<Cache>>,
+    pub pager: crate::pager::Pager,
+    waiting: RefCell<Option<(Rc<Scope>, Rc<HashSet<At>>)>>,
 }
 
 /// Differs whenever something the list reads has changed.
@@ -98,6 +103,9 @@ impl Sidebar {
             edits: 0,
             armed: None,
             cache: RefCell::default(),
+            beside: RefCell::default(),
+            pager: crate::pager::Pager::load(app),
+            waiting: RefCell::default(),
         }
     }
 
@@ -139,7 +147,7 @@ pub fn toggle(app: &mut App, tx: &mut Tx, key: &str) {
     glide(tx);
 }
 
-fn stamp(app: &App) -> Stamp {
+fn stamp(app: &App, scope: Rc<Scope>) -> Stamp {
     let mut hasher = DefaultHasher::new();
     // Scope identity already tracks every environment and shell revision, but not this setting.
     let mut groups: Vec<_> = app
@@ -149,29 +157,60 @@ fn stamp(app: &App) -> Stamp {
         .collect();
     groups.sort_unstable();
     (groups, app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
-    Stamp { scope: t3_sidebar_chrome::scope(app), rest: hasher.finish() }
+    Stamp { scope, rest: hasher.finish() }
 }
 
 /// The rows to show now. Built again only when something it reads has changed.
 pub fn list(app: &App) -> Rc<List> {
+    kept(app, t3_profiles::scope(app), false)
+}
+
+/// The rows of a profile that is only in sight beside the one the person is in.
+pub fn list_beside(app: &App, at: &At) -> Rc<List> {
+    kept(app, t3_profiles::scope_of(app, at), true)
+}
+
+fn kept(app: &App, scope: Rc<Scope>, beside: bool) -> Rc<List> {
     let sidebar = app.get::<Sidebar>();
-    let (now, stamp) = (Timestamp::now(), stamp(app));
-    if let Some(cache) = &*sidebar.cache.borrow()
+    let cache = if beside { &sidebar.beside } else { &sidebar.cache };
+    let (now, stamp) = (Timestamp::now(), stamp(app, scope));
+    if let Some(cache) = &*cache.borrow()
         && cache.stamp == stamp
         && cache.until.is_none_or(|until| now < until)
     {
         return cache.list.clone();
     }
-    let (list, until) = build(app, sidebar, now);
+    let (mut list, until) = build(app, sidebar, &stamp.scope, now);
+    list.beside = beside;
     let list = Rc::new(list);
-    *sidebar.cache.borrow_mut() = Some(Cache { stamp, until, list: list.clone() });
+    *cache.borrow_mut() = Some(Cache { stamp, until, list: list.clone() });
     list
+}
+
+/// The profiles with a thread that waits for the person.
+pub fn waiting(app: &App) -> Rc<HashSet<At>> {
+    let scope = t3_profiles::scope(app);
+    let kept = &app.get::<Sidebar>().waiting;
+    if let Some((from, waiting)) = &*kept.borrow()
+        && Rc::ptr_eq(from, &scope)
+    {
+        return waiting.clone();
+    }
+    let store = app.get::<Store>();
+    let threads = crate::navigate::waiting_threads(app);
+    let projects = threads.iter().filter_map(|id| {
+        store.thread(id).map(|thread| (id.environment.clone(), thread.project_id.clone()))
+    });
+    let waiting = Rc::new(t3_profiles::waiting_in(app, &projects.collect()));
+    *kept.borrow_mut() = Some((scope, waiting.clone()));
+    waiting
 }
 
 /// [`list`] as it would be with nothing being dragged.
 pub fn list_at_rest(app: &mut App) -> List {
     let drag = app.get_mut::<Sidebar>().drag.take();
-    let list = build(app, app.get::<Sidebar>(), Timestamp::now()).0;
+    let scope = t3_profiles::scope(app);
+    let list = build(app, app.get::<Sidebar>(), &scope, Timestamp::now()).0;
     app.get_mut::<Sidebar>().drag = drag;
     list
 }
@@ -216,13 +255,12 @@ fn gather(
     (entries, until)
 }
 
-fn build(app: &App, sidebar: &Sidebar, now: Timestamp) -> (List, Option<Timestamp>) {
+fn build(app: &App, sidebar: &Sidebar, scope: &Scope, now: Timestamp) -> (List, Option<Timestamp>) {
     let settings = client::settings(app);
-    let scope = t3_sidebar_chrome::scope(app);
-    let (entries, until) = gather(app, sidebar, &scope, now);
+    let (entries, until) = gather(app, sidebar, scope, now);
     let boring = settings.boring_sidebar_enabled;
     let open_thread = crate::navigate::open_thread_of(app);
-    let folders = boring.then(|| folders(&scope, sidebar.drag.as_ref()));
+    let folders = boring.then(|| folders(scope, sidebar.drag.as_ref()));
     let list = list::arrange(Input {
         entries,
         working_shelf: settings.sidebar_working_shelf_enabled && !boring,

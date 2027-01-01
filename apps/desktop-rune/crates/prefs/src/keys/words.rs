@@ -40,6 +40,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("tabs.moveLeft", "Move this side of the split view left"),
     ("tabs.moveRight", "Move this side of the split view right"),
     ("tabs.pin", "Pin or unpin the tab"),
+    ("profile.all", "Show all projects"),
+    ("profile.next", "Go to the next profile"),
+    ("profile.previous", "Go to the previous profile"),
+    ("profile.new", "Make a profile"),
     ("pullRequest.copyNumber", "Copy the pull request number"),
     ("diff.toggle", "Show or hide the diff"),
     ("preview.toggle", "Show or hide the browser"),
@@ -161,7 +165,9 @@ const CONDITIONS: &[(&str, &str, &str)] = &[
 
 fn jump(command: &str) -> Option<(&'static str, &str)> {
     let model = command.strip_prefix("modelPicker.jump.").map(|n| ("Choose model {n}", n));
-    model.or_else(|| command.strip_prefix("tabs.jump.").map(|n| ("Go to tab {n}", n)))
+    let tab = || command.strip_prefix("tabs.jump.").map(|n| ("Go to tab {n}", n));
+    let profile = || command.strip_prefix("profile.jump.").map(|n| ("Go to profile {n}", n));
+    model.or_else(tab).or_else(profile)
 }
 
 fn script(command: &str) -> Option<String> {

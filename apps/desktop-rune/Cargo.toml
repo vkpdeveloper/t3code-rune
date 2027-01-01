@@ -22,6 +22,7 @@ t3-backend = { path = "crates/backend" }
 t3-server-updates = { path = "crates/server-updates" }
 t3-markdown = { path = "crates/markdown" }
 t3-sidebar-row = { path = "crates/sidebar-row" }
+t3-profiles = { path = "crates/profiles" }
 t3-sidebar-chrome = { path = "crates/sidebar-chrome" }
 t3-sidebar = { path = "crates/sidebar" }
 t3-thread-tabs = { path = "crates/thread-tabs" }
