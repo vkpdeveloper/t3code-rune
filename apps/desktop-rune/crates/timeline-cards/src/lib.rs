@@ -44,6 +44,7 @@ pub fn register(app: &mut App) {
     app.insert(state::Cards::default());
     app.insert(t3_timeline_user::MessageCard(message_card));
     setup::register(app);
+    panel::register(app);
     app.fill(Slot::Overlay("timeline-cards"), plan::save_dialog);
 }
 

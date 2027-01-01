@@ -24,7 +24,7 @@ use t3_ui::{motion, separator};
 use state::Requests;
 
 pub use approval_text::spelled_out;
-pub use children::{WaitingChild, waiting_children};
+pub use children::{WaitingChild, helper_requests, waiting_children};
 pub use question::{focus_question, has_focus, name_folder, paste_answer, type_answer};
 pub use words::{Voice, answer_text, answering, focus_answer, lend_voice, write_answer};
 

@@ -24,6 +24,7 @@ use t3_core::{App, ThreadRef};
 use t3_store::{Item, ItemBody, Store};
 
 pub use command::display as command_text;
+pub use entry::changed_lines;
 pub use state::Toggled;
 
 pub fn register(app: &mut App) {

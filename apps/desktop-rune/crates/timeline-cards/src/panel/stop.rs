@@ -3,13 +3,58 @@
 use rune::{El, Tx};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
-use t3_store::Store;
+use t3_store::{Id, Store};
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, icon, toast};
 
-use crate::overview::{self, Agent};
+use super::for_thread;
+use crate::overview::{self, Agent, Overview};
 use crate::state;
 
-/// The Stop button, for agents that can be reached.
+/// What a stop goes to.
+struct Target {
+    stop: Stop,
+    record: Option<Id>,
+    child: Option<ThreadRef>,
+}
+
+fn target(app: &App, parent: &ThreadRef, agent: &Agent) -> Option<Target> {
+    let stop = stop_target(agent)?;
+    let record = agent.record.map(|record| record.id.clone());
+    let child = agent
+        .record
+        .and_then(|record| crate::subagent::thread_of(app, parent, record))
+        .or_else(|| {
+            agent
+                .thread_id
+                .map(|id| ThreadRef { environment: parent.environment.clone(), thread: id.into() })
+        });
+    Some(Target { stop, record, child })
+}
+
+/// How many agents [`all`] would stop.
+pub(super) fn count(overview: &Overview) -> usize {
+    overview.everyone().filter(|agent| stop_target(agent).is_some()).count()
+}
+
+/// Stops every agent that can be reached, those who started others first, so that they do not start
+/// new ones in place of those that stop.
+pub(super) fn all(app: &mut App, tx: &mut Tx, parent: &ThreadRef) {
+    let overview = for_thread(app.get::<Store>(), parent);
+    let targets: Vec<_> = overview
+        .everyone()
+        .filter_map(|agent| Some((busy_key(&agent.key), target(app, parent, agent)?)))
+        .collect();
+    for (key, target) in targets {
+        stop(app, tx, parent, &key, target.stop, target.record.as_deref(), target.child.as_ref());
+    }
+}
+
+/// Shared by all buttons for one agent, so that none sends a second stop.
+fn busy_key(agent: &str) -> String {
+    format!("subagent-{agent}-stop")
+}
+
+/// The Stop button, for agents that can be reached. `key` tells its places apart.
 pub(super) fn button(
     app: &App,
     parent: &ThreadRef,
@@ -17,40 +62,30 @@ pub(super) fn button(
     key: &str,
     title: &str,
 ) -> Option<El> {
-    let target = stop_target(agent)?;
-    let label = match target {
+    let target = target(app, parent, agent)?;
+    let label = match target.stop {
         Stop::Workflow => t(app, "Stop entire workflow", &[]),
         _ => t(app, "Stop subagent {threadTitle}", &[("threadTitle", title.into())]),
     };
-    let tip = match target {
+    let tip = match target.stop {
         Stop::Workflow => label.clone(),
         _ => t(app, "Stop subagent", &[]),
     };
-    let busy_key = format!("{key}-stop");
+    let busy_key = busy_key(&agent.key);
+    let is_busy = state::is_busy(app, &busy_key);
     let parent = parent.clone();
-    let record = agent.record.map(|record| record.id.clone());
-    let child = agent
-        .record
-        .and_then(|record| crate::subagent::thread_of(app, &parent, record))
-        .or_else(|| {
-            agent
-                .thread_id
-                .map(|id| ThreadRef { environment: parent.environment.clone(), thread: id.into() })
-        });
     let square = icon(Icon::Square, 12.0).color(app.colors.error);
-    let press = {
-        let busy_key = busy_key.clone();
-        move |app: &mut App, tx: &mut Tx| {
-            stop(app, tx, &parent, &busy_key, target, record.as_deref(), child.as_ref());
-        }
+    let press = move |app: &mut App, tx: &mut Tx| {
+        let (record, child) = (target.record.as_deref(), target.child.as_ref());
+        stop(app, tx, &parent, &busy_key, target.stop, record, child);
     };
     Some(
         Button::icon(Icon::Square, label)
-            .key(busy_key.clone())
+            .key(format!("{key}-stop"))
             .kind(ButtonKind::Ghost)
             .size(ButtonSize::Micro)
             .lead_el(square)
-            .busy(state::is_busy(app, &busy_key))
+            .busy(is_busy)
             .tooltip(tip)
             .on_press(press)
             .build(app),

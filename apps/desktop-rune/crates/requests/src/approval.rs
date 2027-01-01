@@ -135,7 +135,7 @@ pub fn view(
                     let field = feedback(app, thread, pending);
                     col().key("words").grow(1.0).w(0.0).min_w(240.0).child(field)
                 }))
-                .child(actions(app, thread, pending, request, leads)),
+                .child(actions(app, thread, pending, request, leads, "")),
         );
     Some(section)
 }
@@ -251,6 +251,8 @@ fn actions(
     pending: &PendingRequestItem,
     request: &ApprovalRequest,
     leads: bool,
+    // Tells two menus apart when the chat and the subagents panel both show the request.
+    place: &str,
 ) -> El {
     let sent = app.get::<Requests>().outbox.contains(&(thread.clone(), pending.id.clone()));
     let off = sent || !is_live(pending);
@@ -287,9 +289,12 @@ fn actions(
             }
             item
         });
-        menu(app, &format!("more-{}", pending.id), trigger.disabled(off).build(app), |menu| {
-            menu.items(items).placement(Placement::TopEnd)
-        })
+        menu(
+            app,
+            &format!("more-{place}{}", pending.id),
+            trigger.disabled(off).build(app),
+            |menu| menu.items(items).placement(Placement::TopEnd),
+        )
     });
     let main = main.into_iter().map(|choice| {
         let accept = choice.decision == Decision::Accept;
@@ -307,6 +312,33 @@ fn actions(
     });
     // As tall as the field beside it, so they share a middle while it has one line.
     row().h(36.0).gap(8.0).items_center().children(rest).children(main)
+}
+
+/// What a helper wants to do and the decisions on it, for a list that names the helper itself.
+pub fn brief(app: &App, thread: &ThreadRef, pending: &PendingRequestItem) -> Option<El> {
+    let request = body(pending)?;
+    let gone = (!is_live(pending)).then(|| {
+        let words = "Provider process is gone. Interrupt or restart the child thread to respond.";
+        notice(app, Tone::Warning, t(app, words, &[]), None)
+    });
+    let why = request.full_access_override.as_deref().map(|why| {
+        text(override_words(app, why)).font(font::SMALL).color(app.colors.text_muted).wrap()
+    });
+    let label = title(app, request);
+    let view = col()
+        .key(format!("brief-{}", pending.id))
+        .role("group")
+        .label(label)
+        .w_full()
+        .px(16.0)
+        .gap(8.0)
+        .children(reason(app, request))
+        .child(detail(app, &format!("brief-{}", pending.id), request))
+        .children(gone)
+        .children(why)
+        .children(error(app, thread, pending))
+        .child(actions(app, thread, pending, request, false, "brief-").self_end());
+    Some(view)
 }
 
 /// The approvals of a subagent, answered in its own thread.
@@ -350,7 +382,7 @@ pub fn child(app: &App, thread: &ThreadRef) -> Option<El> {
                 .children(reason(app, request))
                 .children(why)
                 .children(error(app, thread, pending))
-                .child(actions(app, thread, pending, request, false).self_end());
+                .child(actions(app, thread, pending, request, false, "").self_end());
             Some(view)
         });
     let parts: Vec<El> = parts.collect();
