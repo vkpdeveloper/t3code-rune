@@ -9,7 +9,7 @@ use t3_store::{
 use t3_ui::{Button, ButtonSize, Icon, Toast, font, icon, toast};
 
 use crate::line::{self, Line};
-use crate::{clock, lifecycle, state};
+use crate::{clock, go_on, lifecycle, state};
 
 pub(crate) fn row(app: &App, thread: &ThreadRef, item: &Item, error: &ErrorItem) -> El {
     let c = &app.colors;
@@ -61,7 +61,9 @@ pub(crate) fn row(app: &App, thread: &ThreadRef, item: &Item, error: &ErrorItem)
     // Only the turn that was cut off last can still be picked up.
     let latest = app.get::<Store>().thread(thread).and_then(|shell| shell.latest_run_id.as_ref());
     if failed && is_limit && item.run_id.is_some() && item.run_id.as_ref() == latest {
-        line = line.below(recovery(app, thread, false));
+        line = line.below(recovery(app, thread, false, true, item.run_id.as_ref()));
+    } else if failed && let Some(on) = go_on::buttons(app, thread, item.run_id.as_ref(), vec![]) {
+        line = line.below(on.py(4.0));
     }
     line.build(app)
 }
@@ -121,6 +123,16 @@ pub(crate) fn snoozed_for_limit(thread: &Thread) -> bool {
     limit(thread).is_some_and(|limit| limit.snoozed)
 }
 
+/// Whether a usage limit cut the thread off, and it will not go on by itself.
+pub(crate) fn stopped_at_limit(thread: &Thread) -> bool {
+    limit(thread).is_some_and(|limit| !limit.resumes)
+}
+
+/// When the limit that cut a thread off ends, and whether it goes on by itself then.
+pub(crate) fn limit_ends(thread: &Thread) -> Option<(Timestamp, bool)> {
+    limit(thread).filter(|limit| !limit.passed).map(|limit| (limit.reset, limit.resumes))
+}
+
 fn limit(shell: &Thread) -> Option<Limit> {
     let settled = shell.settled_override.as_deref() == Some("settled");
     let limited = shell.last_error_class.as_deref() == Some("usage_limit");
@@ -147,13 +159,18 @@ fn limit(shell: &Thread) -> Option<Limit> {
 /// What can be done about a usage limit that stopped the thread: resume at the reset, or sleep
 /// until then. Empty when no limit is in the way, or nothing says when it ends.
 pub fn limit_recovery(app: &App, thread: &ThreadRef) -> El {
-    recovery(app, thread, true)
+    recovery(app, thread, true, true, None)
 }
 
-/// `alone` when nothing beside it says when the limit ends.
-fn recovery(app: &App, thread: &ThreadRef, alone: bool) -> El {
+/// The same for a helper, which nobody snoozes.
+pub(crate) fn helper_recovery(app: &App, thread: &ThreadRef) -> El {
+    recovery(app, thread, true, false, None)
+}
+
+/// `alone` when nothing beside it says when the limit ends. `run` offers another agent for it.
+fn recovery(app: &App, thread: &ThreadRef, alone: bool, can_snooze: bool, run: Option<&Id>) -> El {
     let Some(limit) = app.get::<Store>().thread(thread).and_then(|shell| limit(shell)) else {
-        return rune::el();
+        return go_on::buttons(app, thread, run, vec![]).map_or_else(rune::el, |on| on.py(4.0));
     };
     if !limit.passed {
         // The wording turns over at the reset.
@@ -197,17 +214,18 @@ fn recovery(app: &App, thread: &ThreadRef, alone: bool) -> El {
         (false, false) => "Resume at reset",
     };
     let snooze = if limit.snoozed { "Wake now" } else { "Snooze until reset" };
-    let buttons = rune::row()
-        .gap(6.0)
-        .flex_wrap()
-        .child(button("resume", resume, false, change(Some(!limit.resumes), None)))
-        .child(button(
-            "snooze",
-            snooze,
-            !limit.snoozed && limit.passed,
-            change(None, Some(!limit.snoozed)),
-        ));
-    col().key(key.clone()).w_full().gap(6.0).py(4.0).children(when).child(buttons)
+    let mut wait = vec![button("resume", resume, false, change(Some(!limit.resumes), None))];
+    if can_snooze {
+        let change = change(None, Some(!limit.snoozed));
+        wait.push(button("snooze", snooze, !limit.snoozed && limit.passed, change));
+    }
+    let buttons = if can_snooze {
+        go_on::buttons(app, thread, run, wait)
+    } else {
+        // Under the other requests in the list of helpers, whose buttons stand there.
+        Some(rune::row().w_full().gap(6.0).flex_wrap().justify_end().children(wait))
+    };
+    col().key(key.clone()).w_full().gap(6.0).py(4.0).children(when).children(buttons)
 }
 
 fn recover(
@@ -227,6 +245,8 @@ fn recover(
     if !state::begin(app, tx, key) {
         return;
     }
+    // Waiting for the reset is their answer to a handoff that is about to start.
+    t3_handoff::cancel(app, tx, thread);
     let key = key.to_owned();
     t3_store::recover_from_limit(app, tx, thread, change, move |app, tx, result| {
         state::end(app, tx, &key);

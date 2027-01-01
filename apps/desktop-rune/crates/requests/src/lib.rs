@@ -24,10 +24,14 @@ use t3_ui::{motion, separator};
 
 use state::Requests;
 
+pub use answer::{Asking, Step, takes_text};
+pub use approval::{Choice, choices, detail as approval_detail, is_live, problem};
 pub use approval_text::spelled_out;
-pub use children::{WaitingChild, waiting_children};
+pub use children::{WaitingChild, helper_requests, waiting_children};
 pub use question::{focus_question, has_focus, name_folder, paste_answer, type_answer};
 pub use quick::{Asked, Quick, asked, press as press_quick};
+pub use send::{Reply, reply};
+pub use state::waiting_items;
 pub use words::{Voice, answer_text, answering, focus_answer, lend_voice, write_answer};
 
 pub fn register(app: &mut App) {

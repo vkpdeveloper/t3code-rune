@@ -62,6 +62,44 @@ impl When {
             Self::Or { left, .. } => left.wants(out),
         }
     }
+
+    fn names<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Self::Identifier { name } => out.push(name),
+            Self::Not { node } => node.names(out),
+            Self::And { left, right } | Self::Or { left, right } => {
+                left.names(out);
+                right.names(out);
+            }
+        }
+    }
+}
+
+/// Whether there is a moment in the main window when both conditions hold.
+pub fn can_meet(one: Option<&When>, other: Option<&When>) -> bool {
+    /// Only one of these has focus at a time.
+    const PLACES: [&str; 3] = ["terminalFocus", "previewFocus", "composerFocus"];
+    /// Past this many names, trying every case takes too long.
+    const MOST: usize = 12;
+    let mut names = Vec::new();
+    for when in [one, other].into_iter().flatten() {
+        when.names(&mut names);
+    }
+    names.sort_unstable();
+    names.dedup();
+    names.retain(|name| !["isMac", "isDesktop", "isWeb", "threadTabs"].contains(name));
+    if names.len() > MOST {
+        return true;
+    }
+    (0..1_u32 << names.len()).any(|case| {
+        let is = |name: &str| match name {
+            "isMac" => cfg!(target_os = "macos"),
+            "isDesktop" | "threadTabs" => true,
+            name => names.iter().position(|it| *it == name).is_some_and(|at| (case >> at) & 1 == 1),
+        };
+        PLACES.iter().filter(|place| is(place)).count() <= 1
+            && [one, other].into_iter().flatten().all(|when| when.holds(&is))
+    })
 }
 
 /// Writes the text [`When::parse`] reads back.

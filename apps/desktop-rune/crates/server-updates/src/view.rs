@@ -1,26 +1,25 @@
 //! The pieces the places that show servers are built from.
 
-use rune::{El, LiveRegion, Side, Tx, col, row, text};
+use rune::{Cx, El, LiveRegion, Side, Tx, row, text};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::intent::Navigate;
-use t3_core::{App, EnvironmentId, Route};
+use t3_core::{App, EnvironmentId, Route, ThreadRef};
 use t3_prefs::{t, t_in};
 use t3_ui::{
-    Button, ButtonKind, ButtonSize, Icon, Toast, font, icon, motion, status_dot, text_button, toast,
+    Button, ButtonKind, ButtonSize, Icon, Toast, Tone, font, icon, motion, status_dot, text_button,
+    toast,
 };
 
 use crate::run::{self, Progress, Stage, split_link};
 use crate::{Offer, all_behind, behind, label, offer, progress};
 
-/// The button for a server that is behind: update it, try again, or copy what to run there.
-pub fn action(app: &App, environment: &EnvironmentId) -> Option<El> {
-    if !app.environments.contains_key(environment) {
+/// What can be done about a server that is behind, and what that is called.
+fn step(app: &App, environment: &EnvironmentId) -> Option<(String, Offer)> {
+    if !app.environments.contains_key(environment) || run::is_running(app, environment) {
         return None;
     }
-    if run::is_running(app, environment) {
-        return None;
-    }
+    behind(app, environment)?;
     let state = progress(app, environment);
-    let behind = behind(app, environment)?;
     let offer = offer(app, environment)?;
     let words = match &offer {
         Offer::Update { .. } | Offer::NotAllowed if state.is_some() => t(app, "Retry", &[]),
@@ -31,6 +30,20 @@ pub fn action(app: &App, environment: &EnvironmentId) -> Option<El> {
         Offer::Command { updates: false, .. } => t(app, "Copy relaunch command", &[]),
         Offer::Managed(_) | Offer::OnThatMachine | Offer::OtherTrack(_) => return None,
     };
+    Some((words, offer))
+}
+
+fn take(app: &mut App, tx: &mut Tx, environment: &EnvironmentId) {
+    match offer(app, environment) {
+        Some(Offer::Command { command, updates }) => copy(app, tx, environment, command, updates),
+        _ => run::update(app, tx, environment),
+    }
+}
+
+/// The button for a server that is behind: update it, try again, or copy what to run there.
+pub fn action(app: &App, environment: &EnvironmentId) -> Option<El> {
+    let (words, offer) = step(app, environment)?;
+    let behind = behind(app, environment)?;
     let args = [
         ("serverVersion", behind.server.as_str().into()),
         ("clientVersion", behind.app.as_str().into()),
@@ -44,12 +57,7 @@ pub fn action(app: &App, environment: &EnvironmentId) -> Option<El> {
             t(app, "Update available: {serverVersion} → {clientVersion}", &args)
         }))
         .disabled(offer == Offer::NotAllowed)
-        .on_press(move |app, tx| match crate::offer(app, &environment) {
-            Some(Offer::Command { command, updates }) => {
-                copy(app, tx, &environment, command, updates);
-            }
-            _ => run::update(app, tx, &environment),
-        });
+        .on_press(move |app, tx| take(app, tx, &environment));
     Some(button.build(app))
 }
 
@@ -148,53 +156,37 @@ pub fn update_all(app: &App) -> Option<El> {
     })
 }
 
-/// Over the message box of a thread, while the server it lives on updates or could not.
-pub fn banner(app: &App, environment: &EnvironmentId) -> Option<El> {
-    let c = &app.colors;
+/// On the message box of a thread, while the server it lives on updates or could not.
+pub(crate) fn rows(app: &App, _: &mut Cx<App>, thread: &ThreadRef) -> Vec<Item> {
+    update_row(app, &thread.environment).into_iter().collect()
+}
+
+fn update_row(app: &App, environment: &EnvironmentId) -> Option<Item> {
     let state = progress(app, environment)?;
     let name = label(app, environment);
     let named = |text: &str| t(app, text, &[("environment", name.as_str().into())]);
-    let (title, words, ink) = match state {
+    let short = t(app, "a server update", &[]);
+    let message = match state {
         Progress::Running(stage) => {
-            (named("Updating {environment} server"), stage_words(app, stage), c.text_muted)
+            let title = named("Updating {environment} server");
+            let item = Item::new("server-update", Order::Runs, Icon::Download, title);
+            return Some(item.short(short).detail(stage_words(app, stage)));
         }
-        Progress::Failed(message) => (
-            named("Could not update {environment} server"),
-            split_link(message).0.to_owned(),
-            c.error,
-        ),
+        Progress::Failed(message) => split_link(message).0.to_owned(),
     };
-    let is_failed = matches!(state, Progress::Failed(_));
-    let lines = col()
-        .grow(1.0)
-        .w(0.0)
-        .child(text(title).font(font::ROW).color(c.text).wrap())
-        .child(text(words).font(font::SMALL).color(c.text_muted).wrap().max_lines(3));
-    let close = is_failed.then(|| {
-        let environment = environment.clone();
-        Button::icon(Icon::X, t(app, "Dismiss update notice", &[]))
-            .key("server-update-dismiss")
-            .kind(ButtonKind::GhostMuted)
-            .size(ButtonSize::Sm)
-            .on_press(move |app, tx| run::dismiss(app, tx, &environment))
-            .build(app)
-    });
-    let mark = if is_failed { Icon::TriangleAlert } else { Icon::Download };
-    Some(
-        row()
-            .key("server-update-banner")
-            .w_full()
-            .pl(16.0)
-            .pr(8.0)
-            .py(8.0)
-            .gap(8.0)
-            .items_center()
-            .live_region(LiveRegion::Polite)
-            .child(icon(mark, 16.0).color(ink))
-            .child(lines)
-            .children(is_failed.then(|| action(app, environment)).flatten())
-            .children(close),
-    )
+    let title = named("Could not update {environment} server");
+    let words = text(message).font(font::SMALL).color(app.colors.text_muted).wrap();
+    let gone = environment.clone();
+    let item = Item::new("server-update", Order::Notes, Icon::TriangleAlert, title)
+        .tone(Tone::Error)
+        .short(short)
+        .body(words)
+        .close(move |app, tx| run::dismiss(app, tx, &gone));
+    let Some((words, offer)) = step(app, environment) else { return Some(item) };
+    let why = refusal(app, &offer);
+    let environment = environment.clone();
+    let act = Action::new(words, move |app, tx| take(app, tx, &environment));
+    Some(item.action(act.main().disabled_because(why)))
 }
 
 /// What the notice in the sidebar is about.
