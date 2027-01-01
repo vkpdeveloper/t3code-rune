@@ -18,7 +18,7 @@ use crate::sessions::{Nav, Session, TabId};
 use crate::state::{self, browser, browser_mut};
 use crate::stream::Size;
 use crate::surface::{PAGE, Placed};
-use crate::{annotate, capture, float, history, toolbar};
+use crate::{adjust, annotate, capture, float, history, toolbar};
 
 /// Each page is a process of its own. The others load again when their tab is picked.
 const MOST_RUNNING: usize = 6;
@@ -249,6 +249,7 @@ pub fn end(app: &mut App, tab: &str) {
     let state = browser_mut(app);
     state.web.live.end(tab);
     state.web.views.remove(tab);
+    state.adjusts.remove(tab);
     release_unused(state);
 }
 
@@ -612,14 +613,19 @@ fn hear(app: &mut App, tx: &mut Tx, thread: &ThreadRef, tab: &TabId, event: Even
                 session.nav_status = Nav::Success { url: now.url, title: now.title };
             }
             settle_history(session, &view.last);
+            let url = session.url().unwrap_or_default().to_owned();
             let arrived = matches!(session.nav_status, Nav::Success { .. });
             if arrived && session.nav_status != before {
                 remember(app, thread, tab);
+            }
+            if arrived {
+                adjust::page_changed(app, tab, &url, false);
             }
             state::sync(app, tx);
         }
         Event::Loaded => {
             view.opening = None;
+            let url = session.url().unwrap_or_default().to_owned();
             // On Windows a failed navigation can report loading=false before the error.
             if let Some(source) = view.moving.take()
                 && state::browser(app).shown.as_ref() == Some(thread)
@@ -629,6 +635,7 @@ fn hear(app: &mut App, tx: &mut Tx, thread: &ThreadRef, tab: &TabId, event: Even
             {
                 state::close(app, tx, &source.tab_id);
             }
+            adjust::page_changed(app, tab, &url, true);
         }
         #[cfg(target_os = "macos")]
         Event::Untrusted { url, certificate } => {
@@ -691,6 +698,9 @@ fn hear(app: &mut App, tx: &mut Tx, thread: &ThreadRef, tab: &TabId, event: Even
             crate::picture::received(app, &request, png);
             tx.live_only();
         }
+        Event::Picture(request, png) if adjust::is_handing(&browser.adjusts, tab, &request) => {
+            adjust::hand_over(app, tx, tab, png.map(Into::into));
+        }
         Event::Picture(request, png) => {
             if browser.shown.as_ref() != Some(thread) || browser.web.shown.as_ref() != Some(tab) {
                 return;
@@ -716,6 +726,10 @@ fn hear(app: &mut App, tx: &mut Tx, thread: &ThreadRef, tab: &TabId, event: Even
             tx.live_only();
         }
         Event::Picked(request, found) => {
+            if adjust::heard(app, tx, tab, &request, found.as_ref()) {
+                return;
+            }
+            let browser = browser_mut(app);
             if browser.shown.as_ref() == Some(thread) && browser.web.shown.as_ref() == Some(tab) {
                 annotate::picked(app, tx, &request, found.as_ref());
             }

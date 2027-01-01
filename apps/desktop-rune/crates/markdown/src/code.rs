@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{Beat, El, Sequence, Transition, Tx, col, el, row, text};
 use rune_kit::markdown::{CodeFrame, DiagramFrame, DiffFrame};
 use t3_core::App;
 use t3_core::motion::swap;
@@ -19,6 +19,10 @@ use crate::style::{CODE_FONT, CODE_PAD, RADIUS, code_fill};
 use crate::view::Look;
 
 pub const HEADER: f32 = 32.0;
+
+/// The box lights up once as it is copied.
+const LIT: &[Beat] =
+    &[Beat::new(0.0).opacity(0.0), Beat::new(0.09).opacity(0.08), Beat::new(0.46).opacity(0.0)];
 
 pub fn shell(language: &str) -> bool {
     ["sh", "bash", "zsh", "fish", "shell", "powershell", "pwsh"]
@@ -174,6 +178,24 @@ fn boxed(
         });
     });
     let tools = tools.into_iter().chain([fold]).fold(row().gap(2.0).items_center(), El::child);
+    let pictured = match id.0 {
+        Mark::Diff => Mark::DiffPicture,
+        _ => Mark::CodePicture,
+    };
+    let done = look
+        .choices
+        .copied
+        .is_some_and(|(mark, block)| block == id.1 && (mark == id.0 || mark == pictured));
+    let enter = Transition::opacity().combined(Transition::offset(6.0, 0.0));
+    let arrives = Transition::asymmetric(enter, Transition::opacity()).springs(motion::OVERLAY);
+    let said = done.then(|| {
+        let words = text(look.words.copied.clone()).font(font::SMALL).color(c.text_prose);
+        words.key("copied").nowrap().shrink_by(0.0).a11y_hidden().transition(arrives)
+    });
+    let lit = done.then(|| {
+        let light = el().key("lit").absolute(0.0, 0.0).w_full().h_full().fill(c.text);
+        light.inert().a11y_hidden().sequence(Sequence::new(LIT))
+    });
     let header = row()
         .w_full()
         .h(HEADER)
@@ -183,6 +205,7 @@ fn boxed(
         .gap(8.0)
         .items_center()
         .child(lead)
+        .children(said)
         .child(motion::reveal_on_hover(tools, group.clone()));
     col()
         .key(group)
@@ -193,6 +216,8 @@ fn boxed(
         .hover_group()
         .child(header)
         .child(motion::expand("content", open, col().w_full().pb(8.0).child(content)))
+        // Over the code too, which has a ground of its own.
+        .children(lit)
 }
 
 fn copy(look: &Look, id: (Mark, Block), source: String) -> El {
@@ -241,7 +266,11 @@ pub fn tool(
         .hover_fill(c.row_highlight)
         .press_scale(0.97)
         .focus_ring(1.5, -1.5, c.focus)
-        .child(el().child(glyph.transition(swap())))
+        .child(el().child(glyph.transition(if which == Icon::Check {
+            motion::check()
+        } else {
+            swap()
+        })))
         .on_press(move |app: &mut App, tx: &mut Tx| press(app, &key, tx))
 }
 

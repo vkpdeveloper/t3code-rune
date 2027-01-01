@@ -2,18 +2,19 @@
 
 use std::collections::HashMap;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
 use t3_store::{HandoffRequest, Id, Item, Store};
-use t3_ui::{Button, ButtonKind, Icon, Select, SelectOption, font};
+use t3_ui::{Icon, Select, SelectOption, font};
 
-use crate::line::{self, Line, sheet};
+use crate::line::{self, Line};
 use crate::state::{self, Cards, cards};
 
-/// What a card knows about where its thread can go.
+/// What a row knows about where its thread can go.
 #[derive(Default)]
 pub(crate) struct Move {
     /// None until the linked machines have answered.
@@ -49,13 +50,18 @@ impl Machine {
     }
 }
 
-pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, request: &HandoffRequest) -> El {
+/// The line that stays in the conversation.
+pub(crate) fn line(app: &App, thread: &ThreadRef, item: &Item, request: &HandoffRequest) -> El {
     let inherited = item.thread_id != thread.thread;
-    if &*request.handoff_status == "pending" && !inherited {
-        return pending(app, thread, item, request);
-    }
+    let title = t(app, "Move this thread", &[]);
     let (glyph, outcome) = match (&*request.handoff_status, &request.accepted_label) {
-        ("pending", _) => (Icon::Lock, t(app, "Waiting in the original thread", &[])),
+        ("pending", _) if inherited => (Icon::Lock, t(app, "Waiting in the original thread", &[])),
+        // The message box asks.
+        ("pending", _) => {
+            let words = line::words(app, title.clone());
+            let mark = line::mark(app, Icon::MonitorUp);
+            return Line::new(format!("move-{}", item.id), mark, words, title).build(app);
+        }
         ("accepted", Some(machine)) => {
             (Icon::Check, t(app, "Accepted for {machine}", &[("machine", machine.into())]))
         }
@@ -63,14 +69,15 @@ pub(crate) fn card(app: &App, thread: &ThreadRef, item: &Item, request: &Handoff
         ("declined", _) => (Icon::Minus, t(app, "Declined", &[])),
         _ => (Icon::Minus, t(app, "Closed", &[])),
     };
-    let label = format!("{} \u{b7} {outcome}", t(app, "Move this thread", &[]));
+    let label = format!("{title} \u{b7} {outcome}");
     let words = line::words(app, label.clone());
     Line::new(format!("move-{}", item.id), line::mark(app, glyph), words, label).build(app)
 }
 
-fn pending(app: &App, thread: &ThreadRef, item: &Item, request: &HandoffRequest) -> El {
+/// The row on the message box: where to, and what happens to this copy.
+pub(crate) fn row_of(app: &App, thread: &ThreadRef, item: &Item, request: &HandoffRequest) -> Row {
     let c = &app.colors;
-    let key = format!("move-{}", item.id);
+    let key = format!("move-ask-{}", item.id);
     let busy = state::is_busy(app, &key);
     let known = app.get::<Cards>().moves.get(&key);
     if known.is_none() {
@@ -155,38 +162,34 @@ fn pending(app: &App, thread: &ThreadRef, item: &Item, request: &HandoffRequest)
         start["projectId"] = json!(project);
     }
     let cancel = json!({ "threadId": thread.thread, "turnItemId": item.id });
-    let button = |label: &str, kind, off: bool, method: &'static str, payload: Value| {
+    let action = |label: &str, method: &'static str, payload: Value| {
         let (thread, key) = (thread.clone(), key.clone());
-        Button::new(t(app, label, &[]))
-            .key(format!("{key}-{method}"))
-            .kind(kind)
-            .disabled(busy || off)
-            .on_press(move |app, tx| answer(app, tx, &thread, &key, method, payload.clone()))
-            .build(app)
+        Action::new(t(app, label, &[]), move |app, tx| {
+            answer(app, tx, &thread, &key, method, payload.clone());
+        })
     };
+    let waits = busy.then(|| t(app, "Sending...", &[]));
+    let missing = (!ready).then(|| {
+        let missing = if machine.is_some() { "Choose a project" } else { "Choose a machine" };
+        t(app, missing, &[])
+    });
     let note = "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.";
     let failed = app.get::<Cards>().failed.get(&key);
     let body = col()
         .w_full()
-        .gap(12.0)
-        .child(text(t(app, note, &[])).font(font::SMALL).color(c.text_muted).wrap())
+        .gap(10.0)
+        .children(failed.map(|why| line::failed(app, why)))
         .child(picker.build(app))
         .children(project)
         .children(no_project)
-        .children(
-            failed
-                .map(|why| text(why.clone()).font(font::SMALL).color(c.error).wrap().role("alert")),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(button("Not now", ButtonKind::Ghost, false, "threadHandoff.cancel", cancel))
-                .child(button("Move", ButtonKind::Primary, !ready, "threadHandoff.start", start)),
-        );
+        .child(text(t(app, note, &[])).font(font::SMALL).color(c.text_muted).wrap());
     let title = t(app, "Move this thread to another machine?", &[]);
-    sheet(app, key.clone(), Icon::MonitorUp, &title, body)
+    let no = action("Not now", "threadHandoff.cancel", cancel);
+    let yes = action("Move", "threadHandoff.start", start);
+    Row::new(key.clone(), Order::Asks, Icon::MonitorUp, title)
+        .body(body)
+        .action(no.no_number().when_open().disabled_because(waits.clone()))
+        .action(yes.main().when_open().disabled_because(waits.or(missing)))
 }
 
 /// Projects on a machine: those it offered itself, then any others this app can see there.
@@ -205,7 +208,7 @@ fn choices(app: &App, machine: &Machine) -> Vec<Choice> {
     choices
 }
 
-/// Asks which machines can take the thread, the first time its card is drawn.
+/// Asks which machines can take the thread, the first time its row is drawn.
 fn ask(app: &App, thread: &ThreadRef, key: &str) {
     let Some(handle) = &app.handle else { return };
     let (thread, key) = (thread.clone(), key.to_owned());

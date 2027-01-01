@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
+use rune::{El, Key, KeyEvent, Span, TextEdit, Tx, col, el, row};
 use rune_kit::Placement;
 use serde_json::json;
 use t3_core::{App, Route, ThreadRef};
@@ -16,9 +17,9 @@ use t3_ui::{FieldSize, Popover, search_input};
 
 use crate::catalog::{Catalog, Keep};
 use crate::choice::State;
-use crate::options::Ultrathink;
+use crate::options::{self, Ultrathink};
 use crate::provider::Entry;
-use crate::rows::{self, Row};
+use crate::rows::{self, ModelRow, Row};
 use crate::rules::{Lock, Shown};
 use crate::{effort, rail};
 
@@ -44,6 +45,9 @@ pub enum Change {
         instance: String,
         model: String,
         more: bool,
+        /// Options to change in the same step. The others stay as the model last had them.
+        set: Vec<ModelOption>,
+        is_effort: bool,
     },
     Options {
         options: Vec<ModelOption>,
@@ -52,6 +56,9 @@ pub enum Change {
 }
 
 pub type OnChange = Rc<dyn Fn(&mut App, &mut Tx, Change)>;
+
+/// The options an account's model starts with when it is picked.
+pub type Saved<'a> = &'a dyn Fn(&str, &str) -> Option<Vec<ModelOption>>;
 
 /// The one open picker. Every opening starts it afresh.
 #[derive(Default)]
@@ -68,6 +75,24 @@ pub struct Picker {
     live: RefCell<Option<Rc<Live>>>,
     /// The conversation whose controls were drawn last.
     pub thread: RefCell<Option<ThreadRef>>,
+}
+
+impl Picker {
+    /// Takes words out of the search.
+    fn forget(&mut self, words: &[Range<usize>]) {
+        if words.is_empty() {
+            return;
+        }
+        let query = self.query.text.trim();
+        let (mut rest, mut from) = (String::new(), 0);
+        for word in words {
+            rest.push_str(&query[from..word.start]);
+            from = word.end;
+        }
+        rest.push_str(&query[from..]);
+        let rest: Vec<&str> = rest.split_whitespace().collect();
+        self.query = TextEdit::new(rest.join(" "));
+    }
 }
 
 struct Live {
@@ -92,6 +117,7 @@ pub struct Subject<'a> {
     pub ultrathink: Ultrathink,
     /// The model runs already, so it is listed even when hidden in settings.
     pub keep_hidden: bool,
+    pub saved: Saved<'a>,
     pub change: OnChange,
 }
 
@@ -139,6 +165,34 @@ impl<'a> Subject<'a> {
     pub fn models(&self, entry: &Entry<'a>) -> Vec<crate::catalog::Model<'a>> {
         let selected = self.is_active(entry).then_some(self.shown.model.as_str());
         self.catalog.models(entry, selected, self.keep())
+    }
+
+    /// The same picker as if `row` were picked. Changing one of its options picks it.
+    fn ahead<'s>(&'s self, row: &ModelRow, shown: &'s Shown) -> Subject<'s> {
+        let (change, row) = (self.change.clone(), row.clone());
+        let replaces_prefix = row.typed.sets_effort && self.ultrathink == Ultrathink::Prefix;
+        let pick = move |app: &mut App, tx: &mut Tx, picked: Change| {
+            let Change::Options { options, is_effort } = picked else {
+                return change(app, tx, picked);
+            };
+            let picker = &mut app.get_mut::<State>().picker;
+            picker.at = Some(row.key().to_owned());
+            // They are taken with the rest, and would overrule this change if they stayed.
+            picker.forget(&row.typed.words);
+            let (instance, model) = (row.instance.clone(), row.slug.clone());
+            let is_effort = is_effort || row.typed.sets_effort;
+            change(
+                app,
+                tx,
+                Change::Model { instance, model, more: false, set: options, is_effort },
+            );
+        };
+        Subject {
+            shown,
+            ultrathink: if replaces_prefix { Ultrathink::None } else { self.ultrathink },
+            change: Rc::new(pick),
+            ..self.clone()
+        }
     }
 
     fn first_tab(&self) -> Tab {
@@ -194,20 +248,37 @@ fn content(app: &App, subject: &Subject, extra: Option<El>) -> El {
         .iter()
         .filter(|entry| subject.allows(entry) && subject.is_reachable(entry))
         .map(|entry| Tab::Provider(entry.id().to_owned()));
+    let at = highlighted(picker, &rows);
+    let marked = at.filter(|_| !query.is_empty()).and_then(|at| match &rows[at] {
+        Row::Model(model) => Some(model),
+        Row::Heading(_) => None,
+    });
+    // While searching, everything beside the list is about the row Enter would take.
+    let ahead = marked.and_then(|row| Some((row, preview(subject, row)?)));
+    let ahead = ahead.as_ref().map(|(row, shown)| subject.ahead(row, shown));
+    let chosen = ahead.as_ref().unwrap_or(subject);
     let live = Live {
         key: subject.key.to_owned(),
         environment: subject.environment.to_owned(),
         rows: rows.clone(),
         tabs: [Tab::Favorites].into_iter().chain(tabs).collect(),
         tab: tab.clone(),
-        levels: effort::levels(app, subject, stacked),
+        levels: effort::levels(app, chosen, stacked),
         change: subject.change.clone(),
     };
     picker.live.replace(Some(Rc::new(live)));
 
-    let at = highlighted(picker, &rows).map(|at| rows[at].key().to_owned());
+    // The words that set something take the color of what they light up.
+    let before = picker.query.text.len() - picker.query.text.trim_start().len();
+    let words = marked.map_or(&[][..], |row| &row.typed.words);
+    let words = words
+        .iter()
+        .map(|it| Span::new(before + it.start, before + it.end).color(c.link))
+        .collect::<Vec<_>>();
+    let at = at.map(|at| rows[at].key().to_owned());
     let search = search_input(&picker.query, t(app, "Search models...", &[]), FieldSize::Md)
         .plain()
+        .spans(words)
         .autofocus()
         .active_descendant(at.clone())
         .on_edit(|app: &mut App| &mut app.get_mut::<State>().picker.query)
@@ -237,18 +308,20 @@ fn content(app: &App, subject: &Subject, extra: Option<El>) -> El {
                 .border_sides([0.0, 0.0, 1.0, 0.0], c.hairline)
                 .child(search),
         )
-        .child(rows::list(app, subject, &tab, query, rows, at, list_width < LIST_WIDTH));
+        .child(rows::list(app, subject, &tab, query, rows.clone(), at, list_width < LIST_WIDTH));
     let rail =
         (!entries.is_empty()).then(|| rail::view(app, subject, query.is_empty().then_some(&tab)));
     let models = row().children(rail).child(list);
-    let mut levels = effort::column(app, subject, stacked);
+    let mut levels = effort::column(app, chosen, stacked);
     if picker.focus_effort {
         levels = levels.on_mount(|app: &mut App, tx| {
             app.get_mut::<State>().picker.focus_effort = false;
             focus_levels(app, tx);
         });
     }
-    let footer = effort::footer(app, subject, extra);
+    // Its room stays while searching, or the list would jump from row to row.
+    let room = || el().w_full().h(effort::FOOTER).border_sides([1.0, 0.0, 0.0, 0.0], c.hairline);
+    let footer = effort::footer(app, chosen, extra).or_else(|| (!query.is_empty()).then(room));
     // In a low window the lists give way and the footer stays.
     let lists = if stacked {
         col()
@@ -267,6 +340,21 @@ fn content(app: &App, subject: &Subject, extra: Option<El>) -> El {
         .clip_rounded(12.0)
         .child(lists)
         .children(footer.map(|footer| footer.shrink_by(0.0)))
+}
+
+/// What a row would run with, unless that is what runs already.
+fn preview(subject: &Subject, row: &ModelRow) -> Option<Shown> {
+    let entry = subject.catalog.entry(&row.instance)?;
+    if subject.is_active(entry) && subject.shown.model == row.slug && row.typed.set.is_empty() {
+        return None;
+    }
+    let saved = (subject.saved)(&row.instance, &row.slug).unwrap_or_default();
+    let options = match subject.catalog.model(entry, &row.slug) {
+        Some(model) => options::with(model.it.capabilities.as_ref(), &saved, &row.typed.set),
+        None => saved,
+    };
+    let (instance, model) = (Some(row.instance.clone()), row.slug.clone());
+    Some(Shown { instance, missing: None, model, options })
 }
 
 /// The row Enter would pick.
@@ -322,8 +410,8 @@ pub fn show_tab(app: &mut App, tx: &mut Tx, tab: Tab) {
     tx.animated();
 }
 
-/// What pressing a row does: picks its model, or folds its heading. `more` adds the model to the
-/// ones already picked.
+/// What pressing a row does: picks its model with the settings typed beside its name, or folds its
+/// heading. `more` adds the model to the ones already picked.
 pub fn press(app: &mut App, tx: &mut Tx, key: &str, more: bool) {
     let Some(live) = live(app) else { return };
     let Some(row) = live.rows.iter().find(|row| row.key() == key && row.can_press()) else {
@@ -332,12 +420,24 @@ pub fn press(app: &mut App, tx: &mut Tx, key: &str, more: bool) {
     app.get_mut::<State>().picker.at = Some(key.to_owned());
     match row {
         Row::Model(model) => {
-            let (instance, model) = (model.instance.clone(), model.slug.clone());
-            (live.change)(app, tx, Change::Model { instance, model, more });
+            let typed = &model.typed;
+            let change = Change::Model {
+                instance: model.instance.clone(),
+                model: model.slug.clone(),
+                more,
+                set: typed.set.clone(),
+                is_effort: typed.sets_effort,
+            };
+            (live.change)(app, tx, change);
             tx.animated();
-            // Levels come after a model, so the arrows go straight to them.
-            if !more {
+            if more {
+                return;
+            }
+            if typed.words.is_empty() {
+                // Levels come after a model, so the arrows go straight to them.
                 focus_levels(app, tx);
+            } else {
+                t3_ui::close(app, tx, &live.key);
             }
         }
         Row::Heading(_) => {

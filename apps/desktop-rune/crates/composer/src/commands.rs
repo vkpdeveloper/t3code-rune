@@ -3,6 +3,7 @@
 use rune::Tx;
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::{keys, t};
+use t3_requests::Reply;
 use t3_store::Store;
 
 use crate::draft::Draft;
@@ -32,9 +33,7 @@ pub(crate) fn register(app: &mut App) {
 
     for command in ["composer.increaseEffort", "composer.decreaseEffort"] {
         keys::only_when(app, command, |app, tx| {
-            focused(app, tx).is_some_and(|thread| {
-                !t3_queue::is_editing(app, &thread) && !crate::asks(app, &thread)
-            })
+            focused(app, tx).is_some_and(|thread| !t3_queue::is_editing(app, &thread))
         });
     }
     app.command("composer.focus", |app, tx| {
@@ -48,8 +47,13 @@ pub(crate) fn register(app: &mut App) {
     app.command("composer.sendAndNextThread", |app, tx| send_now(app, tx, How::AndNext));
     app.command("composer.attach", |app, tx| {
         if let Some(thread) = focused(app, tx) {
-            let thread = t3_requests::answering(app, &thread).unwrap_or(thread);
-            t3_attachments::choose(app, tx, &thread);
+            let to = match t3_requests::replying(app, &thread) {
+                Some(Reply::Answer(place)) => place,
+                // The reason for a decline takes no files.
+                Some(Reply::Decline(_)) => return,
+                None => thread,
+            };
+            t3_attachments::choose(app, tx, &to);
         }
     });
     app.command("thread.stop", |app, tx| {
@@ -89,7 +93,10 @@ fn send_now(app: &mut App, tx: &mut Tx, how: How) {
     if tx.key_repeat() {
         return;
     }
-    if let Some(thread) = focused(app, tx) {
+    if let Some(thread) = focused(app, tx)
+        && !t3_requests::send_reply(app, tx, &thread)
+        && !t3_requests::just_replied(app, &thread)
+    {
         send::send(app, tx, &thread, how);
     }
 }
