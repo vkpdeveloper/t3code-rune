@@ -333,7 +333,12 @@ pub fn waited<'e, 'a: 'e>(
 ) -> i64 {
     let mut asked: Vec<(i64, i64)> = entries
         .filter(|entry| {
-            matches!(entry.item.body, ItemBody::UserInputRequest(_) | ItemBody::ApprovalRequest(_))
+            matches!(
+                entry.item.body,
+                ItemBody::UserInputRequest(_)
+                    | ItemBody::ApprovalRequest(_)
+                    | ItemBody::SecretRequest(_)
+            )
         })
         .map(|entry| {
             let end = match entry.is_running() {

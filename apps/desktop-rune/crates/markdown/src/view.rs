@@ -37,6 +37,8 @@ pub const NOTES: usize = 1 << 19;
 const PICTURE: usize = NOTES - 1;
 /// Past this many parts, the ones off screen are left out of layout.
 const LONG: usize = 8;
+/// How long a word of a reply takes to come up, in seconds.
+const WORD: f32 = 0.16;
 
 type Found = Vec<(Vec<Range<usize>>, Highlight)>;
 
@@ -464,7 +466,9 @@ impl Painter<'_> {
         } else {
             markdown
         };
-        self.wire(markdown.streaming(growing), number)
+        // New words fade in where they stand. Lines, code and tables still land at once.
+        let markdown = markdown.streaming(growing).reveal(if growing { WORD } else { 0.0 });
+        self.wire(markdown, number)
             .highlights(found)
             .style(self.prose.clone())
             .build_str(&self.app.kit, words)

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use t3_core::{App, ChatPane, ThreadRef};
 use t3_prefs::client::{self, ToolCallVisibility};
-use t3_store::{Id, ItemBody, Relationship, Store, Thread, Timestamp};
+use t3_store::{Id, ItemBody, Relationship, Store, Thread, Timestamp, Visibility};
 use t3_timeline_cards::SetupPhase;
 
 use crate::catch_up::{self, CatchUp, Mark};
@@ -101,6 +101,8 @@ pub struct Timeline {
     /// Which mark of the minimap the pointer is on.
     pub pointed: Option<usize>,
     toggles: u64,
+    /// The reply being written: how long it was when it last grew, and when that was.
+    pub growth: RefCell<Option<(Id, usize, i64)>>,
     laid: RefCell<Option<(Seen, Rc<Laid>)>>,
 }
 
@@ -255,12 +257,6 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
     let since = shell
         .and_then(|thread| thread.working_since())
         .or_else(|| active.and_then(|run| run.started_at));
-    let pending: HashSet<Id> = detail
-        .pending_requests()
-        .into_iter()
-        .map(|request| request.id)
-        .chain(detail.pending_questions().into_iter().map(|question| question.id))
-        .collect();
     let live_agents: Vec<_> = detail.running_subagents().map(|agent| &*agent.id).collect();
     let lead = if detail.has_older() {
         Some(Lead::Older)
@@ -274,6 +270,17 @@ pub fn laid(app: &App, thread: &ThreadRef) -> Option<Rc<Laid>> {
             items.push((item, row.visibility));
         }
     }
+    let secrets = items.iter().filter(|(item, visibility)| {
+        *visibility == Visibility::Local
+            && matches!(&item.body, ItemBody::SecretRequest(ask) if &*ask.secret_status == "pending")
+    });
+    let pending: HashSet<Id> = detail
+        .pending_requests()
+        .into_iter()
+        .map(|request| request.id)
+        .chain(detail.pending_questions().into_iter().map(|question| question.id))
+        .chain(secrets.map(|(item, _)| item.id.clone()))
+        .collect();
     let mut print = DefaultHasher::new();
     derive::fingerprint(items.iter().map(|(item, _)| *item), &detail.runs, &detail.attempts)
         .hash(&mut print);

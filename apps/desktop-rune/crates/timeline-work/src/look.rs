@@ -1,13 +1,13 @@
 //! Sizes and small pieces shared by the rows and what they open to.
 
-use rune::{Color, El, ScrollSpec, Span, TextStyle, col, row, text};
+use rune::{Color, Cx, El, ScrollSpec, Span, TextStyle, col, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::syntax::Highlighter;
 use t3_core::intent::OpenFileLink;
 use t3_core::{App, ThreadRef};
-use t3_prefs::{client, t};
+use t3_prefs::{client, now_ms, t, tr};
 use t3_settings_appearance::library::syntax_theme;
-use t3_store::Store;
+use t3_store::{ItemBody, Store, Timestamp};
 use t3_ui::{Icon, font, icon, text_button};
 
 use crate::{paths, state};
@@ -44,6 +44,35 @@ pub fn root(app: &App, thread: &ThreadRef) -> String {
             .map(|project| project.workspace_root.clone())
             .unwrap_or_default(),
     }
+}
+
+/// Whether all stands still until the person answers. Subagents go on meanwhile.
+pub fn waits(app: &App, thread: &ThreadRef) -> bool {
+    app.get::<Store>().timeline(thread).is_some_and(|detail| {
+        detail.running_subagents().next().is_none()
+            && !(detail.pending_requests().is_empty() && detail.pending_questions().is_empty())
+    })
+}
+
+/// How long a command has run, once that is long enough to wonder. Drawn again every second.
+pub fn running_for(
+    app: &App,
+    cx: &Cx<App>,
+    thread: &ThreadRef,
+    started: Timestamp,
+) -> Option<String> {
+    const SECOND: i64 = 1000;
+    const LONG: i64 = 3 * SECOND;
+    // It is there from when it asks to run, and runs once the person allows it.
+    let detail = app.get::<Store>().timeline(thread)?;
+    let allowed =
+        detail.items().rev().take_while(|item| item.updated_at >= started).find_map(|item| {
+            matches!(item.body, ItemBody::ApprovalRequest(_)).then_some(item.updated_at)
+        });
+    let since = allowed.map_or(started, |allowed| allowed.max(started));
+    let past = (now_ms() - since.0).max(0);
+    cx.wake_at_unix(since.0 + LONG.max((past / SECOND + 1) * SECOND));
+    (past >= LONG).then(|| tr(app).duration(past / SECOND * SECOND))
 }
 
 /// `content` in a box that scrolls once it is taller than `most`.

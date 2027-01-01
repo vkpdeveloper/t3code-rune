@@ -22,6 +22,8 @@ pub enum ButtonKind {
     GhostDanger,
     Danger,
     DangerOutline,
+    /// Quiet until the pointer or the keyboard is on it.
+    QuietDanger,
     WarningOutline,
     /// Over an image or video.
     Overlay,
@@ -104,6 +106,9 @@ fn skin(app: &App, kind: ButtonKind) -> Skin {
         }
         ButtonKind::DangerOutline => {
             make(c.raised, c.error.alpha(0.1), c.overlay_border, c.error, c.error)
+        }
+        ButtonKind::QuietDanger => {
+            make(c.raised, c.error.alpha(0.1), c.overlay_border, c.text_muted, c.error)
         }
         ButtonKind::WarningOutline => {
             make(c.raised, c.attention.alpha(0.1), c.attention.alpha(0.3), c.attention, c.attention)

@@ -37,7 +37,7 @@ pub fn register(app: &mut App) {
 pub fn row(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &str) -> El {
     let detail = app.get::<Store>().timeline(thread);
     match detail.and_then(|detail| detail.item(item)) {
-        Some(item) => row::draw(app, cx, thread, item, row::Place::Alone),
+        Some(item) => row::draw(app, cx, thread, item, row::Place::Alone { active: false }),
         None => el(),
     }
 }

@@ -12,7 +12,7 @@ use t3_requests::{WaitingChild, waiting_children};
 use t3_store::{
     BackgroundTask, Id, Item, ItemBody, Store, Subagent, TaskKind, Thread, ThreadDetail,
 };
-use t3_ui::{Icon, Toast, font, icon, motion, text_button, toast};
+use t3_ui::{Icon, Toast, font, motion, text_button, toast, working_mark};
 
 use crate::overview::AgentStatus;
 use crate::text::{display_title, one_line};
@@ -318,11 +318,8 @@ impl Lines<'_> {
     fn work(&self, works: &[Work], stop: Option<(bool, Stop)>) -> El {
         let Self { app, thread, .. } = *self;
         let c = &app.colors;
-        let mark = if works.iter().all(|work| work.task.kind != TaskKind::Subagent) {
-            icon(Icon::Terminal, MARK).color(c.text_muted)
-        } else {
-            icon(Icon::CircleDashed, MARK).color(c.text_muted)
-        };
+        // Grey, as the agent itself is done.
+        let mark = working_mark(MARK, c.text_muted);
         let (title, about) = (headline(app, works), description(app, works));
         let mut spans = Vec::new();
         let only = if let [only] = works { Some(only) } else { None };

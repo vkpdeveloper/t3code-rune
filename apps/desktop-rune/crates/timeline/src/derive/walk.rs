@@ -19,12 +19,18 @@ struct Walk<'i, 'a> {
     folds: HashMap<usize, Vec<Row>>,
     more_agents: HashMap<usize, MoreAgents>,
     working_agents: Option<MoreAgents>,
+    /// Names the line of the turn at work. Its fold takes the same place once it is done.
+    header: Key,
     rows: Vec<Row>,
 }
 
 pub fn rows(input: &Input, entries: &[Entry], steers: &[Entry]) -> Vec<Row> {
     let facts = Facts::read(input, entries);
     let turns = fold::turns(entries);
+    let header = facts.unsettled.map_or(WORKING.into(), |run| {
+        let turn = turns.iter().find(|turn| turn.runs.contains(&run));
+        toggle("turn-fold", turn.map_or(run, |turn| &turn.key))
+    });
     let mut walk = Walk {
         input,
         entries,
@@ -33,6 +39,7 @@ pub fn rows(input: &Input, entries: &[Entry], steers: &[Entry]) -> Vec<Row> {
         folds: HashMap::new(),
         more_agents: HashMap::new(),
         working_agents: None,
+        header,
         rows: Vec::with_capacity(entries.len() / 2),
     };
     walk.fold(&turns);
@@ -316,7 +323,9 @@ impl<'i, 'a> Walk<'i, 'a> {
             return;
         }
         let waiting = self.facts.waiting;
-        let own = self.entries.iter().filter(|entry| self.facts.is_active(entry.run()));
+        // Subagents can go on while a question is open, and then the clock does too.
+        let answered = |entry: &&Entry| self.facts.is_active(entry.run()) && !entry.is_running();
+        let own = self.entries.iter().filter(answered);
         let since = self
             .input
             .since
@@ -325,7 +334,8 @@ impl<'i, 'a> Walk<'i, 'a> {
         let agents = self.working_agents.clone();
         let kind = RowKind::working(since, waiting, compactions.is_command, agents);
         let run = self.facts.unsettled.cloned();
-        self.rows.push(Row { key: WORKING.into(), run, at: since.unwrap_or_default(), kind });
+        let key = self.header.clone();
+        self.rows.push(Row { key, run, at: since.unwrap_or_default(), kind });
     }
 
     /// Returns whether something is seen to be going on.

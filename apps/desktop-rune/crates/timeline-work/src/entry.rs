@@ -7,7 +7,7 @@ use t3_ui::Icon;
 use crate::paths;
 use crate::t3_tools::{self, Definition, Mark};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Progress {
     Running,
     Done,

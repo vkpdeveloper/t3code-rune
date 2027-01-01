@@ -17,6 +17,7 @@ struct Script {
     nodes: Vec<Node>,
     toggled: HashSet<Key>,
     pending: HashSet<&'static str>,
+    agents: HashSet<&'static str>,
     tools: ToolCallVisibility,
     setup: Option<SetupSnapshot>,
     clock: i64,
@@ -88,7 +89,7 @@ impl Script {
             attempts: &self.attempts,
             nodes: &self.nodes,
             sending: &[],
-            live_agents: HashSet::new(),
+            live_agents: self.agents.clone(),
             pending: self.pending.clone(),
             working,
             since: working.then_some(Timestamp(0)),
@@ -244,6 +245,33 @@ fn a_waiting_approval_has_its_own_row_and_nothing_else_moves() {
         json!({ "requestId": "ask" }),
     );
     assert_eq!(it.shown(), ["user:q", "waiting", "group(one)", "work:may-i"]);
+}
+
+#[test]
+fn the_clock_goes_on_while_an_agent_works_beside_an_open_question() {
+    let mut it = Script::default();
+    it.pending.insert("ask");
+    it.agents.insert("one");
+    it.run("a", Status::Running)
+        .ask("q")
+        .item("one", "subagent", "running", json!({ "subagentId": "one" }))
+        .item("may-i", "approval_request", "waiting", json!({ "requestId": "ask" }));
+    let rows = it.rows();
+    let since = rows.iter().find_map(|row| match row.kind {
+        RowKind::Working { since, waiting: false, .. } => since,
+        _ => None,
+    });
+    assert_eq!(since, Some(Timestamp(0)));
+}
+
+#[test]
+fn the_line_of_a_turn_keeps_its_name_when_the_turn_ends() {
+    let key = |status| {
+        let mut it = Script::default();
+        it.run("a", status).ask("q").command("one", "completed").say("ok", "Done.");
+        it.rows()[1].key.clone()
+    };
+    assert_eq!(key(Status::Running), key(Status::Completed));
 }
 
 #[test]

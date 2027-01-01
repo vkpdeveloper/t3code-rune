@@ -537,7 +537,7 @@ fn stop_button(app: &App, thread: &ThreadRef, state: Option<Stop>) -> El {
     let of = thread.clone();
     let mut button = Button::icon(Icon::Square, label)
         .key("stop")
-        .kind(ButtonKind::DangerOutline)
+        .kind(ButtonKind::QuietDanger)
         .size(ButtonSize::Md)
         .pill()
         .disabled(asked)

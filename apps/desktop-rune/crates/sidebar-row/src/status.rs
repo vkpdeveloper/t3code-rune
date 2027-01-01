@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{Color, El, Icon as Glyph, el, row};
+use rune::{Color, El, el, row};
 use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_prefs::{next_ago_change, t, t_in, tr};
 use t3_store::{Project, Status, Store, Thread, ThreadStatus, Timestamp};
-use t3_ui::{Icon, icon, motion};
+use t3_ui::{Icon, done_mark, icon, motion, working_mark};
 
 use crate::snooze_times::{wake_label, wake_minutes};
 use crate::state::Rows;
@@ -61,37 +61,25 @@ pub struct Mark {
 /// Where the row says the rest in words, a dot is enough.
 enum Sign {
     Dot,
-    Half,
+    Working,
+    /// Work around the agent's own: setting up, or a task left running.
+    Beside,
     /// For a moment after the work is done.
     Check,
     Icon(Icon),
 }
 
-const CHECK: Glyph = Glyph::svg(
-    "t3-check-disc",
-    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 1 0 8 1zM4.33 8.97 7.14 11.78 11.71 6.63 10.29 5.37 7.06 9.02 5.67 7.63z"/></svg>"#,
-);
-
-const HALF: Glyph = Glyph::svg(
-    "t3-half-circle",
-    r#"<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8z" fill="currentColor"/></svg>"#,
-);
-
-pub fn working_icon(color: Color) -> El {
-    rune::icon(&HALF, 14.0).color(color)
-}
-
 impl Mark {
     pub fn is_working_sign(&self) -> bool {
-        matches!(self.sign, Sign::Half)
+        matches!(self.sign, Sign::Working)
     }
 
     /// 16 wide and high.
     pub fn draw(&self) -> El {
         let (key, drawn) = match self.sign {
             Sign::Dot => ("dot", el().size(8.0, 8.0).radius(4.0).fill(self.color)),
-            Sign::Half => ("half", working_icon(self.color)),
-            Sign::Check => ("check", rune::icon(&CHECK, 14.0).color(self.color)),
+            Sign::Working | Sign::Beside => ("half", working_mark(14.0, self.color)),
+            Sign::Check => ("check", done_mark(14.0, self.color)),
             Sign::Icon(which) => (which.glyph().name, icon(which, 14.0).color(self.color)),
         };
         let lands = matches!(self.sign, Sign::Check);
@@ -207,17 +195,13 @@ impl Facts<'_> {
         let plain = |sign, color, label| (sign, color, label, false);
         let words = |sign, color, label| (sign, color, label, true);
         let (sign, color, label, in_words) = match self.status {
-            ThreadStatus::Preparing => {
-                plain(Sign::Icon(Icon::CircleDashed), c.link, t(app, "Setting up", &[]))
-            }
+            ThreadStatus::Preparing => plain(Sign::Beside, c.link, t(app, "Setting up", &[])),
             ThreadStatus::Working if goal => {
                 let label = status("thread status: working on a goal", "Goal");
                 plain(Sign::Icon(Icon::Target), c.link, label)
             }
-            ThreadStatus::Working => plain(Sign::Half, c.link, named("Working")),
-            ThreadStatus::Waiting => {
-                plain(Sign::Icon(Icon::CircleDotDashed), c.text_muted, named("Waiting"))
-            }
+            ThreadStatus::Working => plain(Sign::Working, c.link, named("Working")),
+            ThreadStatus::Waiting => plain(Sign::Beside, c.text_muted, named("Waiting")),
             ThreadStatus::Approval => {
                 let label = status("thread status: needs approval", "Approval");
                 words(Sign::Dot, c.attention, label)

@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use rune::{Cursor, Cx, El, Transition, Tx, col, row, text};
+use rune::{Cursor, Cx, El, Sequence, Transition, Tx, col, row, text};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{Translator, t};
 use t3_store::{Item, ItemBody, Timestamp};
-use t3_ui::{Icon, disclosure_chevron, font, icon, motion};
+use t3_ui::{Icon, disclosure_chevron, font, icon, motion, working_mark};
 
 use crate::detail::{self, Open};
 use crate::entry::{Entry, Progress, changed_lines};
@@ -14,11 +14,12 @@ use crate::labels::{Words, one_line};
 use crate::look::{self, GAP, LINE, MARK, TEXT, TEXT_MEDIUM};
 use crate::state::{self, Work};
 
-/// A row in a list of steps, or a group's only step.
+/// A row in a list of steps, or a group's only step. `active` while the agent goes on from it,
+/// also when the step itself has ended.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Place {
     List,
-    Alone,
+    Alone { active: bool },
 }
 
 pub fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &Arc<Item>, place: Place) -> El {
@@ -30,11 +31,20 @@ pub fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &Arc<Item>, p
     let words = Words { tr: &tr, root: &root };
     let shown = work.row(&key);
 
+    let runs = item.status.is_active();
+    let works = (runs || place == Place::Alone { active: true }) && !look::waits(app, thread);
+    let is_command = matches!(item.body, ItemBody::CommandExecution(_));
+    let spent = item
+        .started_at
+        .filter(|_| runs && works && is_command && place != Place::List)
+        .and_then(|since| look::running_for(app, cx, thread, since));
+
     // The label can take a while to work out (a long command, a long thought), so it is kept with
     // the row's head until the item changes.
-    let version = (item.revision, open, place, tr.code(), &root);
+    let version = (item.revision, open, place, works, &spent, tr.code(), &root);
     let head = rune::memo(format!("{key}-line"), version, || {
-        head(app, thread, item, place, open, &words, &key)
+        let now = Now { open, works, spent: spent.clone() };
+        head(app, thread, item, place, &words, &key, now)
     });
     let inside = shown.map(|shown| {
         let entry = Entry::new(item);
@@ -70,14 +80,14 @@ fn head(
     thread: &ThreadRef,
     item: &Arc<Item>,
     place: Place,
-    open: bool,
     words: &Words,
     key: &str,
+    now: Now,
 ) -> El {
     let entry = Entry::new(item);
     let label = match (&item.body, place) {
-        (ItemBody::Reasoning(_), _) if open => thought_name(words, entry.progress),
-        (_, Place::Alone) => words.single(&entry),
+        (ItemBody::Reasoning(_), _) if now.open => thought_name(words, entry.progress),
+        (_, Place::Alone { .. }) => words.single(&entry),
         _ => words.label(&entry),
     };
     let line = Line {
@@ -86,9 +96,10 @@ fn head(
         label,
         progress: entry.progress,
         warns: warns(&item.body),
-        opens: detail::has_any(&entry).then_some(open),
+        opens: detail::has_any(&entry).then_some(now.open),
         at: time_of(item),
         changed: changed_lines([entry.item]),
+        now,
     };
     let (thread, id) = (thread.clone(), Arc::clone(&item.id));
     line.build(app, words.tr, move |app, tx| state::toggle(app, tx, &thread, &id))
@@ -114,6 +125,14 @@ fn time_of(item: &Item) -> Option<Timestamp> {
     (!notice).then(|| item.started_at.unwrap_or(item.updated_at))
 }
 
+/// How a line stands at the moment.
+pub struct Now {
+    pub open: bool,
+    /// The mark of work stands in for the icon.
+    pub works: bool,
+    pub spent: Option<String>,
+}
+
 pub struct Line {
     pub key: String,
     pub icon: Icon,
@@ -125,6 +144,7 @@ pub struct Line {
     pub at: Option<Timestamp>,
     /// Lines an edit added and removed.
     pub changed: Option<(usize, usize)>,
+    pub now: Now,
 }
 
 impl Line {
@@ -140,9 +160,20 @@ impl Line {
         let mark = match (self.warns, failed, running) {
             (true, ..) => icon(Icon::CircleAlert, 16.0).color(c.attention),
             (_, true, _) => icon(self.icon, 16.0).color(c.error.alpha(0.85)),
+            _ if self.now.works => working_mark(16.0, c.link),
             (_, _, true) => icon(self.icon, 16.0).color(c.text_muted),
             _ => icon(self.icon, 16.0).color(c.text_faint),
         };
+        // While work goes on only the words change, and the mark keeps its place.
+        let state = (self.now.works, self.icon, failed, self.warns);
+        let mark = mark.key(format!(
+            "mark-{}",
+            match state {
+                (true, _, false, false) => "works".to_owned(),
+                (_, icon, ..) => format!("{}-{failed}", icon.glyph().name),
+            }
+        ));
+        let mark = mark.transition(motion::swap());
         let words = text(one_line(&self.label)).truncate().shrink();
         let words = match (self.warns, running) {
             (true, _) => words.font(TEXT_MEDIUM).color(c.attention),
@@ -150,7 +181,7 @@ impl Line {
             _ => words.font(TEXT).color(c.text_muted).group_color(c.text),
         };
         // A new label takes the old one's place; the row itself stays.
-        let words = words.key(self.label.clone()).transition(motion::swap());
+        let words = words.key(self.label.clone()).transition(motion::step());
         let mut end = row().h(LINE).items_center().gap(8.0);
         if let Some(at) = self.at {
             let time = text(tr.time(at.0)).font(font::SMALL.features("'tnum' 1"));
@@ -184,6 +215,11 @@ impl Line {
                     .children(
                         self.changed.map(|(added, removed)| t3_diff::stat(app, added, removed)),
                     )
+                    .children(self.now.spent.map(|spent| {
+                        let spent = text(spent).font(font::SMALL.features("'tnum' 1"));
+                        let spent = spent.color(c.text_faint).key("spent");
+                        spent.sequence(Sequence::new(motion::APPEAR))
+                    }))
                     .children(chevron),
             )
             .child(end);

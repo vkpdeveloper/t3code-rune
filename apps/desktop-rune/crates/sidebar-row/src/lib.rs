@@ -40,7 +40,7 @@ pub use pull_requests::current_pull_request;
 pub use snooze::dismiss_woke;
 pub use snooze::{ask as custom_snooze, choices as snooze_choices};
 pub use snooze_times::{INDEFINITE, wake_label};
-pub use status::{facts, has_row, last_line, working_icon};
+pub use status::{facts, has_row, last_line};
 pub use worktree::delete_thread;
 
 /// Supplied by the sidebar, as bots themselves use the row through appearance settings.

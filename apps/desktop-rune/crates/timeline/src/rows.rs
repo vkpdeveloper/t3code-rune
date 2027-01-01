@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use rune::{Cx, El, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{Cx, El, Sequence, TextStyle, Transition, Tx, col, el, row, text};
 use t3_core::intent::Navigate;
 use t3_core::{App, ChatPane, Route, ThreadRef};
 use t3_prefs::{now_ms, t, tr};
 use t3_settings_system::read_aloud;
 use t3_store::{Id, Item, ItemBody, Status, Store, Timestamp};
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon, motion};
+use t3_ui::{
+    Button, ButtonKind, ButtonSize, Icon, done_mark, font, icon, motion, waiting_mark, working_mark,
+};
 
 use crate::derive::{FoldLabel, Key, MoreAgents, Row, RowKind};
 use crate::footer::{self, footer};
@@ -20,6 +22,11 @@ use crate::state::{Laid, Lead, Timeline, row_key};
 const LINE: f32 = 23.0;
 const WORK: f32 = 28.0;
 const TEXT: TextStyle = TextStyle::new(13.5, 400.0).lh(22.0);
+const MARK: f32 = 16.0;
+/// A turn that begins with its answer should not flash "Thinking" first.
+const THINKS_AFTER: f32 = 0.25;
+/// A reply that has not grown for this long, in milliseconds, shows that work goes on.
+const STALLS: i64 = 2_000;
 
 fn item<'a>(app: &'a App, thread: &ThreadRef, id: &str) -> Option<&'a Arc<Item>> {
     app.get::<Store>().timeline(thread)?.item(id)
@@ -53,12 +60,44 @@ pub fn list_row(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, laid: &Laid, in
     // An incoming reply already advances on each delta. Keep the viewport
     // pinned to its actual height without animating between successive lines.
     if streaming {
-        whole.instant_changes()
+        let last = laid.row(index + 1).is_none();
+        whole
+            .children(last.then(|| stalled(app, cx, thread, it, below)).flatten())
+            .instant_changes()
+    } else if matches!(it.kind, RowKind::Working { .. } | RowKind::Thinking { .. }) {
+        // Another line about the same work stands in the same place next, so these leave at once.
+        let enter =
+            if timeline.arrived.contains(&it.key) { motion::rise() } else { Transition::none() };
+        let thinks = matches!(it.kind, RowKind::Thinking { .. });
+        whole.transition(Transition::asymmetric(enter, Transition::none())).enter_delay(if thinks {
+            THINKS_AFTER
+        } else {
+            0.0
+        })
     } else if timeline.arrived.contains(&it.key) {
         whole.transition(motion::rise())
     } else {
         whole
     }
+}
+
+/// Below a reply that stopped growing, in the room that is there anyway, so nothing moves.
+fn stalled(app: &App, cx: &Cx<App>, thread: &ThreadRef, row: &Row, below: f32) -> Option<El> {
+    let reply = item(app, thread, row.item()?)?;
+    let length = reply.text()?.len();
+    let mut growth = ChatPane::of(app, thread).get::<Timeline>(app).growth.borrow_mut();
+    let known = growth.as_ref().filter(|(id, before, _)| (id, *before) == (&reply.id, length));
+    let at = match known {
+        Some((_, _, at)) => *at,
+        None => growth.insert((reply.id.clone(), length, now_ms())).2,
+    };
+    if now_ms() < at + STALLS {
+        cx.wake_at_unix(at + STALLS);
+        return None;
+    }
+    let mark = working_mark(MARK, app.colors.link).sequence(Sequence::new(motion::APPEAR));
+    let mark = el().key("stalled").size(MARK, MARK).child(mark);
+    Some(mark.pin(Some(0.0), None, None, Some(below - MARK - 10.0)))
 }
 
 /// Work and news read as one list: their lines touch, and everything else keeps its distance.
@@ -307,25 +346,39 @@ fn agents_text(app: &App, count: usize) -> El {
     text(words).font(TEXT).color(app.colors.text_faint)
 }
 
+/// What a line says: the words, and a name that stays the same while only their numbers change.
+type Words = (String, &'static str);
+
+fn words(app: &App, (label, name): Words) -> El {
+    text(label)
+        .key(name)
+        .font(TEXT.features("'tnum' 1"))
+        .color(app.colors.text_muted)
+        .group_color(app.colors.text)
+        .transition(motion::step())
+}
+
+/// A mark in front of a turn's line, over those of the steps below it.
+fn head_mark(mark: El, name: &str) -> El {
+    row().size(MARK, MARK).mr(2.0).center().child(mark.key(name)).a11y_hidden()
+}
+
 fn fold_line(
     app: &App,
     pane: ChatPane,
     row_of: &Row,
     toggle: &Key,
     open: bool,
-    label: String,
+    mark: Option<El>,
+    label: Words,
 ) -> El {
     let (toggle, key) = (toggle.clone(), row_of.key.clone());
     row()
         .key(format!("fold:{toggle}"))
         .role("button")
-        .label(label.clone())
-        .child(
-            text(label)
-                .font(TEXT.features("'tnum' 1"))
-                .color(app.colors.text_muted)
-                .group_color(app.colors.text),
-        )
+        .label(label.0.clone())
+        .children(mark)
+        .child(words(app, label))
         .on_press(move |app: &mut App, tx: &mut Tx| place::toggle(app, tx, pane, &toggle, &key))
         .expanded(open)
 }
@@ -335,13 +388,13 @@ fn turn_fold(
     pane: ChatPane,
     row: &Row,
     toggle: &Key,
-    (label, elapsed): (FoldLabel, Option<i64>),
+    (kind, elapsed): (FoldLabel, Option<i64>),
     notes: impl IntoIterator<Item = El>,
     open: bool,
 ) -> El {
     let label = match elapsed {
         Some(elapsed) => {
-            let words = match label {
+            let words = match kind {
                 FoldLabel::Worked => "Worked for {duration}",
                 FoldLabel::Stopped => "You stopped after {duration}",
                 FoldLabel::Continued => "Continued for {duration}",
@@ -350,7 +403,7 @@ fn turn_fold(
             t(app, words, &[("duration", tr(app).duration(elapsed).into())])
         }
         None => {
-            let words = match label {
+            let words = match kind {
                 FoldLabel::Worked => "Worked",
                 FoldLabel::Stopped => "You stopped this response",
                 FoldLabel::Continued => "Continued",
@@ -360,7 +413,18 @@ fn turn_fold(
         }
     };
     let time = tr(app).day_time(row.at.0, now_ms());
-    let line = fold_line(app, pane, row, toggle, open, label)
+    let c = &app.colors;
+    let (mark, name) = match kind {
+        FoldLabel::Worked | FoldLabel::Continued => {
+            (done_mark(14.0, c.text_faint).transition(motion::check()), "worked")
+        }
+        FoldLabel::Stopped => {
+            (icon(Icon::CircleStop, 14.0).color(c.text_faint).transition(motion::pop()), "stopped")
+        }
+        FoldLabel::Waiting => (waiting_mark(app), "waits"),
+    };
+    let mark = Some(head_mark(mark, name));
+    let line = fold_line(app, pane, row, toggle, open, mark, (label, name))
         .children(notes)
         .child(t3_ui::disclosure_chevron(app, open, 12.0))
         .child(el().grow(1.0))
@@ -372,7 +436,8 @@ fn turn_fold(
 }
 
 fn attempt_fold(app: &App, pane: ChatPane, row: &Row, toggle: &Key, open: bool) -> El {
-    fold_line(app, pane, row, toggle, open, t(app, "Superseded attempt", &[]))
+    let label = (t(app, "Superseded attempt", &[]), "attempt");
+    fold_line(app, pane, row, toggle, open, None, label)
         .min_h(WORK)
         .gap(6.0)
         .center_y()
@@ -390,16 +455,18 @@ fn working_label(
     waiting: bool,
     compacting: bool,
     preparing: bool,
-) -> String {
-    match since {
-        _ if waiting => t(app, "Waiting for you", &[]),
-        _ if preparing => t(app, "Waiting for the worktree", &[]),
-        Some(since) => {
+) -> Words {
+    // The first second is no time worth a number.
+    let past = since.map(now_since).filter(|past| *past >= 1_000);
+    match past {
+        _ if waiting => (t(app, "Waiting for you", &[]), "waits"),
+        _ if preparing => (t(app, "Waiting for the worktree", &[]), "prepares"),
+        Some(past) => {
             let words = if compacting { "Compacting for {timer}" } else { "Working for {timer}" };
-            t(app, words, &[("timer", tr(app).working(now_since(since)).into())])
+            (t(app, words, &[("timer", tr(app).working(past).into())]), "works")
         }
-        None if compacting => t(app, "Compacting…", &[]),
-        None => t(app, "Working...", &[]),
+        None if compacting => (t(app, "Compacting…", &[]), "works"),
+        None => (t(app, "Working...", &[]), "works"),
     }
 }
 
@@ -408,16 +475,24 @@ fn working(
     app: &App,
     pane: ChatPane,
     row_of: &Row,
-    label: String,
+    label: Words,
     agents: Option<&MoreAgents>,
     end: Option<El>,
 ) -> El {
+    let c = &app.colors;
+    let mark = match label.1 {
+        "waits" => waiting_mark(app),
+        "prepares" => icon(Icon::Circle, 14.0).color(c.text_faint),
+        _ => working_mark(MARK, c.link).transition(motion::swap()),
+    };
+    let mark = head_mark(mark, label.1);
     let end = end.into_iter().flat_map(|end| [el().grow(1.0), end]);
     let Some(agents) = agents else {
-        let label = text(label).font(TEXT.features("'tnum' 1")).color(app.colors.text_muted);
-        return divider(app, row().child(label).children(end));
+        // Named as the fold that follows it is, so the one turns into the other.
+        let line = row().key(format!("fold:{}", row_of.key)).child(mark).child(words(app, label));
+        return divider(app, line.children(end));
     };
-    let line = fold_line(app, pane, row_of, &agents.toggle, agents.open, label)
+    let line = fold_line(app, pane, row_of, &agents.toggle, agents.open, Some(mark), label)
         .children((!agents.open && agents.count > 0).then(|| agents_text(app, agents.count)))
         .child(t3_ui::disclosure_chevron(app, agents.open, 12.0))
         .children(end);
@@ -433,12 +508,11 @@ fn thinking(app: &App, waiting_on: usize) -> El {
             t(app, words, &[("count", count.into())])
         }
     };
-    let mark = if waiting_on == 0 { Icon::Brain } else { Icon::Bot };
     row()
         .min_h(WORK)
         .gap(8.0)
         .center_y()
-        .child(icon(mark, 16.0).color(app.colors.text_faint))
+        .child(working_mark(MARK, app.colors.link))
         .child(text(label).font(TEXT).color(app.colors.text_muted))
 }
 
@@ -451,6 +525,7 @@ fn compacting(app: &App, active: bool) -> El {
         .gap(12.0)
         .center_y()
         .child(rule())
+        .children(active.then(|| working_mark(14.0, app.colors.link)))
         .child(text(t(app, label, &[])).font(font::SMALL).color(app.colors.text_muted))
         .child(rule())
 }

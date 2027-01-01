@@ -540,8 +540,11 @@ fn delivered(app: &App, message: &UserMessage, marker: Delivery) -> El {
     let c = &app.colors;
     let note = |line: String, color| text(line).font(font::SMALL).color(color);
     let line = row().key("delivery").gap(4.0).items_center();
+    // An empty ring until the agent has read it.
+    let glyph = if marker == Delivery::Unread { Icon::Circle } else { Icon::Redo2 };
     let steer = |line: El, label| {
-        line.child(icon(Icon::Redo2, 12.0).color(c.text_muted)).child(note(label, c.text_muted))
+        let mark = icon(glyph, 12.0).color(c.text_muted).key(format!("{marker:?}"));
+        line.child(mark.transition(motion::pop())).child(note(label, c.text_muted))
     };
     match marker {
         Delivery::Failed => line.child(note(t!(app, "Not sent"), c.error)),

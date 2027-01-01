@@ -1,4 +1,4 @@
-use rune::{Align, El, Tx, col, row, text};
+use rune::{Align, Beat, Color, Easing, El, Icon as Glyph, Sequence, Tx, col, el, row, text};
 use rune_kit::{Progress, ProgressCircle};
 use t3_core::App;
 
@@ -6,6 +6,7 @@ use crate::badge::Tone;
 use crate::button::{Button, ButtonSize};
 use crate::font;
 use crate::icons::{Icon, icon};
+use crate::motion;
 
 /// What a list or page says when it has nothing to show.
 ///
@@ -130,7 +131,44 @@ pub fn notice(app: &App, tone: Tone, message: impl Into<String>, action: Option<
         .children(action.map(|button| button.size(ButtonSize::Xs).build(app)))
 }
 
-/// The mark of work in progress. It holds still.
+/// A quarter turn at the start of every second. It follows the clock and not its own start, so
+/// every one on screen turns together, and one that replaces another goes on where that one was.
+/// The renderer turns it without drawing the view again, and rests between the turns.
+const WORKING: Glyph = Glyph::svg(
+    "t3-working",
+    r#"<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8z" fill="currentColor"><animateTransform attributeName="transform" type="rotate" values="0 8 8;90 8 8;90 8 8;180 8 8;180 8 8;270 8 8;270 8 8;360 8 8;360 8 8" keyTimes="0;0.075;0.25;0.325;0.5;0.575;0.75;0.825;1" calcMode="spline" keySplines="0.2 0 0 1;0 0 1 1;0.2 0 0 1;0 0 1 1;0.2 0 0 1;0 0 1 1;0.2 0 0 1;0 0 1 1" dur="4s" repeatCount="indefinite"/></path></svg>"#,
+);
+
+const DONE: Glyph = Glyph::svg(
+    "t3-check-disc",
+    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 1 0 8 1zM4.33 8.97 7.14 11.78 11.71 6.63 10.29 5.37 7.06 9.02 5.67 7.63z"/></svg>"#,
+);
+
+/// The mark of an agent at work, which [`done_mark`] takes the place of. Under Reduce Motion it
+/// holds still. What stands beside it says what goes on.
+pub fn working_mark(size: f32, color: Color) -> El {
+    rune::icon(&WORKING, size).color(color)
+}
+
+pub fn done_mark(size: f32, color: Color) -> El {
+    rune::icon(&DONE, size).color(color)
+}
+
+/// The dot of work that stands still until the person answers, 16 wide and high. A ring leaves it
+/// once, when it appears.
+pub fn waiting_mark(app: &App) -> El {
+    const RING: &[Beat] = &[
+        Beat::new(0.0).opacity(0.7),
+        Beat::new(0.6).opacity(0.0).scale(2.5).easing(Easing::EASE_OUT),
+    ];
+    let ink = app.colors.attention;
+    let dot = || el().size(8.0, 8.0).radius(4.0);
+    let ring = dot().absolute(4.0, 4.0).border(1.5, ink).sequence(Sequence::new(RING));
+    let dot = dot().absolute(4.0, 4.0).fill(ink).transition(motion::pop());
+    el().size(16.0, 16.0).child(ring).child(dot)
+}
+
+/// The mark of something loading. It holds still.
 pub fn busy_mark(app: &App, size: f32) -> El {
     icon(Icon::LoaderCircle, size).color(app.colors.text_muted).role("progressbar").label("Loading")
 }

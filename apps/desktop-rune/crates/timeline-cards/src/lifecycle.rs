@@ -10,7 +10,7 @@ use t3_store::{
     Compaction, ForkItem, HandoffItem, InterruptResult, Item, ItemBody, ModelSwitch, Run, Status,
     Store, ThreadCreated, ThreadDetail, ThreadReference,
 };
-use t3_ui::{Button, ButtonSize, Icon, Toast, font, icon, text_button, toast};
+use t3_ui::{Button, ButtonSize, Icon, Toast, font, icon, text_button, toast, working_mark};
 
 use crate::line::{self, Line, Note, note_row};
 use crate::{names, state};
@@ -351,9 +351,10 @@ pub(crate) fn compaction(
         status if status.is_active() => t(app, "Compacting context", &[]),
         _ => t(app, "Context compaction stopped", &[]),
     };
-    let mark = match failed {
-        true => icon(Icon::CircleAlert, 16.0).color(c.error),
-        false => line::mark(app, Icon::Minimize2),
+    let mark = match item.status {
+        Status::Failed => icon(Icon::CircleAlert, 16.0).color(c.error),
+        status if status.is_active() => working_mark(16.0, c.link),
+        _ => line::mark(app, Icon::Minimize2),
     };
     let words = match failed {
         true => text(label.clone()).font(line::TEXT).color(c.error).wrap().shrink(),
