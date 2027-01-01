@@ -20,6 +20,7 @@ t3-store = { path = "../store" }
 t3-thread-find = { path = "../thread-find" }
 t3-ui = { path = "../ui" }
 t3-prefs = { path = "../prefs" }
+t3-web-view = { path = "../web-view" }
 ureq = "3"
 
 [dev-dependencies]

@@ -8,16 +8,18 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rune::{El, GesturePhase, Live, ScrollSource, Spring, Tx, WheelEvent, col, el};
+use rune::{El, Live, ScrollSource, Spring, Tx, WheelEvent, col, el};
 use t3_core::App;
 use t3_prefs::ui_state;
-use t3_profiles::{Act, At, Hand, HandEvent, ProfileChanged, ProfilesEdited};
+use t3_profiles::{At, ProfileChanged, ProfilesEdited};
 use t3_ui::after;
+use t3_ui::swipe::{Act, Event, Flight, Hand};
 
 use crate::state::{self, Sidebar};
 
 /// Settles in about 240 ms, without going past.
-const SETTLE: Spring = Spring::new(0.24, 0.0);
+const SECONDS: f32 = 0.24;
+const SETTLE: Spring = Spring::new(SECONDS, 0.0);
 const SETTLED: Duration = Duration::from_millis(300);
 /// How far the sidebar gives where there is nothing to show, as a share of its width.
 const GIVE: f32 = 0.16;
@@ -49,22 +51,6 @@ pub struct Pager {
     scrolled: Rc<Cell<Option<Instant>>>,
     /// Where each profile's list is scrolled to.
     places: RefCell<HashMap<At, Rc<Cell<f32>>>>,
-}
-
-/// The row on its way back to its place.
-struct Flight {
-    began: Instant,
-    from: f32,
-    speed: f32,
-}
-
-impl Flight {
-    /// How far it still is, as the spring draws it: critically damped.
-    fn left(&self) -> f32 {
-        let pace = std::f32::consts::TAU / 0.24;
-        let passed = self.began.elapsed().as_secs_f32();
-        (self.from + (self.speed + pace * self.from) * passed) * (-pace * passed).exp()
-    }
 }
 
 impl Pager {
@@ -193,25 +179,14 @@ pub fn wheel(app: &mut App, event: WheelEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let pager = &mut app.get_mut::<Sidebar>().pager;
-    let turned = event.ticks.filter(|ticks| *ticks != 0.0).or(event.ticks_x);
-    let steps = if event.precise { 0.0 } else { turned.unwrap_or(1.0) };
     let at = event.time.map_or_else(|| pager.now(), |time| time * 1000.0);
     pager.heard = (at, Instant::now());
     if let Some(scrolled) = pager.scrolled.get() {
         pager.hand.scrolled(at - scrolled.elapsed().as_secs_f64() * 1000.0);
     }
-    let felt = HandEvent {
-        x: -event.dx,
-        y: -event.dy,
-        shift: event.mods.shift,
-        steps,
-        gliding: event.momentum,
-        lifted: event.phase == GesturePhase::Ended && !event.momentum,
-        at,
-    };
     let before = pager.off_now();
     let fresh = !pager.hand.is_pushing();
-    let act = pager.hand.feel(felt);
+    let act = pager.hand.feel(Event::of(&event, at));
     if fresh && matches!(act, Act::Pull(_) | Act::Let(..)) {
         // It is taken up where it is, also on its way.
         (pager.off, pager.base, pager.flight) = (before, before, None);
@@ -306,7 +281,7 @@ fn settle(app: &mut App, tx: &mut Tx) {
     let speed = std::mem::take(&mut pager.speed);
     let from = pager.off_now();
     pager.off = 0.0;
-    pager.flight = Some(Flight { began: Instant::now(), from, speed });
+    pager.flight = Some(Flight::new(from, speed, SECONDS));
     pager.turn += 1;
     let turn = pager.turn;
     pager.moved.set_with_velocity([pager.home(), 0.0], [-speed, 0.0]);

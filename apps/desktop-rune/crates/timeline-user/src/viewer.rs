@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Duration;
 
 use rune::{
     ChromeInsets, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, Player, PlayerState,
@@ -12,11 +13,14 @@ use t3_core::intent::{AttachFiles, OpenMedia, OpenPicture, PictureSource};
 use t3_core::{App, ChatPane, ThreadRef, motion};
 use t3_markdown::WrittenMedia;
 use t3_prefs::t;
+use t3_ui::swipe::Act;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon};
 
+use crate::carousel::{self, Carousel};
 use crate::media::{self, Picture, Source};
-use crate::media_menu::{local_file, save_media, with_menu};
+use crate::media_menu::{download, local_file, with_menu};
 use crate::playback;
+use crate::strip;
 use crate::thread_media;
 use crate::zoom::{Zoom, fitted};
 
@@ -55,6 +59,11 @@ impl Media {
         self
     }
 
+    /// A drawing stays sharp at any size.
+    fn grows(&self) -> bool {
+        self.name.to_ascii_lowercase().ends_with(".svg")
+    }
+
     fn element(&self) -> String {
         format!("media-{}", self.key)
     }
@@ -73,7 +82,21 @@ struct Open {
     zoom: Zoom,
     /// The offset when a drag began.
     held: [f32; 2],
+    row: Carousel,
     player: RefCell<Option<Player>>,
+}
+
+impl Open {
+    fn item(&self) -> &Media {
+        &self.items[self.index]
+    }
+
+    /// The pictures kept whole, so that none has to load when it slides in.
+    fn near(&self) -> Vec<Source> {
+        let near = [0, -1, 1].map(|by| carousel::beside(self.index, by, self.items.len()));
+        let near = near.map(|at| &self.items[at]);
+        near.iter().filter(|item| !item.video).map(|item| item.source.clone()).collect()
+    }
 }
 
 /// Opens the viewer on `items[index]`. The others are a step away with the arrow keys. `thread` is
@@ -96,6 +119,7 @@ pub fn open_media(
         thread,
         zoom: Zoom::default(),
         held: [0.0; 2],
+        row: Carousel::default(),
         player: RefCell::default(),
     });
     media::changed(app);
@@ -207,7 +231,9 @@ pub(crate) fn open_upload(app: &mut App, tx: &mut Tx, asked: &t3_markdown::OpenU
 
 pub(crate) fn close(app: &mut App, tx: &mut Tx) {
     if let Some(open) = app.get_mut::<Viewer>().open.take() {
-        media::release_original(app, &open.items[open.index].source);
+        for source in open.near() {
+            media::release_original(app, &source);
+        }
         if let Some(player) = open.player.into_inner() {
             player.pause();
         }
@@ -222,25 +248,92 @@ pub(crate) fn close(app: &mut App, tx: &mut Tx) {
 #[cfg(test)]
 pub(crate) fn shown(app: &App) -> Option<(&str, usize, usize)> {
     let open = app.get::<Viewer>().open.as_ref()?;
-    Some((&open.items[open.index].name, open.index, open.items.len()))
+    Some((&open.item().name, open.index, open.items.len()))
 }
 
-pub(crate) fn step(app: &mut App, tx: &mut Tx, by: isize) {
+/// Moves on by one, around the ends.
+pub(crate) fn step(app: &mut App, tx: &mut Tx, way: i32) {
+    let Some(open) = &app.get::<Viewer>().open else { return };
+    let index = carousel::beside(open.index, way as isize, open.items.len());
+    show(app, tx, index, way, None);
+}
+
+/// Goes straight to one, which slides in from its side.
+pub(crate) fn jump(app: &mut App, tx: &mut Tx, index: usize) {
+    let Some(open) = &app.get::<Viewer>().open else { return };
+    show(app, tx, index, if index < open.index { -1 } else { 1 }, None);
+}
+
+fn show(app: &mut App, tx: &mut Tx, index: usize, way: i32, speed: Option<f32>) {
     let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
-    if open.items.len() < 2 {
+    if index == open.index {
         return;
     }
-    let previous = open.items[open.index].source.clone();
-    let count = open.items.len() as isize;
-    open.index = (open.index as isize + by).rem_euclid(count) as usize;
+    let before = open.near();
+    open.row.go(way, open.index, speed);
+    open.index = index;
     open.zoom = Zoom::default();
     if let Some(player) = open.player.take() {
         player.pause();
     }
-    media::release_original(app, &previous);
+    let near = open.near();
+    for source in before.iter().filter(|source| !near.contains(source)) {
+        media::release_original(app, source);
+    }
     media::changed(app);
-    // At once, so the picture left behind does not fly home.
+    // Only the row moves. Otherwise the picture left behind would fly home.
     tx.instant();
+}
+
+/// Lets the row go back to the open picture, or on to the one beside it.
+fn let_go(app: &mut App, tx: &mut Tx, way: i32, speed: f32) {
+    let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
+    let count = open.items.len();
+    if way == 0 || count < 2 {
+        open.row.go(0, open.index, Some(speed));
+        return tx.live_only();
+    }
+    let index = carousel::beside(open.index, way as isize, count);
+    show(app, tx, index, way, Some(speed));
+}
+
+/// Two fingers sideways take the row with them.
+fn swipe(app: &mut App, tx: &mut Tx, event: &WheelEvent) {
+    let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
+    let (act, took) = open.row.feel(event);
+    watch(app);
+    follow(app, tx, act, took);
+}
+
+fn follow(app: &mut App, tx: &mut Tx, act: Act, took: bool) {
+    match act {
+        // Points per millisecond.
+        Act::Let(way, speed) => return let_go(app, tx, way, speed * 1000.0),
+        Act::Pull(by) => {
+            if let Some(open) = &mut app.get_mut::<Viewer>().open {
+                open.row.pull(by, open.items.len() > 1);
+            }
+        }
+        Act::Scroll | Act::Keep => {}
+    }
+    // Only the row moves, but a jump may have left another picture beside this one.
+    if took { tx.instant() } else { tx.live_only() }
+}
+
+/// Looks again when the hand may be off, since not every trackpad says so.
+fn watch(app: &mut App) {
+    let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
+    let Some(wait) = open.row.watch() else { return };
+    t3_ui::after(app, Duration::from_millis(wait), |app, tx| {
+        let Some(open) = &mut app.get_mut::<Viewer>().open else { return tx.live_only() };
+        match open.row.rest() {
+            Some(act) => follow(app, tx, act, false),
+            None => {
+                tx.live_only();
+                watch(app);
+            }
+        }
+    });
 }
 
 fn zoom(app: &mut App, change: impl FnOnce(Zoom) -> Zoom) {
@@ -251,7 +344,7 @@ fn zoom(app: &mut App, change: impl FnOnce(Zoom) -> Zoom) {
 
 fn is_showing(app: &App, item: &Media) -> bool {
     let open = app.try_get::<Viewer>().and_then(|viewer| viewer.open.as_ref());
-    open.is_some_and(|open| open.items[open.index].key == item.key)
+    open.is_some_and(|open| open.item().key == item.key)
 }
 
 /// The side to ask [`image`](crate::image) for, to share the download and decode of a
@@ -331,6 +424,31 @@ pub(crate) fn framed(app: &App, item: &Media, [w, h]: [f32; 2], corners: [f32; 4
     frame.child(picture).children(ring)
 }
 
+/// The places of everything in the viewer. They only depend on the window, so nothing moves from
+/// one picture to the next.
+#[derive(Clone, Copy)]
+struct Frame {
+    stage: [f32; 2],
+    /// What is free at the left and right, and at the top and bottom.
+    side: f32,
+    edge: f32,
+}
+
+const BAR: f32 = 32.0;
+const ARROW: f32 = 40.0;
+
+impl Frame {
+    fn new(stage: [f32; 2], window: ChromeInsets, several: bool) -> Self {
+        let side = if several { 84.0 } else { 48.0 };
+        // The bar goes under the window's own buttons.
+        Self { stage, side, edge: (window.height.min(52.0) + BAR + 8.0).max(strip::HEIGHT + 32.0) }
+    }
+
+    fn room(&self) -> [f32; 2] {
+        [self.stage[0] - 2.0 * self.side, self.stage[1] - 2.0 * self.edge]
+    }
+}
+
 pub(crate) fn overlay(app: &App, cx: &mut Cx<App>) -> El {
     let layer = el().key("media-viewer").absolute(0.0, 0.0).w_full().h_full();
     let Some(open) = app.try_get::<Viewer>().and_then(|viewer| viewer.open.as_ref()) else {
@@ -338,40 +456,66 @@ pub(crate) fn overlay(app: &App, cx: &mut Cx<App>) -> El {
     };
     let (w, h) = cx.window_size();
     let stage = [w, h];
-    let item = &open.items[open.index];
+    let (item, count) = (open.item(), open.items.len());
+    let frame = Frame::new(stage, cx.chrome_insets(), count > 1);
     let c = &app.colors;
     let fade = || Transition::opacity().springs(motion::OVERLAY);
     let scrim = el()
         .key("scrim")
         .absolute(0.0, 0.0)
         .size(w, h)
-        .fill(c.canvas.alpha(0.9))
+        .fill(c.canvas)
         .a11y_hidden()
         .transition(fade())
         .on_press(close);
-    let shown = if item.video { video(app, open, stage) } else { picture(app, open, stage) };
-    let count = open.items.len();
-    let mut chrome = vec![header(app, open, stage, cx.chrome_insets())];
+    let near = open.near();
+    // Before one more is asked for, which could push out those that were ready.
+    media::in_use(app, &near);
+    // After a jump the picture that was left has the place of a neighbour for a moment.
+    for source in &near {
+        media::image(app, source, None);
+    }
+    let pictures = open.row.slots(open.index, count).into_iter().map(|slot| {
+        let x = open.row.x(slot.place, w);
+        let item = &open.items[slot.index];
+        let shown = match slot.away {
+            0 if item.video => video(app, open, frame),
+            0 => picture(app, open, frame),
+            away => passing(app, item, frame, away.abs() == 1),
+        };
+        let place = el().key(format!("place-{}", slot.place)).absolute(x, 0.0).size(w, h);
+        // The open one is above the others while it is zoomed past the window.
+        place.paint_order((slot.away == 0) as i16).transition(Transition::none()).child(shown)
+    });
+    let row = el().key("pictures").absolute(0.0, 0.0).size(w, h);
+    let row = open.row.moves(row).children(pictures);
+    let mut chrome = vec![header(app, open, frame)];
     if count > 1 {
-        let arrow = |key: &str, glyph, label: String, by| {
+        let arrow = |key: &str, glyph, label: String, way| {
             Button::icon(glyph, label)
                 .key(key)
-                .kind(ButtonKind::Overlay)
-                .size(ButtonSize::Lg)
-                .on_press(move |app, tx| step(app, tx, by))
+                .kind(ButtonKind::Outline)
+                .size(ButtonSize::Xl)
+                .pill()
+                .on_press(move |app, tx| step(app, tx, way))
                 .build(app)
         };
-        let y = h / 2.0 - 18.0;
+        let y = (h - ARROW) / 2.0;
         chrome.push(
             arrow("previous", Icon::ChevronLeft, t!(app, "Previous media"), -1)
-                .absolute(16.0, y)
+                .absolute(22.0, y)
                 .transition(fade()),
         );
         chrome.push(
             arrow("next", Icon::ChevronRight, t!(app, "Next media"), 1)
-                .absolute(w - 52.0, y)
+                .absolute(w - 22.0 - ARROW, y)
                 .transition(fade()),
         );
+        // A zoomed picture has the window to itself.
+        if !open.zoom.is_zoomed() {
+            let strip = strip::view(app, &open.items, open.index, frame.room()[0]);
+            chrome.push(strip.absolute(frame.side, h - 16.0 - strip::HEIGHT).transition(fade()));
+        }
     }
     let label = if item.video { t!(app, "Video preview") } else { t!(app, "Image preview") };
     let window = el()
@@ -383,18 +527,27 @@ pub(crate) fn overlay(app: &App, cx: &mut Cx<App>) -> El {
         .transition(Transition::none())
         .modal_tx(false, close)
         .focus_return(item.element())
-        .on_key(move |app: &mut App, event: &KeyEvent, tx: &mut Tx| key(app, event, stage, tx))
+        .on_key(move |app: &mut App, event: &KeyEvent, tx: &mut Tx| key(app, event, frame, tx))
         // Inside the dialog, which leaves everything around it out of reach.
         .child(scrim)
-        .child(shown)
+        .child(row)
         .children(chrome);
     let window = if item.video {
-        // Keeps the page behind from scrolling.
-        window.on_wheel(|_: &mut App, _: WheelEvent, _: &mut Tx| true)
+        window.on_wheel(|app: &mut App, event: WheelEvent, tx: &mut Tx| {
+            swipe(app, tx, &event);
+            // Keeps the page behind from scrolling.
+            true
+        })
     } else {
-        let fit = fit(app, open, stage);
+        let fit = fit(app, open, frame);
         window
             .on_wheel(move |app: &mut App, event: WheelEvent, tx: &mut Tx| {
+                let zoomed =
+                    app.get::<Viewer>().open.as_ref().is_some_and(|it| it.zoom.is_zoomed());
+                if !zoomed {
+                    swipe(app, tx, &event);
+                    return true;
+                }
                 zoom(app, |zoom| zoom.pan([event.dx, event.dy], fit, stage));
                 if event.precise {
                     tx.instant()
@@ -448,7 +601,13 @@ fn finish_add(
             return;
         }
         match result {
-            Ok(path) => app.emit(tx, AttachFiles { thread, paths: vec![path] }),
+            Ok(path) => {
+                app.emit(tx, AttachFiles { thread, paths: vec![path] });
+                // The message box is behind the viewer.
+                if app.try_get::<Viewer>().is_some_and(|viewer| viewer.open.is_some()) {
+                    t3_ui::toast(app, tx, t3_ui::Toast::success(t!(app, "Added to chat")));
+                }
+            }
             Err(error) => {
                 let failed = t3_ui::Toast::error(t!(app, "Unable to add to chat"));
                 t3_ui::toast(app, tx, failed.description(error));
@@ -457,112 +616,111 @@ fn finish_add(
     });
 }
 
-fn header(app: &App, open: &Open, [w, _]: [f32; 2], window: ChromeInsets) -> El {
-    let (item, count) = (&open.items[open.index], open.items.len());
-    let words = |words: String| text(words).font(font::BODY_MEDIUM).color(app.colors.text_strong);
+/// The name and what to do with it, on a line right above the largest picture.
+fn header(app: &App, open: &Open, frame: Frame) -> El {
+    let (item, count) = (open.item(), open.items.len());
+    let c = &app.colors;
+    let words = |words: String| text(words).font(font::BODY_MEDIUM);
     // On its own, so that a long name never cuts it off.
-    let place = (count > 1).then(|| words(format!("({}/{count})", open.index + 1)));
+    let place = (count > 1)
+        .then(|| words(format!("{} / {count}", open.index + 1)).key("place").color(c.text_muted));
     let close_label =
         if item.video { t!(app, "Close video preview") } else { t!(app, "Close image preview") };
     let unavailable =
         !item.video && matches!(media::image(app, &item.source, None), Picture::Failed(_));
+    let action = |key: &str, glyph, label: String| {
+        let glyph = icon(glyph, 20.0).color(c.text_strong).group_scale(1.1);
+        Button::icon(Icon::X, label)
+            .key(key)
+            .lead_el(glyph)
+            .kind(ButtonKind::Ghost)
+            .size(ButtonSize::Md)
+            .pill()
+    };
     let add = open.thread.as_ref().filter(|thread| showing_chat(app, thread)).map(|thread| {
         let (thread, item) = (thread.clone(), item.clone());
-        let busy = app.get::<Viewer>().adding.contains(&(thread.clone(), item.source.clone()));
-        Button::icon(Icon::MessageSquarePlus, t!(app, "Add to chat"))
-            .key("add-to-chat")
-            .kind(ButtonKind::Overlay)
-            .size(ButtonSize::Md)
+        action("add-to-chat", Icon::MessageCirclePlus, t!(app, "Add to chat"))
             .disabled(unavailable)
-            .busy(busy)
             .on_press(move |app, _| add_to_chat(app, &item, &thread))
             .build(app)
     });
     let saved = item.clone();
     let save_label = if item.video { t!(app, "Save video") } else { t!(app, "Save image") };
-    let save = Button::icon(Icon::Download, save_label)
-        .key("save")
-        .kind(ButtonKind::Overlay)
-        .size(ButtonSize::Md)
+    let save = action("save", Icon::CircleArrowDown, save_label)
         .disabled(unavailable)
-        .on_press(move |app, tx| save_media(app, tx, &saved))
+        .on_press(move |app, tx| download(app, tx, &saved))
         .build(app);
+    let close = action("close", Icon::XCircle, close_label).on_press(close).build(app);
+    let mut name = row()
+        .shrink()
+        .h_full()
+        .items_center()
+        .gap(8.0)
+        .child(words(item.name.clone()).color(c.text_strong).truncate().shrink())
+        .children(place);
+    let mut actions = row().items_center().gap(4.0).children(add).child(save).child(close);
+    // Only a zoomed picture goes under them.
+    if open.zoom.is_zoomed() {
+        let backed = |part: El| part.radius(BAR / 2.0).fill(c.raised).border(1.0, c.overlay_border);
+        (name, actions) = (backed(name.px(12.0)), backed(actions));
+    }
     row()
         .key("header")
-        .absolute(0.0, 0.0)
-        .w(w)
-        .h(window.height.max(52.0))
-        // Beside the window's own buttons, never under them.
-        .pl(16.0 + window.leading)
-        .pr(if window.trailing > 0.0 { window.trailing + 4.0 } else { 16.0 })
+        .absolute(frame.side, frame.edge - BAR - 8.0)
+        .w(frame.room()[0])
+        .h(BAR)
         .gap(12.0)
         .items_center()
-        .transition(Transition::opacity().springs(motion::OVERLAY))
         .justify_between()
-        // Dark behind it, for when a pale picture is zoomed under the name.
-        .child(
-            row()
-                .shrink()
-                .px(8.0)
-                .py(4.0)
-                .ml(-8.0)
-                .radius(8.0)
-                .gap(4.0)
-                .fill(app.colors.canvas.alpha(0.7))
-                .child(words(item.name.clone()).truncate().shrink())
-                .children(place),
-        )
-        .child(
-            row().items_center().gap(4.0).children(add).child(save).child(
-                Button::icon(Icon::X, close_label)
-                    .key("close")
-                    .kind(ButtonKind::Overlay)
-                    .size(ButtonSize::Md)
-                    .on_press(close)
-                    .build(app),
-            ),
-        )
+        .transition(Transition::opacity().springs(motion::OVERLAY))
+        .child(name)
+        .child(actions)
 }
 
-fn natural(app: &App, open: &Open) -> [f32; 2] {
-    let item = &open.items[open.index];
+fn natural(app: &App, item: &Media, player: Option<&Player>) -> [f32; 2] {
     if item.video {
-        let size = open.player.borrow().as_ref().and_then(Player::natural_size);
+        let size = player.and_then(Player::natural_size);
         let size = size.or_else(|| media::poster(app, &item.source)?.natural_size());
         return size.map_or([1280.0, 720.0], |(w, h)| [w as f32, h as f32]);
     }
-    media::image(app, &item.source, None)
-        .natural_size()
-        .or_else(|| media::any_loaded(app, &item.source)?.intrinsic_size())
-        .unwrap_or([640.0, 400.0])
+    media::natural_size(app, &item.source).unwrap_or([640.0, 400.0])
 }
 
-fn fit(app: &App, open: &Open, stage: [f32; 2]) -> [f32; 2] {
-    let vector = open.items[open.index].name.to_ascii_lowercase().ends_with(".svg");
-    fitted(natural(app, open), stage, vector)
+fn fit(app: &App, open: &Open, frame: Frame) -> [f32; 2] {
+    fitted(
+        natural(app, open.item(), open.player.borrow().as_ref()),
+        frame.room(),
+        open.item().grows(),
+    )
 }
 
-/// The box the picture is drawn in, tied to its thumbnail.
-fn place(item: &Media, [w, h]: [f32; 2], offset: [f32; 2], stage: [f32; 2]) -> El {
-    el().key(format!("shown-{}", item.key))
+/// The box a picture is drawn in.
+fn place([w, h]: [f32; 2], offset: [f32; 2], stage: [f32; 2]) -> El {
+    el().key("shown")
         .absolute((stage[0] - w) / 2.0 + offset[0], (stage[1] - h) / 2.0 + offset[1])
         .size(w, h)
         .radius(8.0)
         .clip_rounded(8.0)
-        .matched(item.element())
-        .matched_motion(motion::LAYOUT)
-        .transition(if item.has_thumbnail {
-            Transition::opacity().springs(motion::OVERLAY)
-        } else {
-            motion::popup(0.5, 0.5)
-        })
 }
 
-fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
-    let c = &app.colors;
-    let item = &open.items[open.index];
-    let whole = media::image(app, &item.source, None);
-    let problem = match (&whole, &item.source) {
+/// A dark picture would melt into the page without an edge.
+fn edge(app: &App, [w, h]: [f32; 2]) -> El {
+    let line = app.colors.text_strong.alpha(0.1);
+    el().key("edge").absolute(0.0, 0.0).size(w, h).radius(8.0).border(1.0, line).inert()
+}
+
+/// Ties the box of the open one to its thumbnail.
+fn tied(shown: El, item: &Media) -> El {
+    shown.matched(item.element()).matched_motion(motion::LAYOUT).transition(if item.has_thumbnail {
+        Transition::opacity().springs(motion::OVERLAY)
+    } else {
+        motion::popup(0.5, 0.5)
+    })
+}
+
+/// Why a picture cannot be shown.
+fn problem(app: &App, item: &Media, whole: &Picture) -> Option<String> {
+    match (whole, &item.source) {
         (Picture::Failed(_), Source::Url(_)) => Some(t!(app, "This image could not be loaded.")),
         (Picture::Failed(_), _) => {
             Some(t!(app, "Image unavailable. The file may have been moved or deleted."))
@@ -575,11 +733,46 @@ fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
             Some(t!(app, "This environment is not connected."))
         }
         _ => None,
-    };
-    if let Some(line) = problem {
-        return failure(app, item, line, stage);
     }
-    let fit = fit(app, open, stage);
+}
+
+/// A picture beside the open one, or on its way past. `near` ones are loaded whole.
+fn passing(app: &App, item: &Media, frame: Frame, near: bool) -> El {
+    let size = fitted(natural(app, item, None), frame.room(), item.grows());
+    let pixels = el().key("pixels").size(size[0], size[1]);
+    let (shown, problem) = if item.video {
+        let still = media::poster(app, &item.source);
+        let failed = matches!(still.as_ref().map(Player::state), Some(PlayerState::Failed(_)));
+        let shown = still.map(|still| pixels.video(&still, SurfaceFit::Fill));
+        (shown, failed.then(|| t!(app, "This video could not be loaded.")))
+    } else {
+        let whole = near.then(|| media::image(app, &item.source, None));
+        let problem = whole.as_ref().and_then(|whole| problem(app, item, whole));
+        let image = match whole {
+            Some(Picture::Ready(image)) => Some(image),
+            _ => media::any_loaded(app, &item.source),
+        };
+        (image.map(|image| pixels.pixels_fit(image.pixels(), SurfaceFit::Fill)), problem)
+    };
+    let shown = match (problem, shown) {
+        (Some(line), _) => failure(app, item, line, frame.stage),
+        (None, Some(shown)) => {
+            place(size, [0.0; 2], frame.stage).child(shown).child(edge(app, size))
+        }
+        (None, None) => place(size, [0.0; 2], frame.stage).fill(app.colors.surface),
+    };
+    shown.inert().a11y_hidden()
+}
+
+fn picture(app: &App, open: &Open, frame: Frame) -> El {
+    let c = &app.colors;
+    let stage = frame.stage;
+    let item = open.item();
+    let whole = media::image(app, &item.source, None);
+    if let Some(line) = problem(app, item, &whole) {
+        return tied(failure(app, item, line, stage), item);
+    }
+    let fit = fit(app, open, frame);
     let Zoom { scale, offset } = open.zoom;
     let [w, h] = [fit[0] * scale, fit[1] * scale];
     let image = match whole {
@@ -593,30 +786,49 @@ fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
             });
             tx.motion(motion::LAYOUT);
         };
-    let mut frame = place(item, [w, h], offset, stage)
+    let mut frame = tied(place([w, h], offset, stage), item)
         .role("button")
         .label(if open.zoom.is_zoomed() { t!(app, "Zoom out") } else { t!(app, "Zoom in") })
         .focusable(true)
         .focus_ring(2.0, 2.0, c.focus)
         .cursor(if open.zoom.is_zoomed() { Cursor::Grab } else { Cursor::Pointer })
-        .on_drag(move |app: &mut App, drag: &mut Drag, tx: &mut Tx| match drag.phase {
-            Phase::Down => {
-                if let Some(open) = &mut app.get_mut::<Viewer>().open {
+        .on_drag(move |app: &mut App, drag: &mut Drag, tx: &mut Tx| {
+            let Some(open) = &mut app.get_mut::<Viewer>().open else { return };
+            let zoomed = open.zoom.is_zoomed();
+            match drag.phase {
+                Phase::Down => {
                     open.held = open.zoom.offset;
+                    drag.data = 0.0;
                 }
-            }
-            Phase::Move => {
-                if let Some(open) = &mut app.get_mut::<Viewer>().open {
+                // A press that shakes a little is still a press.
+                Phase::Move if drag.data == 0.0 && drag.dx.hypot(drag.dy) < 4.0 => tx.live_only(),
+                Phase::Move if zoomed => {
+                    drag.data = 1.0;
                     let from = Zoom { offset: open.held, ..open.zoom };
                     open.zoom = from.pan([drag.dx, drag.dy], fit, stage);
                     tx.instant();
                 }
+                Phase::Move => {
+                    if drag.data == 0.0 {
+                        open.row.take();
+                        drag.data = 1.0;
+                    }
+                    open.row.pull(-drag.dx, open.items.len() > 1);
+                    tx.live_only();
+                }
+                Phase::Up if drag.data == 0.0 => {
+                    if !drag.cancelled() {
+                        let middle = [drag.x - drag.w / 2.0, drag.y - drag.h / 2.0];
+                        toggle(app, [middle[0] + offset[0], middle[1] + offset[1]], tx);
+                    }
+                }
+                Phase::Up if !zoomed => {
+                    let speed = if drag.cancelled() { 0.0 } else { -drag.velocity()[0] };
+                    let way = if drag.cancelled() { 0 } else { open.row.thrown(speed) };
+                    let_go(app, tx, way, speed);
+                }
+                _ => {}
             }
-            Phase::Up if !drag.cancelled() && drag.dx.hypot(drag.dy) < 4.0 => {
-                let middle = [drag.x - drag.w / 2.0, drag.y - drag.h / 2.0];
-                toggle(app, [middle[0] + offset[0], middle[1] + offset[1]], tx);
-            }
-            _ => {}
         })
         .on_key(move |app: &mut App, event: &KeyEvent, tx: &mut Tx| {
             let pressed = matches!(&event.key, Key::Enter)
@@ -627,16 +839,17 @@ fn picture(app: &App, open: &Open, stage: [f32; 2]) -> El {
             pressed
         });
     frame = match image {
-        Some(image) => {
-            frame.child(el().key("pixels").size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill))
-        }
+        Some(image) => frame
+            .child(el().key("pixels").size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill))
+            .child(edge(app, [w, h])),
         None => frame.fill(c.surface),
     };
     with_menu(app, "viewer-menu", frame, item, open.thread.as_ref())
 }
 
-fn video(app: &App, open: &Open, stage: [f32; 2]) -> El {
-    let item = &open.items[open.index];
+fn video(app: &App, open: &Open, frame: Frame) -> El {
+    let stage = frame.stage;
+    let item = open.item();
     let mut slot = open.player.borrow_mut();
     if slot.is_none()
         && let Some(player) = media::player(app, &item.source, false)
@@ -649,10 +862,11 @@ fn video(app: &App, open: &Open, stage: [f32; 2]) -> El {
     let player = slot.clone();
     drop(slot);
     if let Some(PlayerState::Failed(_)) = player.as_ref().map(Player::state) {
-        return failure(app, item, t!(app, "This video could not be loaded."), stage);
+        let failed = failure(app, item, t!(app, "This video could not be loaded."), stage);
+        return tied(failed, item);
     }
-    let [w, h] = fit(app, open, stage);
-    let mut frame = place(item, [w, h], [0.0, 0.0], stage).fill(app.colors.surface);
+    let [w, h] = fit(app, open, frame);
+    let mut frame = tied(place([w, h], [0.0, 0.0], stage), item).fill(app.colors.surface);
     if let Some(still) = media::poster(app, &item.source) {
         frame = frame.child(
             el().key("still").absolute(0.0, 0.0).size(w, h).video(&still, SurfaceFit::Fill).inert(),
@@ -729,7 +943,7 @@ fn failure(app: &App, item: &Media, line: String, stage: [f32; 2]) -> El {
         }
         _ => None,
     };
-    place(item, size, [0.0, 0.0], stage).fill(c.surface).child(
+    place(size, [0.0, 0.0], stage).fill(c.surface).child(
         col()
             .size(size[0], size[1])
             .padding(20.0)
@@ -742,9 +956,9 @@ fn failure(app: &App, item: &Media, line: String, stage: [f32; 2]) -> El {
     )
 }
 
-fn key(app: &mut App, event: &KeyEvent, stage: [f32; 2], tx: &mut Tx) -> bool {
+fn key(app: &mut App, event: &KeyEvent, frame: Frame, tx: &mut Tx) -> bool {
     let Some(open) = &app.get::<Viewer>().open else { return false };
-    let (still, fit) = (open.items[open.index].video, fit(app, open, stage));
+    let (video, fit, stage) = (open.item().video, fit(app, open, frame), frame.stage);
     let zoomed = open.zoom.is_zoomed();
     let pan = match event.key {
         Key::Left => Some([40.0, 0.0]),
@@ -761,7 +975,7 @@ fn key(app: &mut App, event: &KeyEvent, stage: [f32; 2], tx: &mut Tx) -> bool {
     match &event.key {
         Key::Left => step(app, tx, -1),
         Key::Right => step(app, tx, 1),
-        Key::Text(typed) if !still => {
+        Key::Text(typed) if !video => {
             let change: fn(Zoom) -> f32 = match &**typed {
                 "+" | "=" => |zoom| zoom.scale * 1.5,
                 "-" => |zoom| zoom.scale / 1.5,

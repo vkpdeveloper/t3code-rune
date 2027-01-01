@@ -47,10 +47,9 @@ impl Zoom {
     }
 }
 
-/// The size a picture opens at: whole, with room for the controls. Vectors may grow, photos not.
-pub fn fitted(natural: [f32; 2], stage: [f32; 2], grows: bool) -> [f32; 2] {
+/// The size a picture opens at: whole, within `room`. Vectors may grow, photos not.
+pub fn fitted(natural: [f32; 2], room: [f32; 2], grows: bool) -> [f32; 2] {
     let [width, height] = natural.map(|side| side.max(1.0));
-    let room = [stage[0] * 0.92 - 96.0, (stage[1] * 0.86).min(stage[1] - 160.0)];
     let scale = (room[0].max(48.0) / width).min(room[1].max(48.0) / height);
     let scale = if grows { scale } else { scale.min(1.0) };
     [width * scale, height * scale]

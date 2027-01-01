@@ -6,7 +6,6 @@
 
 mod faces;
 mod marks;
-mod push;
 mod saved;
 mod sheet;
 mod title;
@@ -25,7 +24,6 @@ use t3_store::{Id, ShellChanged, Store};
 use t3_ui::{Toast, toast};
 
 pub use marks::{marks, waiting_in};
-pub use push::{Act, Event as HandEvent, Hand};
 pub use saved::Profile;
 pub use sheet::{edit, is_open as is_making, make};
 pub use title::{drop_rename, title};
