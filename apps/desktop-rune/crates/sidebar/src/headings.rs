@@ -65,8 +65,7 @@ pub fn shelf(app: &App, section: Section, threads: usize, open: bool, target: bo
     let line = heading(app, &key, name, open)
         .gap(6.0)
         .children(
-            (section == Section::Working)
-                .then(|| t3_sidebar_row::working_icon(c.link).a11y_hidden()),
+            (section == Section::Working).then(|| t3_ui::working_mark(14.0, c.link).a11y_hidden()),
         )
         .child(words)
         .child(count(app, &key, threads))

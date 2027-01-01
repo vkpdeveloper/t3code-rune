@@ -1,6 +1,7 @@
 //! Which rows are open and what they show. Everything here is made in answer to a press or a
 //! change in the store, so drawing only reads it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,9 +10,12 @@ use rune::Tx;
 use rune_kit::AnsiLog;
 use serde_json::{Value, json};
 use t3_core::{App, StreamEvent, Subscription, ThreadRef};
+use t3_prefs::now_ms;
 use t3_store::{DetailChanged, Item, ItemBody, Store, load_item};
 
 use crate::content::Content;
+use crate::group::Caption;
+use crate::look::LINE;
 
 /// Rows of output, diff or search results shown before "Show more".
 pub const FIRST_LINES: usize = 120;
@@ -19,6 +23,8 @@ const MORE_LINES: usize = 500;
 /// Long enough for a row to finish closing before its inside goes away.
 const CLOSED_AFTER: Duration = Duration::from_millis(600);
 const POINTED: Duration = Duration::from_millis(1600);
+/// How long a line about a quick step stays up, in milliseconds.
+const READ: i64 = 300;
 
 /// A row or a run of rows opened or closed. The timeline stops following its end when one opens,
 /// so the row stays under the pointer.
@@ -36,6 +42,17 @@ pub struct Work {
     nothing: AnsiLog,
     /// The step a jump went to, while it is marked.
     pointed: Option<String>,
+    /// What the working groups on screen say.
+    captions: RefCell<HashMap<String, Shown>>,
+}
+
+struct Shown {
+    caption: Caption,
+    /// When it came up, and when the one that waits behind it gets its turn.
+    at: i64,
+    next: Option<i64>,
+    /// A thought above it took two lines.
+    tall: bool,
 }
 
 /// `Some` while closing, with a number that tells this closing from a later one.
@@ -117,6 +134,46 @@ impl Work {
             _ => &self.nothing,
         }
     }
+}
+
+/// What a working group says, given what it has to say by now. Reads and searches end almost as
+/// soon as they begin, so each line about them stays up long enough to be read. Anything else shows
+/// at once.
+pub fn caption(app: &App, group: &str, wanted: Caption) -> Caption {
+    let now = now_ms();
+    let mut captions = app.get::<Work>().captions.borrow_mut();
+    let Some(shown) = captions.get_mut(group) else {
+        let shown = Shown { caption: wanted.clone(), at: now, next: None, tall: false };
+        captions.insert(group.to_owned(), shown);
+        return wanted;
+    };
+    let ready = shown.at + READ;
+    if shown.caption.holds_back(&wanted) && now < ready {
+        if shown.next != Some(ready) {
+            shown.next = Some(ready);
+            let wait = Duration::from_millis((ready - now) as u64);
+            t3_ui::after(app, wait, |_, tx| tx.animated());
+        }
+        return shown.caption.clone();
+    }
+    if shown.caption.label != wanted.label {
+        shown.at = now;
+    }
+    shown.caption = wanted.clone();
+    wanted
+}
+
+/// Whether the thoughts above a working group have room for two lines. Once one needed them they
+/// keep it, so the step below does not go up and down with every thought.
+pub fn is_tall(app: &App, group: &str, height: Option<f32>) -> bool {
+    let mut captions = app.get::<Work>().captions.borrow_mut();
+    let Some(shown) = captions.get_mut(group) else { return false };
+    shown.tall |= height.is_some_and(|height| height > 1.5 * LINE);
+    shown.tall
+}
+
+pub fn forget_caption(app: &App, group: &str) {
+    app.get::<Work>().captions.borrow_mut().remove(group);
 }
 
 fn find(app: &App, thread: &ThreadRef, item: &str) -> Option<Arc<Item>> {

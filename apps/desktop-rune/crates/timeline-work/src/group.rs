@@ -9,14 +9,14 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, col, el, row, text};
 use rune_kit::ScrollBar;
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
-use t3_store::{Item, ItemBody, Store};
+use t3_store::{Item, ItemBody, Store, Timestamp};
 use t3_ui::{Icon, icon, motion};
 
 use crate::detail;
 use crate::entry::{Action, Entry, Progress, changed_lines};
 use crate::labels::Words;
 use crate::look::{self, GAP, INDENT, LINE, MARK, TEXT};
-use crate::row::{Line, Place};
+use crate::row::{Line, Now, Place};
 use crate::state::{self, Work};
 use crate::{row as step, summary, thought};
 
@@ -40,7 +40,7 @@ pub fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, ids: &[Arc<str>], a
     if let [only] = items.as_slice()
         && has_tools
     {
-        return step::draw(app, cx, thread, only, Place::Alone);
+        return step::draw(app, cx, thread, only, Place::Alone { active });
     }
 
     let (open, has_rows) = app.get::<Work>().group(&key);
@@ -50,9 +50,24 @@ pub fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, ids: &[Arc<str>], a
     let mut hash = DefaultHasher::new();
     items.iter().for_each(|item| item.revision.hash(&mut hash));
     let revision = hash.finish();
-    let version = (revision, active, open, tr.code(), &root);
+    let live = if active {
+        Some(state::caption(app, &key, Caption::new(&items, &words)))
+    } else {
+        state::forget_caption(app, &key);
+        None
+    };
+    let works = active && !look::waits(app, thread);
+    let since = live.as_ref().and_then(|live| live.since).filter(|_| works);
+    let spent = since.and_then(|since| look::running_for(app, cx, thread, since));
+    let thought = format!("{key}-thought");
+    let tall = live.is_some() && {
+        let height = cx.layout_size(&thought).map(|[_, height]| height);
+        state::is_tall(app, &key, height)
+    };
+    let version = (revision, &live, tall, works, &spent, open, tr.code(), &root);
     let head = rune::memo(format!("{key}-head"), version, || {
-        head(app, thread, &items, active, open, &words, &key)
+        let now = Now { open, works, spent: spent.clone() };
+        head(app, thread, &items, live.as_ref().map(|live| (live, tall)), &words, &key, now)
     });
 
     let rows = if !has_rows {
@@ -76,14 +91,14 @@ fn head(
     app: &App,
     thread: &ThreadRef,
     items: &[&Arc<Item>],
-    active: bool,
-    open: bool,
+    live: Option<(&Caption, bool)>,
     words: &Words,
     key: &str,
+    now: Now,
 ) -> El {
-    let live = if active { under_way(items) } else { None };
-    let (glyph, label, progress) = match &live {
-        Some(entry) => (entry.icon(), words.live(entry), Progress::Running),
+    let open = now.open;
+    let (glyph, label, progress) = match live {
+        Some((live, _)) => (live.icon, live.label.clone(), live.progress),
         None => {
             let entries: Vec<_> = items.iter().map(|item| Entry::new(item)).collect();
             let last_tool = entries.iter().rev().find(|entry| !entry.is_thought());
@@ -101,6 +116,7 @@ fn head(
         opens: Some(open),
         at: items.first().map(|item| item.started_at.unwrap_or(item.updated_at)),
         changed: live.is_none().then(|| changed_lines(items.iter().map(|item| &***item))).flatten(),
+        now,
     };
     let (thread, target) = (thread.clone(), key.to_owned());
     let line = line.build(app, words.tr, move |app, tx| {
@@ -111,15 +127,78 @@ fn head(
     let thought = latest_thought.map_or_else(el, |words| {
         let c = &app.colors;
         let mark = row().size(MARK, LINE).center();
-        let words = text(words).font(TEXT).color(c.text_muted).wrap().max_lines(4);
+        let words = text(words).font(TEXT).color(c.text_muted).wrap().max_lines(2);
         row()
+            .key(format!("{key}-thought"))
             .w_full()
+            .min_h(if live.is_some_and(|(_, tall)| tall) {
+                2.0 * TEXT.line_height + 6.0
+            } else {
+                LINE
+            })
             .gap(GAP)
             .items_start()
             .child(mark.child(icon(Icon::Brain, 16.0).color(c.text_faint)))
             .child(words.grow(1.0).w(0.0).py(3.0))
     });
     col().w_full().child(motion::expand(format!("{key}-latest"), shows, thought)).child(line)
+}
+
+/// What the line of a working group says.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Caption {
+    pub icon: Icon,
+    pub label: String,
+    pub progress: Progress,
+    /// When the command it names began.
+    pub since: Option<Timestamp>,
+    /// Over almost as soon as it starts.
+    is_quick: bool,
+}
+
+impl Caption {
+    fn new(items: &[&Arc<Item>], words: &Words) -> Self {
+        let under_way = under_way(items);
+        if let Some(entry) = under_way.as_ref().filter(|entry| !is_quick(entry)) {
+            return Self {
+                icon: entry.icon(),
+                label: words.live(entry),
+                progress: Progress::Running,
+                since: entry
+                    .item
+                    .started_at
+                    .filter(|_| matches!(entry.item.body, ItemBody::CommandExecution(_))),
+                is_quick: entry.is_thought(),
+            };
+        }
+        // Reads and searches in a row count up on one line. It stays between two of them.
+        let tools = items.iter().rev().map(|item| Entry::new(item));
+        let mut quick: Vec<_> =
+            tools.filter(|entry| !entry.is_thought()).take_while(is_quick).collect();
+        quick.reverse();
+        let (icon, label, progress) = match quick.as_slice() {
+            [] => {
+                let all: Vec<_> = items.iter().map(|item| Entry::new(item)).collect();
+                let summary = summary::of(words.tr, &all);
+                (summary.icon, summary.text, Progress::Done)
+            }
+            [only] => (only.icon(), words.live(only), Progress::Running),
+            several => {
+                let summary = summary::of(words.tr, several);
+                (summary.icon, summary.text, Progress::Running)
+            }
+        };
+        Self { icon, label, progress, since: None, is_quick: !quick.is_empty() }
+    }
+
+    /// Whether `next` waits until this one could be read.
+    pub fn holds_back(&self, next: &Self) -> bool {
+        self.is_quick && next.is_quick && self.label != next.label
+    }
+}
+
+fn is_quick(entry: &Entry) -> bool {
+    matches!(entry.action, Action::Read | Action::FileSearch | Action::CodeSearch)
 }
 
 /// The step a working group is named after: the latest one running. A read or a search ends almost
@@ -132,7 +211,7 @@ fn under_way<'a>(items: &[&'a Arc<Item>]) -> Option<Entry<'a>> {
         let entry = Entry::new(item);
         if entry.is_thought() {
             thought.get_or_insert(entry);
-        } else if matches!(entry.action, Action::Read | Action::FileSearch | Action::CodeSearch) {
+        } else if is_quick(&entry) {
             quick.get_or_insert(entry);
         } else {
             return Some(entry);
@@ -231,5 +310,30 @@ mod tests {
         assert!(under_way(&[&thought, &done]).unwrap().is_thought());
         assert_eq!(under_way(&[&quick, &thought]).unwrap().item.id, quick.id);
         assert_eq!(under_way(&[&command, &quick, &thought]).unwrap().item.id, command.id);
+    }
+
+    #[test]
+    fn quick_steps_count_up_on_one_line_and_a_command_cuts_in() {
+        let tr = t3_prefs::Translator::load("en", Default::default());
+        let words = Words { tr: &tr, root: "" };
+        let item = |id: &str, kind: &str, status: &str| {
+            let item = json!({
+                "id": id, "threadId": "chat", "type": kind, "status": status, "input": "ls",
+            });
+            Arc::new(Item::from_wire(item).unwrap())
+        };
+        let edit = item("edit", "file_change", "completed");
+        let one = item("one", "file_search", "completed");
+        let two = item("two", "file_search", "running");
+        let command = item("command", "command_execution", "running");
+
+        let first = Caption::new(&[&edit, &one], &words);
+        let both = Caption::new(&[&edit, &one, &two], &words);
+        assert_eq!((&*both.label, both.progress), ("Searched code 2 times", Progress::Running));
+        assert!(!first.holds_back(&first) && both.is_quick);
+
+        let command = Caption::new(&[&edit, &one, &two, &command], &words);
+        assert_eq!(command.label, "Running ls");
+        assert!(!both.holds_back(&command), "a command shows at once");
     }
 }

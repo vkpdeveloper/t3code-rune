@@ -1,7 +1,8 @@
-//! The app's motion vocabulary. Every movement answers something that happened; nothing loops, so
-//! an idle window draws no frames. Rune swaps travel for a fade under Reduce Motion.
+//! The app's motion vocabulary. Every movement answers something that happened. Only the mark of
+//! work going on repeats, so an idle window draws no frames. Rune swaps travel for a fade under
+//! Reduce Motion.
 
-use rune::{Spring, SpringPair, Transition, Vec2};
+use rune::{Beat, Spring, SpringPair, Transition, Vec2};
 
 /// Buttons, switches and selection indicators.
 pub const CONTROL: Spring = Spring::new(0.24, 0.12);
@@ -12,6 +13,8 @@ pub const ROWS: Spring = Spring::new(0.18, 0.0);
 pub const LAYOUT: Spring = Spring::new(0.34, 0.06);
 /// Opacity should settle without overshooting on menus, dialogs and toasts.
 pub const OVERLAY: SpringPair = SpringPair::new(Spring::new(0.12, 0.0), Spring::new(0.10, 0.0));
+/// Words that change while the agent works. The old ones leave first, so the two never blur.
+const STEP: SpringPair = SpringPair::new(Spring::new(0.16, 0.0), Spring::new(0.08, 0.0));
 /// Side panels, drawers and pages.
 pub const PANEL: SpringPair = SpringPair::new(Spring::new(0.32, 0.08), Spring::new(0.22, 0.0));
 /// Delay between neighbours when a short list arrives together.
@@ -58,3 +61,15 @@ pub fn drop() -> Transition {
 pub fn swap() -> Transition {
     Transition::opacity().springs(OVERLAY)
 }
+
+/// What the agent does now, taking the place of what it did before.
+pub fn step() -> Transition {
+    Transition::asymmetric(
+        Transition::opacity().combined(Transition::offset(0.0, 4.0)),
+        Transition::opacity(),
+    )
+    .springs(STEP)
+}
+
+/// For what comes up by itself. News and timers land without motion, so a transition would not run.
+pub const APPEAR: &[Beat] = &[Beat::new(0.0).opacity(0.0), Beat::new(0.2)];

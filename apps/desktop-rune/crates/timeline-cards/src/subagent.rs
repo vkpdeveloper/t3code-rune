@@ -11,7 +11,7 @@ use t3_store::{
     Item, ModelSelection, NotificationItem, Status, Store, Subagent, SubagentItem, Thread,
     Timestamp,
 };
-use t3_ui::{Icon, busy_mark, font, hover_card, icon};
+use t3_ui::{Icon, font, hover_card, icon, motion, working_mark};
 
 use crate::line::{self, Line};
 use crate::overview::AgentStatus;
@@ -106,14 +106,19 @@ pub(crate) fn about(app: &App, about: About) -> El {
         AgentStatus::NeedsInput | AgentStatus::NeedsApproval => (c.attention, Icon::CircleHelp),
         AgentStatus::Run(Status::Completed) => (c.success, Icon::Check),
         AgentStatus::Run(Status::Failed) => (c.error, Icon::X),
-        AgentStatus::Run(run) if run.is_active() => (c.text, Icon::LoaderCircle),
+        // Its mark is drawn below.
+        AgentStatus::Run(run) if run.is_active() => (c.text, Icon::Circle),
         _ => (c.text_muted, Icon::CircleStop),
+    };
+    let mark = match about.status {
+        AgentStatus::Run(run) if run.is_active() => working_mark(12.0, c.link),
+        _ => icon(glyph, 12.0).color(ink),
     };
     let state = rune::row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(icon(glyph, 12.0).color(ink))
+        .child(mark)
         .child(text(status_label(app, about.status)).font(font::SMALL_MEDIUM).color(ink))
         .child(el().grow(1.0))
         .children(about.updated.map(|ago| line::note(app, ago)))
@@ -305,8 +310,13 @@ fn draw(app: &App, parent: &ThreadRef, record: &Subagent, shown: Shown) -> El {
     line = line.end(match status {
         _ if shown_status.needs_user() => icon(Icon::CircleHelp, 14.0).color(c.attention),
         Status::Failed => icon(Icon::X, 14.0).color(c.error),
-        Status::Completed => icon(Icon::Check, 14.0).color(c.success),
-        status if status.is_active() => busy_mark(app, 14.0),
+        Status::Completed => {
+            let check = icon(Icon::Check, 14.0).color(c.success);
+            rune::row().child(check.key("done").transition(motion::check()))
+        }
+        status if status.is_active() => {
+            rune::row().child(working_mark(14.0, c.link).key("works").transition(motion::swap()))
+        }
         _ => icon(Icon::CircleStop, 14.0).color(c.text_faint),
     });
     if let Some(child) = child.clone() {

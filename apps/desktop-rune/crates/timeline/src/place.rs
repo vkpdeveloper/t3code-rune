@@ -121,6 +121,14 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
     // A pending first send can be on screen before the thread itself exists.
     let Some(detail) = app.get::<Store>().timeline(&thread) else { return };
     let cached = detail.is_loaded() && !matches!(detail.state, DetailState::Live);
+    // Words added to a paragraph fade in by themselves. Those of a new one do so only when asked.
+    // Nothing else in the row of a reply being written moves.
+    if let Some(Row { kind: RowKind::Assistant { item, .. }, .. }) = after.rows.last()
+        && !cached
+        && detail.item(item).is_some_and(|reply| reply.is_streaming())
+    {
+        tx.animated();
+    }
     let timeline = pane.get_mut::<Timeline>(app);
     let was_cached = std::mem::replace(&mut timeline.catching_up, cached);
     if let Some(before) = before
@@ -136,7 +144,8 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
                 tx.grow_visible_tail(rows_key(pane));
                 rise(app, tx, pane, rows);
             }
-            _ => {}
+            // The same rows say something new.
+            Some(_) => tx.animated(),
         }
     }
     seek(app, tx, &thread, &after);
@@ -164,7 +173,14 @@ fn arrivals(before: &[Row], after: &[Row], catching_up: bool) -> Option<Vec<Key>
     let known: HashSet<&Key> = before.iter().map(|row| &row.key).collect();
     // History goes in front of the first known row, and has nothing to announce.
     let first = after.iter().position(|row| known.contains(&row.key))?;
-    let new = after[first..].iter().filter(|row| !known.contains(&row.key));
+    // The first step takes the place of "Thinking", and one header that of another.
+    let heads = |row: &Row| matches!(row.kind, RowKind::Working { .. });
+    let thinks = |row: &Row| matches!(row.kind, RowKind::Thinking { .. });
+    let (had_head, thought) = (before.iter().any(heads), before.last().is_some_and(thinks));
+    let replaces = |row: &&Row| {
+        had_head && heads(row) || thought && matches!(row.kind, RowKind::Group { active: true, .. })
+    };
+    let new = after[first..].iter().filter(|row| !known.contains(&row.key) && !replaces(row));
     let arrived: Vec<Key> = new.take(MAX_ARRIVALS + 1).map(|row| row.key.clone()).collect();
     (arrived.len() <= MAX_ARRIVALS).then_some(arrived)
 }

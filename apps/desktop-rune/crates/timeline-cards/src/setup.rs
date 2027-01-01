@@ -12,7 +12,7 @@ use t3_prefs::{t, t_in, tr};
 use t3_store::{Id, ItemBody, Run, Store, ThreadDetail, Timestamp};
 use t3_ui::{
     Button, ButtonKind, ButtonSize, Icon, Popover, Toast, Tone, disclosure_chevron, font, icon,
-    motion, toast,
+    motion, toast, working_mark,
 };
 
 use crate::line::{self, Line};
@@ -220,23 +220,20 @@ fn elapsed(
 /// Quiet while all is well, so only trouble has a colour.
 fn stage_line(app: &App, key: String, status: StageStatus, label: String, end: Vec<El>) -> El {
     let c = &app.colors;
-    let (glyph, ink) = match status {
-        StageStatus::Pending => (Icon::Circle, c.text_faint),
-        StageStatus::Running => (Icon::LoaderCircle, c.text),
-        StageStatus::Done => (Icon::Check, c.text_muted),
-        StageStatus::Skipped => (Icon::Minus, c.text_muted),
-        StageStatus::Warning => (Icon::CircleAlert, c.attention),
-        StageStatus::Failed => (Icon::X, c.error),
-    };
-    let mark = match status {
-        StageStatus::Warning | StageStatus::Failed => ink,
-        StageStatus::Running => c.text_muted,
-        _ => c.text_faint,
+    let still = |glyph| icon(glyph, 16.0);
+    let (mark, ink) = match status {
+        StageStatus::Pending => (still(Icon::Circle).color(c.text_faint), c.text_faint),
+        StageStatus::Running => (working_mark(16.0, c.link), c.text),
+        StageStatus::Done => (still(Icon::Check).color(c.text_faint), c.text_muted),
+        StageStatus::Skipped => (still(Icon::Minus).color(c.text_faint), c.text_muted),
+        StageStatus::Warning => (still(Icon::CircleAlert).color(c.attention), c.attention),
+        StageStatus::Failed => (still(Icon::X).color(c.error), c.error),
     };
     // A step that moves on swaps its mark in place.
-    let mark = icon(glyph, 16.0).key(format!("{key}-{status:?}")).color(mark);
+    let lands = if status == StageStatus::Done { motion::check() } else { motion::pop() };
+    let mark = mark.key(format!("{key}-{status:?}")).transition(lands);
     let words = text(label.clone()).font(line::TEXT).color(ink).truncate().shrink();
-    let line = Line::new(key, mark.transition(motion::pop()), words, label);
+    let line = Line::new(key, mark, words, label);
     end.into_iter().fold(line, Line::end).build(app)
 }
 
@@ -529,7 +526,7 @@ pub fn setup_chip(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot) -> El
     let trigger = Button::new(t(app, "Background setup", &[]))
         .kind(ButtonKind::GhostMuted)
         .size(ButtonSize::Micro)
-        .lead(Icon::LoaderCircle)
+        .lead_el(working_mark(12.0, app.colors.text_muted))
         .build(app)
         .label(label);
     Popover::new(format!("setup-chip-{}", thread.thread))
