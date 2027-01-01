@@ -144,6 +144,13 @@ pub(crate) fn mode(app: &App, thread: &ThreadRef, alternate: bool) -> SendMode {
     if !app.get::<Store>().thread(thread).is_some_and(|row| row.is_working()) {
         return SendMode::Auto;
     }
+    // A message that joined the run now could settle what waits for the person. It goes after it.
+    // The thread's row knows of a request before the conversation is loaded.
+    let row = app.get::<Store>().thread(thread);
+    let asks = row.is_some_and(|row| row.pending_runtime_request.is_some());
+    if asks || t3_requests::waiting(app, thread) {
+        return SendMode::Queue;
+    }
     let detail = app.get::<Store>().detail(thread);
     let compacting = detail.is_some_and(|detail| {
         let latest = detail.items().rev().take(8);
@@ -307,7 +314,7 @@ pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
     let waits = composer.held.contains_key(thread)
         || composer.finding.contains_key(thread)
         || t3_branch::pending_machine(app, thread).is_some();
-    if waits || t3_requests::waiting(app, thread) {
+    if waits {
         return;
     }
     if composer.drafts.get(thread).is_some_and(|draft| !draft.pending_threads.is_empty()) {
@@ -547,7 +554,7 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
     let compact = !sent.fresh
         && !compact::manual(&sent.prompt)
         && compact::offered(app, thread, None).is_some();
-    let message = NewMessage {
+    let mut message = NewMessage {
         mode: mode(app, thread, how == How::Alternate),
         model_selection: Some(choice.model.clone()),
         fresh_context: sent.fresh,
@@ -555,6 +562,11 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
     };
     let place = thread.clone();
     let moving = t3_machines::waiting_move(app, thread);
+    let id = message.id.get_or_insert_with(new_id);
+    // Its words leave the box and land in the chat. One that waits for its turn stays out of it.
+    if message.mode != SendMode::Queue && !compact && !sent.prompt.is_empty() {
+        tx.launch(crate::view::field_key(thread), format!("message-{id}/bubble"));
+    }
     compact::send(app, tx, thread, message, compact, move |app, tx, result| match result {
         Ok(()) => {
             stays(app, &place, moving);

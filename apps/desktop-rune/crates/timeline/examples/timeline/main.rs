@@ -301,7 +301,8 @@ fn the_thread_status_action_targets_the_open_thread() {
 
     fn message_box(app: &App, cx: &mut Cx<App>) -> El {
         let Route::Thread(thread) = &app.route else { return rune::el() };
-        t3_composer_layer::view(app, cx, thread, false).unwrap_or_else(rune::el)
+        t3_composer_layer::view(app, cx, thread, t3_composer_layer::Hands::default())
+            .unwrap_or_else(rune::el)
     }
     for (show, command, button) in [
         ("snoozed", "thread.unsnooze", "layer-thread-status-1"),

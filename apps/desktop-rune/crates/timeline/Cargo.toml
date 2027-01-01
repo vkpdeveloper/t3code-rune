@@ -12,6 +12,7 @@ serde_json = { workspace = true }
 t3-composer = { path = "../composer" }
 t3-core = { path = "../core" }
 t3-composer-layer = { path = "../composer-layer" }
+t3-desktop = { path = "../desktop" }
 t3-settings-appearance = { path = "../settings-appearance" }
 t3-settings-system = { path = "../settings-system" }
 t3-store = { path = "../store" }

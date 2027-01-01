@@ -27,6 +27,7 @@ impl Window {
         t3_bots::register(&mut app);
         t3_sidebar_row::register(&mut app);
         t3_sidebar_chrome::register(&mut app);
+        t3_profiles::register(&mut app);
         crate::register(&mut app);
         t3_sidebar::register(&mut app);
         t3_branch::register(&mut app);
@@ -456,4 +457,63 @@ fn panes_come_back_after_a_restart_and_without_the_switch_two_stay() {
     assert_eq!(other_half(&off), Some(b));
     use_panes(&mut off, true);
     assert_eq!(others(&off), [b, c]);
+}
+
+#[test]
+fn another_profile_keeps_the_layout_and_takes_no_undo_along() {
+    let [a, b, c, d, ..] = &some_threads()[..] else { panic!("too few threads") };
+    let mut window = at(a);
+    use_panes(&mut window, true);
+    let profiles = serde_json::json!({ "list": [{ "id": "work", "name": "Work" }] });
+    t3_prefs::ui_state::set(&mut window.app, "profiles", &profiles);
+    t3_prefs::flush(&window.app);
+    let mut window = Window::start(window.folder.clone());
+    window.go(a);
+    for thread in [b, c] {
+        window.app.emit(&mut window.tx, OpenBeside(thread.clone()));
+    }
+    window.app.emit(&mut window.tx, OpenBehind(d.clone()));
+    crate::close_by_hand(&mut window.app, &mut window.tx, std::slice::from_ref(d));
+    assert!(crate::can_undo(&window.app));
+    t3_profiles::go(&mut window.app, &mut window.tx, Some("work".into()));
+    assert!(!crate::can_undo(&window.app));
+    assert!(others(&window).is_empty());
+    t3_profiles::go(&mut window.app, &mut window.tx, None);
+    assert_eq!((&window.here(), others(&window)), (c, vec![a, b]));
+}
+
+#[test]
+fn each_profile_keeps_its_own_tabs_also_after_a_restart() {
+    let [a, b, c, ..] = &some_threads()[..] else { panic!("too few threads") };
+    let mut first = at(a);
+    let scope = t3_sidebar_chrome::scope(&first.app);
+    let members = scope.groups.iter().flat_map(|group| &group.members);
+    let projects: Vec<&str> = members.map(|member| member.key.as_str()).collect();
+    let work = serde_json::json!({ "id": "work", "name": "Work", "projects": projects });
+    let profiles = serde_json::json!({ "list": [work] });
+    t3_prefs::ui_state::set(&mut first.app, "profiles", &profiles);
+    t3_prefs::flush(&first.app);
+
+    let mut window = Window::start(first.folder.clone());
+    window.go(a);
+    let work = Some("work".into());
+    t3_profiles::go(&mut window.app, &mut window.tx, work.clone());
+    for thread in [b, c, b] {
+        window.go(thread);
+    }
+    let theirs = tabs(&window.app).open.clone();
+    assert!(!theirs.contains(a) && theirs.contains(c));
+    t3_profiles::go(&mut window.app, &mut window.tx, None);
+    window.expect(&[a], a);
+    // A thread that is gone leaves the profiles one is not in, too.
+    window.app.emit(&mut window.tx, Leaving(vec![c.clone()]));
+    t3_prefs::flush(&window.app);
+
+    let mut again = Window::start(window.folder.clone());
+    again.go(a);
+    t3_profiles::go(&mut again.app, &mut again.tx, work);
+    assert_eq!(again.here(), *b);
+    assert!(!tabs(&again.app).open.contains(c) && !tabs(&again.app).open.contains(a));
+    t3_profiles::go(&mut again.app, &mut again.tx, None);
+    again.expect(&[a], a);
 }

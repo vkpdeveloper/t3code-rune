@@ -85,6 +85,7 @@ fn gap(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
         // The message keeps a line of its own below for its actions.
         RowKind::User { .. } | RowKind::Sending { .. } => 4.0,
         RowKind::Assistant { footer: true, .. } => 16.0,
+        RowKind::CatchUp(_) => 20.0,
         _ if next.is_some_and(asks) => 24.0,
         RowKind::Working { .. } | RowKind::TurnFold { .. } => 8.0,
         _ if is_line(app, thread, row) => match next {
@@ -135,6 +136,7 @@ pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) ->
             let map = finished(row).map(|it| t3_time_map::estimate(app, thread, &it));
             WORK + map.unwrap_or_default()
         }
+        RowKind::CatchUp(news) => news.height(),
         _ => WORK,
     };
     content + gap(app, thread, row, next)
@@ -172,6 +174,7 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
             if is_wide { crate::view::widened(app, cx, thread, card) } else { card }
         }
         RowKind::BotNote(note) => t3_bots::note_row(app, cx, thread, note),
+        RowKind::CatchUp(news) => crate::catch_up::draw(app, thread, news),
         RowKind::Thinking { waiting_on } => thinking(app, *waiting_on),
         RowKind::TurnFold { toggle, label, elapsed, agents, open, .. } => {
             let pane = ChatPane::of(app, thread);

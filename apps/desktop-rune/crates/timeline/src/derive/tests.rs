@@ -136,6 +136,7 @@ fn short(row: &Row) -> String {
         },
         RowKind::Card { item } => format!("card:{item}"),
         RowKind::BotNote(note) => format!("note:{}", note.id),
+        RowKind::CatchUp(_) => "stopped".into(),
     }
 }
 
