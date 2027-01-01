@@ -185,7 +185,11 @@ fn window(app: &App, cx: &mut Cx<App>) -> El {
     if cfg!(windows) && strip.is_some() {
         cx.titlebar_height(t3_thread_tabs::HEIGHT * t3_desktop::scale(app));
     }
-    let window = window.child(main.children(strip).child(page));
+    let under_tabs = strip.is_some();
+    // The page stays as it is below the stack, and only takes no input meanwhile.
+    let page = if t3_answer_all::is_open(app) { page.inert() } else { page };
+    let stack = t3_answer_all::stack(app, under_tabs);
+    let window = window.child(main.children(strip).child(page).children(stack));
     app.compose(el().w_full().h_full().child(window), cx)
 }
 

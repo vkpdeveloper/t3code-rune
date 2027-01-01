@@ -303,7 +303,7 @@ pub fn view(app: &App, thread: &ThreadRef, pending: &PendingQuestion, room: f32)
         .child(scroller)
         .children(
             takes_text(question)
-                .then(|| pages("fields", asking.backwards, field(app, &ask, question, off))),
+                .then(|| pages("fields", asking.backwards, field(app, &ask, question, off, false))),
         )
         .children(problem(app, &ask.key).map(|line| row().w_full().px(16.0).pb(8.0).child(line)))
         .child(footer(app, &ask, answered, off));
@@ -317,6 +317,91 @@ pub fn view(app: &App, thread: &ThreadRef, pending: &PendingQuestion, room: f32)
             row().w_full().px(16.0).pb(12.0).child(closed.shrink()),
         ))
         .child(motion::expand("open", !asking.collapsed, open))
+}
+
+/// A helper's question for a list that names the helper itself: one press on an option answers it.
+/// What needs more than that, such as several questions, gets all of [`view`].
+pub fn brief(app: &App, thread: &ThreadRef, pending: &PendingQuestion, room: f32) -> El {
+    let ask = Ask::new(thread, pending);
+    let fresh = Answered::new(&pending.item);
+    let answered = app.get::<Requests>().answered.get(&ask.key).unwrap_or(&fresh);
+    let question = match answered.questions() {
+        [question] if fits_brief(question) => question,
+        _ => return view(app, thread, pending, room),
+    };
+    let off = ask.is_sent(app) || !is_answerable(app, &ask);
+    let asking = &answered.asking;
+    let explained = question.options.iter().any(|option| {
+        let words = option.description.trim();
+        !words.is_empty() && words != option.label.trim()
+    });
+    let choices = (!question.options.is_empty()).then(|| {
+        if explained {
+            return row().w_full().px(8.0).child(options(app, &ask, question, off));
+        }
+        let buttons = question.options.iter().enumerate().map(|(index, option)| {
+            let to = ask.clone();
+            let kind = if asking.is_selected(question, option) {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            };
+            Button::new(option.label.clone())
+                .key(format!("option-{index}"))
+                .kind(kind)
+                .size(ButtonSize::Sm)
+                .disabled(off)
+                .on_press(move |app, tx| pick(app, tx, &to, index))
+                .build(app)
+        });
+        row().w_full().px(16.0).gap(6.0).flex_wrap().justify_end().children(buttons)
+    });
+    let has_files = |question: &Question| words::has_files(app, &ask.key, question);
+    let written = asking.draft(question).has_text() || has_files(question);
+    let dismiss = pending.dismissible.then(|| {
+        let key = ask.key.clone();
+        Button::new(t(app, "Dismiss", &[]))
+            .key("dismiss")
+            .kind(ButtonKind::GhostMuted)
+            .size(ButtonSize::Sm)
+            .disabled(off)
+            .on_press(move |app, tx| send::dismiss(app, tx, key.clone()))
+            .build(app)
+    });
+    let send = (takes_text(question) && written).then(|| {
+        let to = ask.clone();
+        let wait = words::unready(app, &ask.key, answered.questions()).is_some();
+        let label = if ask.is_sent(app) { "Submitting..." } else { "Submit answer" };
+        let button = Button::new(t(app, label, &[]))
+            .key("next")
+            .primary()
+            .size(ButtonSize::Sm)
+            .disabled(off || wait || !asking.can_advance(answered.questions(), &has_files))
+            .on_press(move |app, tx| advance(app, tx, &to));
+        button.build(app)
+    });
+    let ends: Vec<El> = dismiss.into_iter().chain(send).collect();
+    let ends =
+        (!ends.is_empty()).then(|| row().w_full().px(16.0).gap(8.0).justify_end().children(ends));
+    // The field brings its own margins, those of the card it was made for.
+    let field = takes_text(question).then(|| {
+        row().w_full().mb(-10.0).child(field(app, &ask, question, off, true).w(0.0).grow(1.0))
+    });
+    col()
+        .key(section_key(&pending.id))
+        .role("group")
+        .w_full()
+        .gap(8.0)
+        .child(row().w_full().px(16.0).child(prose(app, &question.question, "question").shrink()))
+        .children(choices)
+        .children(field)
+        .children(problem(app, &ask.key).map(|line| row().w_full().px(16.0).child(line)))
+        .children(ends)
+}
+
+fn fits_brief(question: &Question) -> bool {
+    let plain = |option: &QuestionOption| option.preview.is_none();
+    !question.multi_select && question.options.iter().all(plain)
 }
 
 /// Holds the page on show. The next one comes in from the side it is on, and this one leaves by
@@ -505,12 +590,14 @@ impl crate::pasted::Target for Field {
     }
 }
 
-fn field(app: &App, ask: &Ask, question: &Question, off: bool) -> El {
+fn field(app: &App, ask: &Ask, question: &Question, off: bool, brief: bool) -> El {
     let fresh = Answered::new(&ask.item);
     let answered = app.get::<Requests>().answered.get(&ask.key).unwrap_or(&fresh);
     let draft = answered.asking.draft(question);
     let placeholder = if question.options.is_empty() {
         t(app, "Type your answer", &[])
+    } else if brief {
+        t(app, "Type your own answer", &[])
     } else {
         t(app, "Type your own answer, or leave this blank to use the selected option", &[])
     };

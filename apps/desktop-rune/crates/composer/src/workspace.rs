@@ -213,7 +213,8 @@ pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
         State::Checking(_) => Some(t(app, "Checking…", &[])),
         State::Missing | State::Clear => None,
     };
-    let action = |label: &str, press: Box<dyn Fn(&mut App, &mut Tx)>| {
+    type Press = Box<dyn Fn(&mut App, &mut Tx)>;
+    let action = |label: &str, press: Press| {
         Action::new(t(app, label, &[]), press).disabled_because(off.clone())
     };
     let title = t(app, "Workspace folder missing", &[]);

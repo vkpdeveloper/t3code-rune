@@ -60,8 +60,6 @@ pub mod needs {
     pub const BROWSER_USE: u32 = 1 << 18;
     pub const COMPUTER_USE: u32 = 1 << 19;
     pub const DRIFT: u32 = 1 << 20;
-    /// A server that can save shortcuts only this app has.
-    pub const OWN_KEYS: u32 = 1 << 21;
 }
 
 pub struct Entry {
@@ -146,9 +144,6 @@ fn available(app: &App) -> u32 {
     }
     if app.environments.keys().any(|environment| server::has_computer_use(app, environment)) {
         have |= needs::COMPUTER_USE;
-    }
-    if keys::can_change(app, "composer.attach") {
-        have |= needs::OWN_KEYS;
     }
     if t3_cloud::is_configured(app) {
         have |= needs::CLOUD;
