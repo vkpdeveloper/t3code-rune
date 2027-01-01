@@ -29,6 +29,7 @@ pub fn register(app: &mut App) {
     app.insert(queue::Queue::default());
     app.insert(thumbs::Thumbs::new(app.handle.clone()));
     stash::register(app);
+    t3_composer_layer::provide(app, stash_view::rows);
     app.on::<DetailChanged>(|app, tx, DetailChanged(thread)| queue::refresh(app, tx, thread));
 
     app.command("thread.steerQueuedMessage", |app, tx| {
@@ -68,11 +69,6 @@ pub fn queued(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Option<El> {
 #[doc(hidden)]
 pub fn queued_of(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, flow: &Workflow) -> Option<El> {
     (!flow.items.is_empty()).then(|| card::section(app, cx, thread, flow))
-}
-
-/// The stashed prompts, above the composer.
-pub fn stash(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
-    stash_view::stash(app, cx, thread)
 }
 
 /// Sends the first queued message now. False when nothing is queued, so the key can do something

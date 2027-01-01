@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, el, text};
 use serde_json::json;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, RpcError, ThreadRef, intent};
 use t3_prefs::{server, t};
 use t3_store::{Id, Store};
-use t3_ui::{Button, ButtonKind, ButtonSize, Confirm, Icon, Toast, confirm, font, icon, toast};
+use t3_ui::{Confirm, Icon, Toast, Tone, confirm, font, toast};
+
+pub(crate) const ROW: &str = "workspace";
 
 const PREFIX: &str = "This thread's workspace folder no longer exists or is not a directory: ";
 const LEGACY: &str = ". Restore the folder at this path before retrying.";
@@ -187,74 +190,54 @@ pub(crate) fn blocked(app: &App, thread: &ThreadRef) -> bool {
     failure(app, thread).is_some_and(|it| it.state(app) != Some(State::Clear))
 }
 
-pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
+/// Looks whether the folder is still gone, once for each failure on screen.
+pub(crate) fn watch(app: &App, thread: &ThreadRef) -> Option<El> {
+    let request = failure(app, thread)?;
+    let is_new = app.environments.contains_key(&thread.environment) && request.state(app).is_none();
+    let key = format!("check-workspace-{}", request.run.as_deref().unwrap_or_default());
+    is_new.then(|| {
+        el().key(key)
+            .absolute(0.0, 0.0)
+            .on_mount(move |app: &mut App, tx: &mut Tx| request.check(app, tx))
+    })
+}
+
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
     if !app.environments.contains_key(&thread.environment) {
         return None;
     }
     let request = failure(app, thread)?;
-    let state = request.state(app);
-    if state.is_none() {
-        return Some(
-            el().key("check-workspace")
-                .on_mount(move |app: &mut App, tx: &mut Tx| request.check(app, tx)),
-        );
-    }
-    if state == Some(State::Clear) {
-        return None;
-    }
-    let c = &app.colors;
-    let label = t(app, "Workspace folder missing", &[]);
-    let title = row()
-        .gap(8.0)
-        .items_center()
-        .child(icon(Icon::TriangleAlert, 16.0).color(c.attention))
-        .child(text(label).font(font::ROW).color(c.text).wrap());
-    let path = text(request.path.clone()).font(font::MONO).color(c.text_muted).wrap();
-    let button = |key: &str, label: &str| {
-        Button::new(t(app, label, &[]))
-            .key(key)
-            .size(ButtonSize::Sm)
-            .disabled(state != Some(State::Missing))
+    let state = request.state(app).filter(|it| *it != State::Clear)?;
+    let off = match state {
+        State::Moving(_) => Some(t(app, "Moving the thread", &[])),
+        State::Checking(_) => Some(t(app, "Checking…", &[])),
+        State::Missing | State::Clear => None,
     };
-    let mut actions = row().w_full().gap(4.0).flex_wrap();
-    if request.can_move(app) {
-        let change = request.clone();
-        let label =
-            if change.project.is_some() { "Change project folder" } else { "Choose folder" };
-        actions = actions.child(
-            button("workspace-choose", label)
-                .on_press(move |app, tx| app.emit(tx, change.clone()))
-                .build(app),
-        );
-        if !app.get::<Store>().thread(thread)?.lineage.side_chat {
-            let leave = request.clone();
-            actions = actions.child(
-                button("workspace-leave", "Continue without project")
-                    .kind(ButtonKind::Outline)
-                    .on_press(move |app, tx| leave.confirm_leave(app, tx))
-                    .build(app),
-            );
-        }
+    let action = |label: &str, press: Box<dyn Fn(&mut App, &mut Tx)>| {
+        Action::new(t(app, label, &[]), press).disabled_because(off.clone())
+    };
+    let title = t(app, "Workspace folder missing", &[]);
+    let path = text(request.path.clone()).font(font::MONO).color(app.colors.text_muted).wrap();
+    let item = Item::new(ROW, Order::Stops, Icon::TriangleAlert, title)
+        .tone(Tone::Warning)
+        .short(t(app, "a missing folder", &[]))
+        .body(path);
+    let check = if matches!(state, State::Checking(_)) { "Checking…" } else { "Check again" };
+    let again = request.clone();
+    let item = item.action(action(check, Box::new(move |app, tx| again.check(app, tx))));
+    if !request.can_move(app) {
+        return Some(item);
     }
-    let check =
-        if matches!(state, Some(State::Checking(_))) { "Checking…" } else { "Check again" };
-    actions = actions.child(
-        button("workspace-check", check)
-            .kind(ButtonKind::Ghost)
-            .on_press(move |app, tx| request.check(app, tx))
-            .build(app),
-    );
-    Some(
-        col()
-            .w_full()
-            .px(16.0)
-            .py(8.0)
-            .gap(6.0)
-            .role("alert")
-            .child(title)
-            .child(path)
-            .child(actions),
-    )
+    let item = if app.get::<Store>().thread(thread)?.lineage.side_chat {
+        item
+    } else {
+        let leave = request.clone();
+        let leave = Box::new(move |app: &mut App, tx: &mut Tx| leave.confirm_leave(app, tx));
+        item.action(action("Continue without project", leave))
+    };
+    let label = if request.project.is_some() { "Change project folder" } else { "Choose folder" };
+    let choose = Box::new(move |app: &mut App, tx: &mut Tx| app.emit(tx, request.clone()));
+    Some(item.action(action(label, choose).main()))
 }
 
 #[cfg(test)]
