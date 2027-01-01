@@ -4684,15 +4684,21 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
- "t3-activity",
+ "t3-bots",
  "t3-core",
+ "t3-desktop",
  "t3-markdown",
  "t3-prefs",
  "t3-requests",
+ "t3-rpc",
+ "t3-sidebar",
+ "t3-sidebar-chrome",
  "t3-sidebar-row",
  "t3-store",
- "t3-timeline-work",
+ "t3-thread-tabs",
+ "t3-timeline-cards",
  "t3-ui",
+ "tungstenite",
 ]
 
 [[package]]
