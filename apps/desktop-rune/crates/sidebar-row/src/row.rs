@@ -2,7 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use rune::{Color, El, Key, KeyEvent, PointerPress, Side, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, PointerEvent, PointerPress, Side, Tx, col, el, row, text};
 use t3_core::{App, Split, ThreadRef};
 use t3_prefs::{t, tr};
 use t3_ui::{
@@ -164,6 +164,11 @@ impl RowView<'_> {
             .on_middle_press(on(|app, tx, thread| app.emit(tx, OpenBehind(thread.clone()))))
             .on_hover_change(move |app: &mut App, over, tx: &mut Tx| {
                 state::hover(app, tx, &hovered, over);
+            })
+            .on_pointer_move_local(|app: &mut App, at: PointerEvent, tx: &mut Tx| {
+                app.get_mut::<Rows>().guard.pointer_at([at.window_x, at.window_y]);
+                // Nothing that is drawn depends on it.
+                tx.live_only();
             })
             .on_secondary_press(move |app: &mut App, press: PointerPress, tx: &mut Tx| {
                 let point = [press.x, press.y];
@@ -462,7 +467,11 @@ impl RowView<'_> {
             let target = self.target.clone();
             let action = button(glyph, label)
                 .key(format!("{}-action", row_key(self.target)))
-                .on_press(move |app, tx| run(app, tx, std::slice::from_ref(&target)))
+                .on_press(move |app, tx| {
+                    if actions::is_meant(app, tx) {
+                        run(app, tx, std::slice::from_ref(&target));
+                    }
+                })
                 .build(self.app);
             let Some(&crate::SweepAction(sweep)) = self.app.try_get() else { return action };
             let origin = self.target.clone();

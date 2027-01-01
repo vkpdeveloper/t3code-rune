@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{Cx, TextEdit, Tx};
 use t3_core::{App, ThreadRef};
@@ -9,6 +9,7 @@ use t3_store::{Store, Timestamp, close_thread, open_thread};
 
 use crate::group::GroupHeading;
 use crate::group_dialog::GroupDialog;
+use crate::guard::Guard;
 use crate::layout::{Layout, Stored};
 use crate::snooze::CustomSnooze;
 
@@ -29,23 +30,7 @@ pub struct Rows {
     pub layout: RefCell<Option<(Stored, Rc<Layout>)>>,
     /// When the next label on screen changes.
     pub wake: Cell<Option<i64>>,
-    /// When the person last answered a thread from its row.
-    pub answered: Option<Instant>,
-    /// When the pointer came over the row it is on, or the row came under it.
-    pub entered: Option<Instant>,
-}
-
-impl Rows {
-    /// An answered row leaves, and the next one that waits moves under the resting pointer. That one
-    /// takes no answer before it can be read, or a double click would answer both.
-    pub fn takes_answer(&self, now: Instant) -> bool {
-        const SOON: Duration = Duration::from_secs(5);
-        const READ: Duration = Duration::from_millis(600);
-        let within = |since: Option<Instant>, time| {
-            since.is_some_and(|at| now.saturating_duration_since(at) < time)
-        };
-        !within(self.answered, READ) && !(within(self.answered, SOON) && within(self.entered, READ))
-    }
+    pub guard: Guard,
 }
 
 pub struct Renaming {
@@ -133,9 +118,6 @@ pub fn hover(app: &mut App, tx: &mut Tx, thread: &ThreadRef, over: bool) {
         return;
     }
     if over {
-        if rows.hovering.as_ref() != Some(thread) {
-            rows.entered = Some(Instant::now());
-        }
         rows.hovering = Some(thread.clone());
         // With one card already open, the next opens at once.
         if rows.card.is_some() {
@@ -163,23 +145,4 @@ pub fn hover(app: &mut App, tx: &mut Tx, thread: &ThreadRef, over: bool) {
 pub fn close_card(app: &mut App) {
     let rows = app.get_mut::<Rows>();
     (rows.hovering, rows.card) = (None, None);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_row_that_just_moved_under_the_pointer_takes_no_answer() {
-        let start = Instant::now();
-        let after = |ms| start + Duration::from_millis(ms);
-        let mut rows = Rows { entered: Some(start), ..Rows::default() };
-        assert!(rows.takes_answer(after(50)), "the first answer may be quick");
-        rows.answered = Some(after(50));
-        assert!(!rows.takes_answer(after(300)), "the second half of a double click");
-        // The server was slow, so the next row came late.
-        rows.entered = Some(after(2000));
-        assert!(!rows.takes_answer(after(2200)));
-        assert!(rows.takes_answer(after(2700)), "it was there to be read");
-    }
 }

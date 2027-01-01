@@ -36,7 +36,7 @@ pub struct Asked {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Quick {
-    request: Id,
+    pub request: Id,
     answer: Answer,
     pub label: String,
 }

@@ -12,6 +12,7 @@ mod actions;
 mod card;
 mod group;
 mod group_dialog;
+mod guard;
 mod items;
 mod layout;
 mod menu;
