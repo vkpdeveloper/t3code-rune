@@ -107,9 +107,8 @@ pub fn delete(app: &mut App, tx: &mut Tx, threads: &[ThreadRef]) {
     let count = threads.len();
     let threads = threads.to_vec();
     let run = move |app: &mut App, tx: &mut Tx| {
-        move_on(app, tx, &threads);
         done(app, tx);
-        delete_next(app, tx, threads.clone(), None);
+        delete_next(app, tx, threads.clone(), false);
     };
     if !client::settings(app).confirm_thread_delete {
         return run(app, tx);
@@ -123,20 +122,25 @@ pub fn delete(app: &mut App, tx: &mut Tx, threads: &[ThreadRef]) {
     confirm(app, tx, Confirm::new(title).body(body).action(action).danger().on_confirm(run));
 }
 
-/// One after the other, so the last thread to leave a worktree is the one that asks about it. The
-/// first thing to go wrong is told at the end.
-fn delete_next(app: &mut App, tx: &mut Tx, mut threads: Vec<ThreadRef>, failed: Option<RpcError>) {
+/// One after the other, so the last thread to leave a worktree is the one that asks about it.
+/// Cancel there keeps that thread and the ones after it. Only the first thing to go wrong is told.
+fn delete_next(app: &mut App, tx: &mut Tx, mut threads: Vec<ThreadRef>, failed: bool) {
     if threads.is_empty() {
-        return or_toast("Failed to delete threads")(app, tx, failed.map_or(Ok(()), Err));
+        return;
     }
+    let leaving = threads.clone();
     let thread = threads.remove(0);
     t3_sidebar_row::delete_thread(
         app,
         tx,
         &thread,
-        |_, _| {},
+        move |app, tx| move_on(app, tx, &leaving),
         move |app, tx, result| {
-            delete_next(app, tx, threads, failed.or(result.err()));
+            let fails = result.is_err();
+            if !failed {
+                or_toast("Failed to delete threads")(app, tx, result);
+            }
+            delete_next(app, tx, threads, failed || fails);
         },
     );
 }
