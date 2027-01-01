@@ -51,7 +51,7 @@ use draft::Draft;
 pub use offline::Away;
 pub use reply::{lead, reply_to};
 pub use saved::save_all as save_drafts;
-pub use send::{send_apart, side_chat_blocked, start_side_chat};
+pub use send::{send_apart, send_words, side_chat_blocked, start_side_chat};
 pub use stop::{is_stopping, stop_background};
 pub use unsent::{Unsent, discard_if_blank, discard_unsent, first_line, is_blank, unsent};
 pub use view::{drop_target, embedded};

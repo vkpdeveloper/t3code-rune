@@ -23,6 +23,7 @@ t3-popout = { path = "../popout" }
 t3-prefs = { path = "../prefs" }
 t3-requests = { path = "../requests" }
 t3-right-panel = { path = "../right-panel" }
+t3-overview = { path = "../overview" }
 t3-sidebar = { path = "../sidebar" }
 t3-sidebar-chrome = { path = "../sidebar-chrome" }
 t3-sidebar-row = { path = "../sidebar-row" }

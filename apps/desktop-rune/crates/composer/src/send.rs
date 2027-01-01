@@ -20,7 +20,7 @@ use t3_store::{
 };
 use t3_ui::{Toast, after, toast};
 
-pub use apart::send_apart;
+pub use apart::{send_apart, send_words};
 
 use crate::draft::Draft;
 use crate::{Composer, balance, compact, dictation, home, input, limits, queued, reply, stop};

@@ -342,7 +342,8 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
     // there it would carry them in from the window's edge.
     let still = |button: El| button.frame_motion(Anim::INSTANT);
     let ends = row().gap(2.0).items_center().shrink_by(0.0);
-    let mut ends = still(ends).children(tools.into_iter().chain(panel).chain(halves).map(still));
+    let all = t3_overview::button(app).into_iter().chain(tools).chain(panel).chain(halves);
+    let mut ends = still(ends).children(all.map(still));
     if cfg!(windows) {
         // Level with the window's own buttons beside them, which are in the middle of the strip.
         ends = ends.pb(TOP);

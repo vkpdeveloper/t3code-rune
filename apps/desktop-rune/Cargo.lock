@@ -5298,17 +5298,15 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit",
- "serde",
  "serde_json",
  "t3-activity",
  "t3-composer",
  "t3-core",
- "t3-markdown",
  "t3-prefs",
  "t3-requests",
+ "t3-sidebar-chrome",
  "t3-sidebar-row",
  "t3-store",
- "t3-timeline-work",
  "t3-ui",
 ]
 
@@ -5936,6 +5934,7 @@ dependencies = [
  "t3-machines",
  "t3-markdown",
  "t3-model-picker",
+ "t3-overview",
  "t3-palette",
  "t3-popout",
  "t3-pr-code",
