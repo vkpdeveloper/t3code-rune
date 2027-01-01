@@ -44,11 +44,16 @@ pub fn is_shown(app: &App) -> bool {
     !matches!(app.route, Route::Page("welcome" | "pair"))
 }
 
+/// How wide the sidebar is in a window this wide.
+pub fn width(app: &App, window: f32) -> f32 {
+    app.get::<Sidebar>().frame.width.clamp(MIN, (window - CONTENT).max(MIN))
+}
+
 /// Puts `content` in the pane. `over` floats above everything, placed from the window's corner.
 pub fn view(app: &App, cx: &Cx<App>, content: El, over: Option<El>) -> El {
     let frame = &app.get::<Sidebar>().frame;
     let max = (cx.window_width() - CONTENT).max(MIN);
-    let width = frame.width.clamp(MIN, max);
+    let width = width(app, cx.window_width());
     let open = is_open(app);
     if open {
         frame.peeking.set(false);

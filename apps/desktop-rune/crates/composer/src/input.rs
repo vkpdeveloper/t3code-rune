@@ -1,6 +1,7 @@
 //! Everything that changes what is written: typing, keys, pastes and what other features insert.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use rune::{Block, ClipboardContent, InputCause, Key, KeyEvent, Mark, MarkRange, Tx};
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use t3_prefs::client::{self, SendShortcut};
 use t3_prefs::keys;
 use t3_prefs::server::capability;
 use t3_store::{Store, new_id};
+use t3_ui::after;
 
 use crate::Composer;
 use crate::draft::splice;
@@ -18,6 +20,9 @@ use crate::markdown::Doc;
 use crate::send::{self, How};
 use crate::typing::{self, Return};
 use crate::{dictation, history, limits, reply, saved, suggestion, tokens, view};
+
+/// A pause this long is the end of typing.
+const PAUSE: Duration = Duration::from_secs(5);
 
 pub(crate) fn register(app: &mut App) {
     app.on::<Accepted>(accepted);
@@ -88,6 +93,7 @@ pub(crate) fn changed(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     let draft = composer.draft_mut(thread);
     draft.preview = None;
     draft.error = None;
+    draft.stuck = None;
     let text = draft.edit.text.to_string();
     let caret = draft.edit.range().1;
     saved::touch(app, thread);
@@ -179,6 +185,7 @@ fn menu_context(app: &App, thread: &ThreadRef) -> t3_composer_menus::Context {
 /// The editor changed its text by itself.
 pub(crate) fn edited(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     if matches!(tx.input_cause(), Some(InputCause::Typed | InputCause::ImeCommit)) {
+        typed(app, thread);
         let mentioning = t3_composer_menus::active_kind(app, thread) == Some(Kind::Mention);
         let draft = app.get_mut::<Composer>().draft_mut(thread);
         // Turning the first word into a chip would remove the @ before the search can continue.
@@ -188,6 +195,27 @@ pub(crate) fn edited(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         }
     }
     changed(app, tx, thread);
+}
+
+/// Remembers that someone types, until they pause. Before that, a request does not take the box.
+pub(crate) fn typed(app: &mut App, thread: &ThreadRef) {
+    let before = app.get_mut::<Composer>().typed.replace((thread.clone(), Instant::now()));
+    if before.is_none() {
+        forget_typed(app, PAUSE);
+    }
+}
+
+fn forget_typed(app: &App, wait: Duration) {
+    after(app, wait, |app, tx| {
+        let typed = &mut app.get_mut::<Composer>().typed;
+        let left = typed.as_ref().and_then(|(_, when)| PAUSE.checked_sub(when.elapsed()));
+        if let Some(left) = left.filter(|left| !left.is_zero()) {
+            tx.live_only();
+            return forget_typed(app, left);
+        }
+        *typed = None;
+        tx.animated();
+    });
 }
 
 pub(crate) fn caret_moved(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
@@ -249,7 +277,9 @@ pub(crate) fn key(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEve
     }
     let composer = app.get_mut::<Composer>();
     if event.key == Key::Escape
-        && (composer.held.remove(thread).is_some() || composer.finding.remove(thread).is_some())
+        && (composer.held.remove(thread).is_some()
+            || composer.finding.remove(thread).is_some()
+            || composer.draft_mut(thread).stuck.take().is_some())
     {
         tx.animated();
         return true;
@@ -263,8 +293,10 @@ pub(crate) fn key(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEve
     if let Key::Text(typed) = &event.key
         && let Ok(number @ 1..=9) = typed.parse::<usize>()
         && !(event.mods.cmd || event.mods.alt || event.mods.ctrl)
-        && crate::is_empty(app, thread)
-        && t3_composer_layer::press(app, tx, thread, number)
+        && (t3_composer_layer::echoes(app, thread, number)
+            || crate::is_empty(app, thread)
+                && (crate::asks_soon(app, thread)
+                    || t3_composer_layer::press(app, tx, thread, number)))
     {
         return true;
     }
@@ -329,7 +361,7 @@ fn enter(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEvent) -> bo
     };
     match means {
         Return::Send => {
-            if !tx.key_repeat() {
+            if !tx.key_repeat() && !t3_requests::just_replied(app, thread) {
                 send::send(app, tx, thread, How::Default);
             }
             return true;
@@ -360,6 +392,7 @@ pub(crate) fn paste(
     } else if let Some(rest) = keys.intercept(content.text()) {
         composer.held.remove(thread);
         composer.finding.remove(thread);
+        composer.draft_mut(thread).stuck = None;
         if !rest.is_empty() || start != end {
             replace(app, tx, thread, start..end, &rest);
         }

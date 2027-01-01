@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
 use t3_attachments::asked_in;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, Route, Slot, ThreadRef, intent, motion};
 use t3_model_picker::choice;
 use t3_prefs::{keys, server, t, t_in};
 use t3_settings_system::voice::{self, Draft, Phase, Target};
 use t3_store::Store;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, after, font, icon};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Tone, after, font};
 
 use crate::{Composer, current, input};
 
@@ -112,7 +113,7 @@ fn is_answer(thread: &ThreadRef) -> bool {
 fn blocked(app: &App, thread: &ThreadRef) -> Option<&'static str> {
     if !app.environments.contains_key(&thread.environment) {
         Some("Reconnect to this machine to use voice input.")
-    } else if t3_requests::waiting(app, thread) {
+    } else if t3_requests::replying(app, thread).is_some() {
         Some("Respond to the pending request first.")
     } else if t3_queue::is_saving_edit(app, thread) {
         Some("Wait for the queued edit to finish saving.")
@@ -296,7 +297,8 @@ pub(crate) fn notice(app: &App, thread: &ThreadRef) -> Option<El> {
                 .child(note(app, status(app, phase)))
                 .child(skip.build(app))
         }
-        Phase::Error => failure(app, thread, &of),
+        Phase::Error if heard_nothing(app, &of) => nothing(app, &of),
+        Phase::Error => return None,
     };
     Some(row().key("dictation-notice").w_full().justify_center().child(said))
 }
@@ -308,56 +310,49 @@ fn level(app: &App, phase: Phase) -> El {
     pill(app, "dictation-level", false).child(bars)
 }
 
-fn failure(app: &App, thread: &ThreadRef, of: &str) -> El {
-    let c = &app.colors;
-    let why = voice::error(app, of).unwrap_or_default().to_owned();
-    if why == t(app, NOTHING, &[]) {
-        // Silence is no failure, so its note leaves by itself.
-        let of = of.to_owned();
-        let said = note(app, t(app, "No speech heard", &[]));
-        return pill(app, "dictation-nothing", false).child(said).on_mount(
-            move |app: &mut App, _: &mut Tx| {
-                let of = of.clone();
-                after(app, Duration::from_millis(2_500), move |app, tx| {
-                    if voice::error(app, &of) == Some(&*t(app, NOTHING, &[])) {
-                        voice::cancel(app);
-                        tx.animated();
-                    }
-                });
-            },
-        );
-    }
-    let dismiss = t(app, "Dismiss voice input error", &[]);
-    let tip = t(app, "Dismiss ({shortcut})", &[("shortcut", "Esc".into())]);
-    let dismiss = Button::icon(Icon::X, dismiss)
-        .key("dictation-dismiss")
-        .kind(ButtonKind::GhostMuted)
-        .size(ButtonSize::Sm)
-        .tooltip(tip)
-        .on_press(|app, tx| {
-            voice::cancel(app);
-            tx.animated();
+/// Silence is no failure, so its note leaves by itself.
+fn nothing(app: &App, of: &str) -> El {
+    let of = of.to_owned();
+    let said = note(app, t(app, "No speech heard", &[]));
+    pill(app, "dictation-nothing", false).child(said).on_mount(move |app: &mut App, _: &mut Tx| {
+        let of = of.clone();
+        after(app, Duration::from_millis(2_500), move |app, tx| {
+            if heard_nothing(app, &of) {
+                voice::cancel(app);
+                tx.animated();
+            }
         });
-    let again = if voice::retries(app, of) {
+    })
+}
+
+fn heard_nothing(app: &App, of: &str) -> bool {
+    voice::error(app, of) == Some(&*t(app, NOTHING, &[]))
+}
+
+/// Why voice input failed, with the way to try again.
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
+    let of = owner(thread);
+    if voice::phase(app, &of) != Phase::Error || heard_nothing(app, &of) {
+        return None;
+    }
+    let again = if voice::retries(app, &of) {
         t_in(app, "verb, retries transcription", "Retry", &[])
     } else {
         t(app, "Record again", &[])
     };
     let thread = thread.clone();
-    let again = Button::new(again)
-        .key("dictation-again")
-        .kind(ButtonKind::Ghost)
-        .size(ButtonSize::Sm)
-        .on_press(move |app, tx| start(app, tx, &thread));
-    let words = if why.is_empty() { t(app, "Voice input failed", &[]) } else { why };
-    pill(app, "dictation-error", true)
-        .px(4.0)
-        .min_h(32.0)
-        .max_w(520.0)
-        .child(dismiss.build(app))
-        .child(icon(Icon::CircleAlert, 14.0).color(c.error))
-        .child(text(words).font(font::ROW).color(c.error).truncate().shrink().role("alert"))
-        .child(again.build(app))
+    let title = t(app, "Voice input failed", &[]);
+    Some(
+        Item::new("voice", Order::Asks, Icon::CircleAlert, title)
+            .tone(Tone::Error)
+            .short(t(app, "voice input", &[]))
+            .detail(voice::error(app, &of).unwrap_or_default())
+            .action(Action::new(again, move |app, tx| start(app, tx, &thread)).main())
+            .close(|app, tx| {
+                voice::cancel(app);
+                tx.animated();
+            }),
+    )
 }
 
 /// While the draft being recorded is off screen, its recording can still be ended or found.
@@ -370,7 +365,7 @@ fn elsewhere(app: &App, _: &mut Cx<App>) -> El {
     let phase = voice::phase(app, &of);
     if phase == Phase::Idle
         || current(app).as_ref() == Some(thread)
-        || t3_core::ChatPane::Side.thread(app) == Some(thread)
+        || t3_core::ChatPane::is_side(app, thread)
     {
         return place;
     }

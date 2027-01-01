@@ -130,10 +130,8 @@ pub enum RowKind {
         /// A setup script still runs behind the agent.
         carries_setup: bool,
     },
-    /// The steps of the worktree setup. `embedded` once the agent is at work.
-    Setup {
-        embedded: bool,
-    },
+    /// What is left to say about a worktree setup once the agent is at work.
+    Setup,
     /// `item` is the compaction, or the `/compact` that asked for it.
     Compaction {
         item: Id,
@@ -150,6 +148,8 @@ pub enum RowKind {
     },
     /// The person asking one of their bots, or its answer.
     BotNote(Arc<t3_bots::Note>),
+    /// Where the person stopped reading, and what happened since.
+    CatchUp(Arc<crate::catch_up::News>),
 }
 
 impl RowKind {

@@ -9,6 +9,7 @@ use std::time::Duration;
 use rune::Tx;
 use t3_core::{App, EnvironmentId, ThreadRef, motion};
 use t3_prefs::{client, ui_state};
+use t3_profiles::At;
 use t3_sidebar_chrome::Scope;
 use t3_store::{Id, Status, Store, ThreadStatus, Timestamp};
 
@@ -19,12 +20,15 @@ use crate::list::{self, Entry, FolderInput, Input, List, SETTLED_FIRST};
 use crate::navigate::Open;
 use crate::select::Selection;
 
-/// Key of the scrolling list, for revealing rows and finding the one under the pointer.
+/// Key of the scrolling list of All projects. See [`crate::pager::here`].
 pub const LIST: &str = "sidebar-list";
 
 const TOGGLED: &str = "sidebar.toggled";
 /// Headings of deleted groups would otherwise pile up.
 const TOGGLED_LIMIT: usize = 200;
+
+/// The profiles with a thread that waits, for the projects they were counted in.
+type Waiting = (Rc<Scope>, Rc<HashSet<At>>);
 
 pub struct Sidebar {
     pub frame: Frame,
@@ -50,8 +54,14 @@ pub struct Sidebar {
     expanded: HashSet<String>,
     pub returns: Returns,
     edits: u64,
+    /// The rows with a second line, as one number.
+    speaking: u64,
     armed: Option<Timestamp>,
     cache: RefCell<Option<Cache>>,
+    /// The list of the profile in sight beside this one.
+    beside: RefCell<Option<Cache>>,
+    pub pager: crate::pager::Pager,
+    waiting: RefCell<Option<Waiting>>,
 }
 
 /// Differs whenever something the list reads has changed.
@@ -96,8 +106,12 @@ impl Sidebar {
             expanded: HashSet::new(),
             returns: Returns::default(),
             edits: 0,
+            speaking: 0,
             armed: None,
             cache: RefCell::default(),
+            beside: RefCell::default(),
+            pager: crate::pager::Pager::load(app),
+            waiting: RefCell::default(),
         }
     }
 
@@ -139,7 +153,7 @@ pub fn toggle(app: &mut App, tx: &mut Tx, key: &str) {
     glide(tx);
 }
 
-fn stamp(app: &App) -> Stamp {
+fn stamp(app: &App, scope: Rc<Scope>) -> Stamp {
     let mut hasher = DefaultHasher::new();
     // Scope identity already tracks every environment and shell revision, but not this setting.
     let mut groups: Vec<_> = app
@@ -149,29 +163,60 @@ fn stamp(app: &App) -> Stamp {
         .collect();
     groups.sort_unstable();
     (groups, app.get::<Sidebar>().edits, t3_bots::chat_threads(app)).hash(&mut hasher);
-    Stamp { scope: t3_sidebar_chrome::scope(app), rest: hasher.finish() }
+    Stamp { scope, rest: hasher.finish() }
 }
 
 /// The rows to show now. Built again only when something it reads has changed.
 pub fn list(app: &App) -> Rc<List> {
+    kept(app, t3_profiles::scope(app), false)
+}
+
+/// The rows of a profile that is only in sight beside the one the person is in.
+pub fn list_beside(app: &App, at: &At) -> Rc<List> {
+    kept(app, t3_profiles::scope_of(app, at), true)
+}
+
+fn kept(app: &App, scope: Rc<Scope>, beside: bool) -> Rc<List> {
     let sidebar = app.get::<Sidebar>();
-    let (now, stamp) = (Timestamp::now(), stamp(app));
-    if let Some(cache) = &*sidebar.cache.borrow()
+    let cache = if beside { &sidebar.beside } else { &sidebar.cache };
+    let (now, stamp) = (Timestamp::now(), stamp(app, scope));
+    if let Some(cache) = &*cache.borrow()
         && cache.stamp == stamp
         && cache.until.is_none_or(|until| now < until)
     {
         return cache.list.clone();
     }
-    let (list, until) = build(app, sidebar, now);
+    let (mut list, until) = build(app, sidebar, &stamp.scope, now);
+    list.beside = beside;
     let list = Rc::new(list);
-    *sidebar.cache.borrow_mut() = Some(Cache { stamp, until, list: list.clone() });
+    *cache.borrow_mut() = Some(Cache { stamp, until, list: list.clone() });
     list
+}
+
+/// The profiles with a thread that waits for the person.
+pub fn waiting(app: &App) -> Rc<HashSet<At>> {
+    let scope = t3_profiles::scope(app);
+    let kept = &app.get::<Sidebar>().waiting;
+    if let Some((from, waiting)) = &*kept.borrow()
+        && Rc::ptr_eq(from, &scope)
+    {
+        return waiting.clone();
+    }
+    let store = app.get::<Store>();
+    let threads = crate::navigate::waiting_threads(app);
+    let projects = threads.iter().filter_map(|id| {
+        store.thread(id).map(|thread| (id.environment.clone(), thread.project_id.clone()))
+    });
+    let waiting = Rc::new(t3_profiles::waiting_in(app, &projects.collect()));
+    *kept.borrow_mut() = Some((scope, waiting.clone()));
+    waiting
 }
 
 /// [`list`] as it would be with nothing being dragged.
 pub fn list_at_rest(app: &mut App) -> List {
     let drag = app.get_mut::<Sidebar>().drag.take();
-    let list = build(app, app.get::<Sidebar>(), Timestamp::now()).0;
+    let scope = t3_profiles::scope(app);
+    let list = build(app, app.get::<Sidebar>(), &scope, Timestamp::now()).0;
     app.get_mut::<Sidebar>().drag = drag;
     list
 }
@@ -191,7 +236,9 @@ fn gather(
     for (environment, shell) in store.shells() {
         let groups_on = t3_sidebar_row::shows_groups(app, environment);
         for thread in shell.threads() {
-            if !scope.contains(environment, &thread.project_id) || !is_shown(store, thread) {
+            if !scope.contains(environment, &thread.project_id)
+                || !t3_sidebar_row::has_row(store, thread)
+            {
                 continue;
             }
             let id = ThreadRef { environment: environment.clone(), thread: thread.id.clone() };
@@ -216,13 +263,12 @@ fn gather(
     (entries, until)
 }
 
-fn build(app: &App, sidebar: &Sidebar, now: Timestamp) -> (List, Option<Timestamp>) {
+fn build(app: &App, sidebar: &Sidebar, scope: &Scope, now: Timestamp) -> (List, Option<Timestamp>) {
     let settings = client::settings(app);
-    let scope = t3_sidebar_chrome::scope(app);
-    let (entries, until) = gather(app, sidebar, &scope, now);
+    let (entries, until) = gather(app, sidebar, scope, now);
     let boring = settings.boring_sidebar_enabled;
     let open_thread = crate::navigate::open_thread_of(app);
-    let folders = boring.then(|| folders(&scope, sidebar.drag.as_ref()));
+    let folders = boring.then(|| folders(scope, sidebar.drag.as_ref()));
     let list = list::arrange(Input {
         entries,
         working_shelf: settings.sidebar_working_shelf_enabled && !boring,
@@ -234,23 +280,6 @@ fn build(app: &App, sidebar: &Sidebar, now: Timestamp) -> (List, Option<Timestam
         drag: sidebar.drag.as_ref().and_then(Dragging::shown),
     });
     (list, until)
-}
-
-/// Threads a task or another machine's copy already stands for have no row of their own.
-pub fn is_shown(store: &Store, thread: &t3_store::Thread) -> bool {
-    if thread.is_archived() || !thread.is_listed() {
-        return false;
-    }
-    if let Some(from) = &thread.delegated_from
-        && let Some(environment) = &from.environment_id
-        && store
-            .thread(&ThreadRef { environment: environment.clone(), thread: from.thread_id.clone() })
-            .is_some()
-    {
-        return false;
-    }
-    let continued = thread.handoff.as_deref().and_then(t3_machines::continues_at);
-    continued.is_none_or(|there| store.thread(&there).is_none())
 }
 
 fn is_at_work(shell: &t3_store::Shell, thread: &t3_store::Thread) -> bool {
@@ -411,10 +440,32 @@ pub fn on_shell_changed(app: &mut App, tx: &mut Tx, environment: &EnvironmentId)
     app.get_mut::<Sidebar>().returns = returns;
     crate::navigate::follow_open_thread(app, tx, environment);
     crate::select::forget_missing(app);
-    if before.is_some_and(|before| before != list(app).version) {
+    let moved = before.is_some_and(|before| before != list(app).version);
+    // Both, since this also remembers the rows.
+    if grew(app) || moved {
         glide(tx);
     }
     arm(app);
+}
+
+/// Most new lines take the place of the last. The rows below move when a row gains or loses its own.
+pub fn on_line_changed(app: &mut App, tx: &mut Tx) {
+    if grew(app) {
+        glide(tx);
+    }
+}
+
+/// Whether other rows than before have a second line.
+fn grew(app: &mut App) -> bool {
+    let speaking = speaking(app, &list(app));
+    std::mem::replace(&mut app.get_mut::<Sidebar>().speaking, speaking) != speaking
+}
+
+fn speaking(app: &App, list: &List) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let speaking = list.threads().filter(|thread| t3_sidebar_row::speaks(app, thread));
+    speaking.for_each(|thread| thread.hash(&mut hasher));
+    hasher.finish()
 }
 
 /// Wakes the list for the next snooze or grace period that ends.
