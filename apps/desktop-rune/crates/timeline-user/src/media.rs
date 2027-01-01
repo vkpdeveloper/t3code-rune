@@ -358,6 +358,16 @@ pub(crate) fn keep(app: &App, source: &Source, image: Image) {
     app.get::<Loads>().loaded.borrow_mut().images.entry(slot).or_insert(Held::new(image));
 }
 
+/// Marks originals as being looked at, which keeps them when others load.
+pub(crate) fn in_use(app: &App, sources: &[Source]) {
+    let mut loaded = app.get::<Loads>().loaded.borrow_mut();
+    for source in sources {
+        if let Some(held) = loaded.images.get_mut(&(source.clone(), 0)) {
+            held.used = Instant::now();
+        }
+    }
+}
+
 /// Only the viewer requests originals. Keep the smaller timeline thumbnails for the return flight.
 pub(crate) fn release_original(app: &App, source: &Source) {
     app.get::<Loads>().loaded.borrow_mut().images.remove(&(source.clone(), 0));

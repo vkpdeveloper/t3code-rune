@@ -17,6 +17,7 @@
 
 mod actions;
 mod attachments;
+mod carousel;
 mod chips;
 mod folds;
 mod inline;
@@ -27,6 +28,7 @@ mod playback;
 mod preview;
 mod row;
 pub mod select;
+mod strip;
 mod text;
 mod thread_media;
 mod viewer;
