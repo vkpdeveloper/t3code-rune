@@ -432,13 +432,18 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
         && !sent.keep_history
         && !compact::manual(&sent.prompt)
         && compact::tokens(app, thread, None).is_some();
-    let message = NewMessage {
+    let mut message = NewMessage {
         mode: mode(app, thread, how == How::Alternate),
         model_selection: Some(choice.model.clone()),
         fresh_context: sent.fresh,
         ..sent.message()
     };
     let place = thread.clone();
+    let id = message.id.get_or_insert_with(new_id);
+    // Its words leave the box and land in the chat. One that waits for its turn stays out of it.
+    if message.mode != SendMode::Queue && !compact && !sent.prompt.is_empty() {
+        tx.launch(crate::view::field_key(thread), format!("message-{id}/bubble"));
+    }
     compact::send(app, tx, thread, message, compact, move |app, tx, result| match result {
         Ok(()) => t3_model_picker::sent(app, &place, &choice),
         Err(error) => {

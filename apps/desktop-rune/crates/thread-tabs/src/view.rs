@@ -15,8 +15,8 @@ use t3_store::Store;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Menu, MenuItem, Placement, font, icon};
 
 use crate::{
-    ThreadTabs, close, drop_on, focus_pane, is_on, new_tab, project_of, separate, show, split,
-    split_with_new, swap, tabs, toggle_pinned, toggle_split, update,
+    ThreadTabs, can_undo, close_by_hand, drop_on, focus_pane, is_on, new_tab, project_of, separate,
+    show, split, split_with_new, swap, tabs, toggle_pinned, toggle_split, undo_close, update,
 };
 
 pub const STRIP: &str = "thread-tab-strip";
@@ -37,6 +37,8 @@ const FILL: f32 = TAB - 2.0 * INSET;
 const FOOT: f32 = 8.0;
 const ROUND: f32 = 10.0;
 const PLUS: f32 = 32.0;
+/// The offer to take a close back, with the space before it.
+const UNDO: f32 = 76.0;
 /// Tabs share the room between these widths, and scroll when there are too many.
 const NARROW: f32 = 52.0;
 const WIDE: f32 = 208.0;
@@ -77,6 +79,11 @@ pub struct Strip {
 }
 
 impl Strip {
+    /// Lets the tabs take the room there is again.
+    pub fn release(&mut self) -> bool {
+        self.held.take().is_some()
+    }
+
     /// The half of the page a tab or a thread is held over, true for the right one.
     pub fn over(&self) -> Option<bool> {
         self.dragging.as_ref().map_or(self.beside, |held| held.over)
@@ -249,7 +256,8 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
     let in_row: Vec<Place> =
         places.iter().zip(&stays).filter(|(_, stays)| **stays).map(|(place, _)| *place).collect();
     let is_folded = in_row.len() < open.len();
-    let taken = if is_folded { MORE } else { 0.0 };
+    let undo = can_undo(app);
+    let taken = if is_folded { MORE } else { 0.0 } + if undo { UNDO } else { 0.0 };
     let share = strip.held.unwrap_or_else(|| fit(room - taken, &in_row));
     let folded = open.iter().zip(&stays).filter(|(_, stays)| !**stays);
     *strip.folded.borrow_mut() = folded.map(|(thread, _)| thread.clone()).collect();
@@ -281,7 +289,8 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
         tx.live_only();
     };
     let release = |app: &mut App, over: bool, tx: &mut Tx| {
-        if !over && app.get_mut::<ThreadTabs>().strip.held.take().is_some() {
+        // The pointer may be on its way to Undo, which has to wait where it is.
+        if !over && !can_undo(app) && app.get_mut::<ThreadTabs>().strip.release() {
             tx.animated();
         }
     };
@@ -312,7 +321,8 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
         .items_center()
         .child(list)
         .children(is_folded.then(|| rest(app)))
-        .child(add.no_window_drag().shrink_by(0.0));
+        .child(add.no_window_drag().shrink_by(0.0))
+        .children(undo.then(|| offer(app)));
     let available = cx.layout_size("thread-tab-line").map_or(cx.window_width(), |[w, _]| w);
     let threads = shown.as_ref().filter(|_| has_tools(app));
     let tools = threads.and_then(|thread| t3_header::tab_tools(app, cx, thread, available));
@@ -360,6 +370,20 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
     let bar = row().w_full().h(HEIGHT).pt(TOP).items_start().child(line);
     // The first tab's foot meets the page after its rounded corner.
     Some(t3_sidebar_chrome::fit_bar(app, cx, "thread-tabs", [10.0, 12.0], bar))
+}
+
+/// Takes the last close back, right where the tab was closed.
+fn offer(app: &App) -> El {
+    let button = Button::new(t(app, "Undo", &[]))
+        .key("thread-tab-undo")
+        .size(ButtonSize::Compact)
+        .kind(ButtonKind::GhostMuted)
+        .lead(Icon::Undo2)
+        .on_press(undo_close);
+    let enter = Transition::opacity().combined(Transition::offset(6.0, 0.0));
+    let arrives = Transition::asymmetric(enter, Transition::opacity()).springs(motion::OVERLAY);
+    let button = with_keys(app, button, "tabs.reopen").build(app).transition(arrives);
+    button.no_window_drag().shrink_by(0.0).frame_motion(motion::CONTROL)
 }
 
 fn with_keys(app: &App, button: Button, command: &str) -> Button {
@@ -514,7 +538,7 @@ fn tab(
     let target = thread.clone();
     let close_here = move |app: &mut App, tx: &mut Tx| {
         app.get_mut::<ThreadTabs>().strip.held = Some(share);
-        close(app, tx, std::slice::from_ref(&target));
+        close_by_hand(app, tx, std::slice::from_ref(&target));
     };
 
     let keyboard = focused && !t3_right_panel::has_focus(app);
@@ -795,12 +819,12 @@ fn tab_menu(app: &App, thread: &ThreadRef, menu: Menu) -> Menu {
         let closing: Vec<_> = closing.filter(|tab| !tabs(app).is_pinned(tab)).cloned().collect();
         (!closing.is_empty()).then(|| {
             let item = MenuItem::new(say(label)).icon(Icon::X);
-            item.on_select(move |app, tx| close(app, tx, &closing))
+            item.on_select(move |app, tx| close_by_hand(app, tx, &closing))
         })
     };
     let close_this = MenuItem::new(say("Close tab")).icon(Icon::X);
-    let close_this =
-        close_this.on_select(on(|app, tx, thread| close(app, tx, std::slice::from_ref(thread))));
+    let close_this = close_this
+        .on_select(on(|app, tx, thread| close_by_hand(app, tx, std::slice::from_ref(thread))));
     let menu = menu
         .label(say("Tab"))
         .item(keyed(pin.on_select(on(toggle_pinned)), "tabs.pin"))

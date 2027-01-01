@@ -11,6 +11,7 @@ use crate::group::GroupHeading;
 use crate::group_dialog::GroupDialog;
 use crate::layout::{Layout, Stored};
 use crate::snooze::CustomSnooze;
+use crate::status::Finishing;
 
 /// What the rows remember between frames. Rows never draw popups themselves: they say here what
 /// is open, and the crate's overlay draws it. So a row can live in a lazy list or a memo.
@@ -29,6 +30,10 @@ pub struct Rows {
     pub layout: RefCell<Option<(Stored, Rc<Layout>)>>,
     /// When the next label on screen changes.
     pub wake: Cell<Option<i64>>,
+    /// Threads seen at work, and those that just finished, until when they say so.
+    pub finishing: RefCell<Finishing>,
+    pub hold: Option<crate::hold::Hold>,
+    pub holds: u64,
 }
 
 pub struct Renaming {

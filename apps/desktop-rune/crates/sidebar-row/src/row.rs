@@ -13,7 +13,7 @@ use crate::items::{RowView, machine, provider};
 use crate::layout::{Item, Layout, Line, Token};
 use crate::state::{self, Rows, SNOOZE_MENU, THREAD_MENU, rows};
 use crate::status::facts;
-use crate::{OpenBehind, Place, RowLook, SelectionMenu, actions, menu, row_key, snooze};
+use crate::{OpenBehind, Place, RowLook, SelectionMenu, actions, hold, menu, row_key, snooze};
 
 /// Space for the status in folders or the project icon on slim rows.
 const LEAD: f32 = 16.0;
@@ -86,7 +86,14 @@ pub fn build(app: &App, target: &ThreadRef, look: RowLook) -> El {
     let version = (
         (terminals, &view.pressure),
         (facts.thread.revision, facts.project.map(|project| project.revision), facts.status),
-        (facts.unread, facts.woke, facts.snoozed, facts.snooze_blocker, tick),
+        (
+            facts.unread,
+            facts.woke,
+            (facts.finished, hold::stage(app, target)),
+            facts.snoozed,
+            facts.snooze_blocker,
+            tick,
+        ),
         (shape, look, menu_open, &*layout, Split::is_right(app, target, look.selected)),
         (driver, provider_name, &view.machine, tr(app).code(), t3_images::revision(app)),
         settings.sidebar_thread_group_tint,
@@ -137,6 +144,7 @@ impl RowView<'_> {
         let (hovered, pressed, named) =
             (self.target.clone(), self.target.clone(), self.target.clone());
         let marked = self.look.marked;
+        let body = body.children(hold::fill(self.app, self.target));
         body.key(row_key(self.target))
             .w_full()
             .radius(8.0)
@@ -353,7 +361,7 @@ impl RowView<'_> {
             .on_press(move |app: &mut App, tx: &mut Tx| {
                 actions::unpin(app, tx, std::slice::from_ref(&target));
             });
-        Some(pin)
+        Some(hold::own_press(pin))
     }
 
     /// The end of a row: a status or a time, and under the pointer the row's buttons.
@@ -372,7 +380,7 @@ impl RowView<'_> {
                     .mr(6.0)
             }))
             .child(self.corner())
-            .child(self.controls(menu_open))
+            .children((!self.is_held()).then(|| self.controls(menu_open)))
     }
 
     fn controls(&self, menu_open: bool) -> El {
@@ -387,6 +395,7 @@ impl RowView<'_> {
                 .key(format!("{}-action", row_key(self.target)))
                 .on_press(move |app, tx| run(app, tx, std::slice::from_ref(&target)))
                 .build(self.app);
+            let action = hold::own_press(action);
             let Some(&crate::SweepAction(sweep)) = self.app.try_get() else { return action };
             let origin = self.target.clone();
             action.click_slop(crate::SweepAction::SLOP).on_drag(
@@ -408,12 +417,12 @@ impl RowView<'_> {
                 let (target, key) =
                     (self.target.clone(), format!("{}-snooze", row_key(self.target)));
                 let open = button(glyph, label).key(key.clone()).expanded(menu_open);
-                buttons.push(
-                    open.on_press(move |app, tx| {
+                let open = open
+                    .on_press(move |app, tx| {
                         actions::open_snooze_menu(app, tx, &target, key.clone());
                     })
-                    .build(self.app),
-                );
+                    .build(self.app);
+                buttons.push(hold::own_press(open));
             }
             buttons.push(action(Icon::Check, "Settle thread", actions::settle));
         }
