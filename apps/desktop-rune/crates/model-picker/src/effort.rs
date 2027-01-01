@@ -12,6 +12,9 @@ use crate::choice::shown_controls;
 use crate::options::{self, Speed, Ultrathink, choices, groups, is_on, speed};
 use crate::picker::{self, Change, HEAD, Subject};
 
+/// The footer's height with one line of controls.
+pub const FOOTER: f32 = 44.0;
+
 const IN_PROMPT: &str =
     "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.";
 

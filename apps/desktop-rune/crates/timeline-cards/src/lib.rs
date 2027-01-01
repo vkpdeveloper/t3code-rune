@@ -35,6 +35,7 @@ use t3_store::{Item, ItemBody, Store};
 pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, model_switch_note};
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
+pub use plan::{can_implement as can_implement_plan, message as implement_message};
 pub use problem::limit_recovery;
 pub use setup::{
     SetupChanged, SetupPhase, SetupSnapshot, follow_setup, setup, setup_card, setup_chip,

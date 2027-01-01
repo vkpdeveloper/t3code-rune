@@ -6,14 +6,14 @@ use std::rc::Rc;
 use rune::{El, Tx, row, text};
 use t3_core::App;
 use t3_prefs::t;
-use t3_prefs::types::ModelSelection;
+use t3_prefs::types::{ModelOption, ModelSelection};
 use t3_ui::{Icon, font, icon, outline_badge};
 
 use crate::catalog::{Catalog, Keep, is_same_model};
 use crate::control::{Label, suffix};
 use crate::effort;
 use crate::mark::Mark;
-use crate::options::Ultrathink;
+use crate::options::{self, Ultrathink};
 use crate::picker::{self, Change, Subject};
 use crate::rules::{Shown, some};
 
@@ -99,14 +99,15 @@ impl ModelSelect {
             options: current.and_then(|it| it.options.clone()).unwrap_or_default(),
         };
         let (environment, project) = (self.environment.clone(), self.project.clone());
-        let (current, for_text, change) = (self.current.clone(), self.for_text, self.change);
+        let (picked_before, for_text, change) = (self.current.clone(), self.for_text, self.change);
         let on_change = move |app: &mut App, tx: &mut Tx, picked: Change| {
             let catalog = offered(app, &environment, project.as_deref(), for_text);
-            let picked = pick(&catalog, current.as_ref(), picked);
+            let picked = pick(&catalog, picked_before.as_ref(), picked);
             if let Some(picked) = picked {
                 change(app, tx, picked);
             }
         };
+        let saved = |instance: &str, model: &str| kept_options(&catalog, current, instance, model);
         let subject = Subject {
             key: &self.key,
             environment: &self.environment,
@@ -116,6 +117,7 @@ impl ModelSelect {
             several: &[],
             ultrathink: Ultrathink::None,
             keep_hidden: true,
+            saved: &saved,
             change: Rc::new(on_change),
         };
         let anchor = format!("{}-trigger", self.key);
@@ -179,6 +181,20 @@ fn offered<'a>(
     if for_text { all.for_text() } else { all }
 }
 
+/// The options a model starts with when it is picked: its own when it is the one in use.
+fn kept_options(
+    catalog: &Catalog,
+    current: Option<&ModelSelection>,
+    instance: &str,
+    model: &str,
+) -> Option<Vec<ModelOption>> {
+    let driver = catalog.entry(instance)?.driver();
+    let is_same = |it: &&ModelSelection| {
+        it.instance_id == instance && is_same_model(driver, &it.model, model)
+    };
+    current.filter(is_same)?.options.clone()
+}
+
 /// The model after a change. Another model starts from its own defaults.
 pub fn pick(
     catalog: &Catalog,
@@ -189,14 +205,16 @@ pub fn pick(
         Change::Options { options, .. } => {
             ModelSelection { options: some(&options), ..current?.clone() }
         }
-        Change::Model { instance, model, .. } => {
+        Change::Model { instance, model, set, .. } => {
             let entry = catalog.entry(&instance)?;
             let keep = Keep { unavailable: true, hidden: true };
             let model = catalog.resolve(entry, Some(&model), keep)?;
-            let is_same = |it: &&ModelSelection| {
-                it.instance_id == instance && is_same_model(entry.driver(), &it.model, &model)
-            };
-            let options = current.filter(is_same).and_then(|it| it.options.clone());
+            let mut options = kept_options(catalog, current, &instance, &model);
+            if !set.is_empty() {
+                let known = catalog.model(entry, &model);
+                let offered = known.as_ref().and_then(|it| it.it.capabilities.as_ref());
+                options = some(&options::with(offered, &options.unwrap_or_default(), &set));
+            }
             ModelSelection { instance_id: instance, model, options }
         }
     };

@@ -18,6 +18,7 @@ pub const FIRST_LINES: usize = 120;
 const MORE_LINES: usize = 500;
 /// Long enough for a row to finish closing before its inside goes away.
 const CLOSED_AFTER: Duration = Duration::from_millis(600);
+const POINTED: Duration = Duration::from_millis(1600);
 
 /// A row or a run of rows opened or closed. The timeline stops following its end when one opens,
 /// so the row stays under the pointer.
@@ -33,6 +34,8 @@ pub struct Work {
     groups: HashMap<String, Shutting>,
     turns: u64,
     nothing: AnsiLog,
+    /// The step a jump went to, while it is marked.
+    pointed: Option<String>,
 }
 
 /// `Some` while closing, with a number that tells this closing from a later one.
@@ -91,6 +94,10 @@ pub fn register(app: &mut App) {
 impl Work {
     pub fn row(&self, key: &str) -> Option<&Row> {
         self.rows.get(key)
+    }
+
+    pub fn is_pointed_out(&self, key: &str) -> bool {
+        self.pointed.as_deref() == Some(key)
     }
 
     pub fn is_open(&self, key: &str) -> bool {
@@ -159,6 +166,31 @@ pub fn toggle(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: &Arc<str>) {
         });
     }
     settle(app, tx, thread, key, open);
+}
+
+/// Marks a step for a moment. `group` names the group that holds it, which opens.
+pub fn point_out(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    item: &str,
+    group: Option<&Arc<str>>,
+) {
+    let step = row_key(thread, item);
+    if let Some(group) = group.map(|first| format!("{}-group", row_key(thread, first))) {
+        if !app.get::<Work>().group(&group).0 {
+            toggle_group(app, tx, thread, &group);
+        }
+        tx.scroll_center_unless_visible_in(format!("{group}-list"), step.clone());
+    }
+    app.get_mut::<Work>().pointed = Some(step.clone());
+    t3_ui::after(app, POINTED, move |app, tx| {
+        let pointed = &mut app.get_mut::<Work>().pointed;
+        if pointed.as_ref() == Some(&step) {
+            *pointed = None;
+            tx.animated();
+        }
+    });
 }
 
 pub fn toggle_group(app: &mut App, tx: &mut Tx, thread: &ThreadRef, key: &str) {

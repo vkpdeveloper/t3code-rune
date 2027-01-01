@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rune::{Cursor, Cx, El, Tx, col, row, text};
+use rune::{Cursor, Cx, El, Transition, Tx, col, row, text};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{Translator, t};
 use t3_store::{Item, ItemBody, Timestamp};
@@ -50,7 +50,15 @@ pub fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &Arc<Item>, p
         detail::draw(app, cx, &open, &words, item)
     });
     let below = inside.unwrap_or_else(rune::el);
-    col().key(key.clone()).w_full().child(head).child(motion::expand(
+    let mark = work.is_pointed_out(&key).then(|| {
+        rune::el()
+            .key("mark")
+            .pin(Some(-6.0), Some(0.0), Some(-6.0), Some(0.0))
+            .radius(6.0)
+            .fill(app.colors.accent.alpha(0.16))
+            .transition(Transition::opacity())
+    });
+    col().key(key.clone()).w_full().children(mark).child(head).child(motion::expand(
         format!("{key}-below"),
         open,
         below,
