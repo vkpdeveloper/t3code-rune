@@ -27,11 +27,12 @@ pub use open::{FileMenu, reveal_file};
 pub use workspace::with_linked_file;
 
 pub use attached::{Video, VideoPlayer};
-pub use links::{bare_issue, push_address};
+pub use html::{Tag, tag};
+pub use links::{bare_issue, code_host, push_address, web_host};
 pub use media::{ImagePreview, OpenUpload, written_out};
 pub use open::{link_menu, open_video};
 pub use page::Page;
-pub use plain::{comment_preview, plain_text};
+pub use plain::{WebLink, comment_preview, plain_text, web_links};
 pub use preview::{IssueInput, PullRequestInput};
 use rune::{Cx, El, Tx};
 use state::State;

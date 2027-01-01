@@ -10,8 +10,8 @@ use t3_ui::{Icon, font, icon, menu, motion};
 use crate::items::{self, Block, Group, shows};
 use crate::state::{BlockDrag, Details, state};
 use crate::{
-    automations, card, issues, lineage, machine, pulls, repositories, row as rows, servers, tasks,
-    usage, workspace,
+    automations, card, issues, lineage, link_rows, machine, pulls, repositories, row as rows,
+    servers, tasks, usage, workspace,
 };
 
 fn content(app: &App, thread: &ThreadRef, block: &str) -> Option<El> {
@@ -35,6 +35,7 @@ fn content(app: &App, thread: &ThreadRef, block: &str) -> Option<El> {
         "git" if shows(app, "changes") => workspace::changes(app, thread),
         "repositories" if shows(app, block) => stack(repositories::rows(app, thread)),
         "servers" if shows(app, block) => servers::section_of(app, thread),
+        "links" if shows(app, block) => link_rows::section_of(app, thread),
         "automations" if shows(app, block) => automations::section_of(app, thread),
         "relationships" => stack(lineage::sections(app, thread)),
         "tasks" if shows(app, block) => tasks::section_of(app, thread),

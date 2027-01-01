@@ -269,6 +269,10 @@ fn list(app: &App, thread: &ThreadRef) -> Vec<Pull> {
     if linked.is_empty() { of_branch(app, thread).into_iter().collect() } else { linked }
 }
 
+pub(crate) fn addresses(app: &App, thread: &ThreadRef) -> Vec<String> {
+    list(app, thread).into_iter().map(|pull| pull.url).collect()
+}
+
 fn is_open_list(app: &App, thread: &ThreadRef) -> bool {
     is_unfolded(app, &fold(thread, "pullRequests"), false)
 }

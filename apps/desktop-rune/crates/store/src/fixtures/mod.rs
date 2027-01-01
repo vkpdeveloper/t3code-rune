@@ -145,12 +145,18 @@ pub fn add_page(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         "updatedAt": now, "toolName": "mcp__t3-code__html_render", "input": {},
         "output": { "htmlRender": page },
     });
+    put_item(app, tx, thread, item);
+}
+
+/// Adds an item to the thread, or changes the one with its id, as the server's stream would.
+pub fn put_item(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Value) {
+    let Some(open) = app.get_mut::<Store>().details.get_mut(thread) else { return };
     let event = json!({
         "kind": "event",
         "sequence": open.detail.sequence() + 1,
         "event": {
-            "id": "drawn", "threadId": thread.thread, "type": "turn-item.updated",
-            "occurredAt": now, "payload": item,
+            "id": item["id"], "threadId": thread.thread, "type": "turn-item.updated",
+            "occurredAt": Timestamp::now(), "payload": item,
         },
     });
     if let Some(event) = DetailEvent::read(event) {

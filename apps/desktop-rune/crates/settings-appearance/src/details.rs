@@ -10,7 +10,7 @@ use t3_prefs::t;
 use t3_ui::{MenuItem, Placement, SettingsRow, menu, settings_menu_button};
 
 /// Id, name, and whether it shows until someone chooses.
-const ITEMS: [(&str, &str, bool); 15] = [
+const ITEMS: [(&str, &str, bool); 16] = [
     ("environment", "Environment", true),
     ("workspace", "Local checkout or worktree", true),
     ("openIn", "Open in editor", true),
@@ -19,6 +19,7 @@ const ITEMS: [(&str, &str, bool); 15] = [
     ("repositories", "Repositories", true),
     ("changes", "Changes", true),
     ("servers", "Servers", true),
+    ("links", "Links", true),
     ("automations", "Automations", true),
     ("lineage", "Lineage", true),
     ("sideChats", "Side chats", true),
