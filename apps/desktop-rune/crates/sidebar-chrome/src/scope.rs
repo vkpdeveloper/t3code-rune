@@ -16,10 +16,12 @@ const SELECTED: &str = "sidebar.scope";
 const HIDDEN: &str = "sidebar.hiddenEnvironments";
 const ORDER: &str = "sidebar.projectOrder";
 
-struct Filter {
+pub(crate) struct Filter {
     selected: Vec<String>,
     hidden: Vec<EnvironmentId>,
     order: Vec<String>,
+    /// What the filter menu offers, by [`crate::Member::key`]. None for every project.
+    pub(crate) offered: Option<HashSet<String>>,
     cache: RefCell<Option<(Stamp, Rc<Scope>)>>,
 }
 
@@ -80,6 +82,23 @@ impl Scope {
         self.groups.iter().find(|group| group.contains(environment, project))
     }
 
+    /// The same with only the projects that have one of these checkouts, by [`crate::Member::key`].
+    pub fn within(&self, checkouts: &HashSet<String>) -> Self {
+        let inside = |group: &&ProjectGroup| group.has_any(checkouts);
+        let groups: Vec<ProjectGroup> = self.groups.iter().filter(inside).cloned().collect();
+        let projects = groups.iter().flat_map(|group| &group.members);
+        let projects = projects.map(|it| (it.environment.clone(), it.project.id.clone()));
+        let chosen = |at: &(EnvironmentId, Id)| {
+            self.projects.as_ref().is_none_or(|chosen| chosen.contains(at))
+        };
+        Self {
+            projects: Some(projects.filter(chosen).collect()),
+            selected: self.selected.clone(),
+            hidden_environments: self.hidden_environments.clone(),
+            groups,
+        }
+    }
+
     fn new(groups: Vec<ProjectGroup>, stored: &[String], hidden: &[EnvironmentId]) -> Self {
         // A project that is gone or archived stays stored and stops counting.
         let exists = |key: &&String| groups.iter().any(|g| g.key == **key && !g.archived);
@@ -103,6 +122,7 @@ pub fn register(app: &mut App) {
             .map(Into::into)
             .collect(),
         order: ui_state::get(app, ORDER).unwrap_or_default(),
+        offered: None,
         cache: RefCell::default(),
     };
     app.insert(filter);
@@ -201,6 +221,11 @@ pub fn set_scope(app: &mut App, tx: &mut Tx, keys: Vec<String>) {
     ui_state::set(app, SELECTED, &keys);
     app.emit(tx, ScopeChanged);
     tx.animated();
+}
+
+/// Limits what the filter menu offers, by [`crate::Member::key`].
+pub fn offer_only(app: &mut App, checkouts: Option<HashSet<String>>) {
+    app.get_mut::<Filter>().offered = checkouts;
 }
 
 pub fn clear_scope(app: &mut App, tx: &mut Tx) {
@@ -311,6 +336,19 @@ mod tests {
         assert_eq!(scope.selected, ["far"]);
         assert!(scope.contains(&"b".into(), &"far".into()));
         assert!(!scope.contains(&"a".into(), &"both".into()));
+    }
+
+    #[test]
+    fn some_checkouts_bring_their_whole_projects_and_the_filter_still_counts() {
+        let all = Scope::new(groups(), &[], &[]);
+        let one: HashSet<String> = ["b:/both".to_owned(), "b:/gone".to_owned()].into();
+        let scope = all.within(&one);
+        assert_eq!(scope.groups.len(), 1);
+        assert!(scope.contains(&"a".into(), &"both".into()));
+        assert!(!scope.contains(&"b".into(), &"far".into()));
+        let filtered = Scope::new(groups(), &keys(&["far"]), &[]).within(&one);
+        assert!(!filtered.contains(&"a".into(), &"both".into()));
+        assert!(all.within(&HashSet::new()).groups.is_empty());
     }
 
     #[test]

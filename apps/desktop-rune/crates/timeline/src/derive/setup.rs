@@ -35,30 +35,30 @@ pub fn place(input: &Input, mut rows: Vec<Row>) -> Vec<Row> {
         return rows;
     }
     let row = |kind, key: &str| Row { key: key.into(), run: None, at: setup.started_at, kind };
-    let card = row(RowKind::Setup { embedded }, "worktree-setup");
+    if !embedded {
+        // The message box shows the steps. The message says what it waits for, and a setup that
+        // failed or was stopped has a line of its own among the agent's.
+        if is_preparing && working(&mut rows).is_none() {
+            let mut line = RowKind::working(Some(setup.started_at), false, false, None);
+            if let RowKind::Working { preparing, .. } = &mut line {
+                *preparing = true;
+            }
+            let after_ask = asks(&rows).next().map_or(rows.len(), |(row, _)| row + 1);
+            rows.insert(after_ask, row(line, WORKING));
+        }
+        return rows;
+    }
+    let note = row(RowKind::Setup, "worktree-setup");
     let asks: Vec<(usize, Timestamp)> = asks(&rows).collect();
     // What settled after a later message belongs at the end of that turn.
     let late = asks.iter().rposition(|(_, at)| settled_after(setup, *at));
-    if let Some(turn) = late.filter(|turn| embedded && *turn > 0) {
+    if let Some(turn) = late.filter(|turn| *turn > 0) {
         let end = asks.get(turn + 1).map_or(rows.len(), |(row, _)| *row);
-        rows.insert(end, card);
+        rows.insert(end, note);
         return rows;
     }
     let after_ask = asks.first().map_or(rows.len(), |(row, _)| row + 1);
-    if embedded || !matches!(setup.phase, SetupPhase::Running | SetupPhase::Done) {
-        rows.insert(after_ask, card);
-        return rows;
-    }
-    match rows.iter().position(|row| matches!(row.kind, RowKind::Working { .. })) {
-        Some(at) => rows.insert(at + 1, card),
-        None => {
-            let mut line = RowKind::working(Some(setup.started_at), false, false, None);
-            if let RowKind::Working { preparing, .. } = &mut line {
-                *preparing = is_preparing;
-            }
-            rows.splice(after_ask..after_ask, [row(line, WORKING), card]);
-        }
-    }
+    rows.insert(after_ask, note);
     rows
 }
 

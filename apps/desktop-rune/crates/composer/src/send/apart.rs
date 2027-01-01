@@ -11,8 +11,8 @@ use t3_prefs::t;
 use t3_store::{NewMessage, new_id};
 use t3_ui::{Toast, after, toast};
 
-use super::{How, blocked, launches, mode, send};
-use crate::tokens;
+use super::{How, LIMIT, blocked, launches, mode, plain, send, truncated};
+use crate::{compact, tokens};
 
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
 /// How often to look for the file before it counts as refused.
@@ -90,6 +90,41 @@ fn wait(app: &mut App, tx: &mut Tx, apart: Apart, looks: u32) {
     t3_store::send_message(app, tx, &to, message, move |app, tx, result| match result {
         Ok(()) => t3_model_picker::sent(app, &apart.to, &choice),
         Err(error) => apart.failed(app, tx, error.to_string()),
+    });
+}
+
+/// Sends words written somewhere else than in the box, such as on a tile of the overview, the way the
+/// box sends them. What is in the box stays. `failed` hears why they did not go.
+pub fn send_words(
+    app: &mut App,
+    tx: &mut Tx,
+    to: &ThreadRef,
+    words: &str,
+    failed: impl FnOnce(&mut App, &mut Tx, String) + 'static,
+) {
+    let refused = if crate::read_only(app, to) || launches(app, to) || t3_requests::waiting(app, to)
+    {
+        Some(t(app, "Open the thread to answer", &[]))
+    } else if words.encode_utf16().count() > LIMIT {
+        Some(t(app, "The message is too long", &[]))
+    } else {
+        blocked(app, to)
+    };
+    if let Some(reason) = refused {
+        return failed(app, tx, reason);
+    }
+    let choice = t3_model_picker::prepare_send(app, tx, to);
+    let compacts = !compact::manual(words) && compact::tokens(app, to, None).is_some();
+    let message = NewMessage {
+        mode: mode(app, to, false),
+        model_selection: Some(choice.model.clone()),
+        title_seed: Some(truncated(&plain(words))),
+        ..NewMessage::text(words)
+    };
+    let place = to.clone();
+    compact::send(app, tx, to, message, compacts, move |app, tx, result| match result {
+        Ok(()) => t3_model_picker::sent(app, &place, &choice),
+        Err(error) => failed(app, tx, error.to_string()),
     });
 }
 

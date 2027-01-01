@@ -12,6 +12,7 @@ use t3_store::{
 };
 
 use crate::answer::Asking;
+use crate::children::waiting_children;
 use crate::link::LinkDraft;
 
 /// A request, by the thread it is in and its own id. A subagent's request has the same key in its
@@ -159,6 +160,8 @@ pub struct Requests {
     /// Text boxes with more than they show.
     pub runs_over: HashSet<String>,
     pub voice: Option<crate::words::Voice>,
+    /// The waiting helper each thread shows, once the person went on to another one.
+    pub helper: HashMap<ThreadRef, ThreadRef>,
     followed: HashMap<ThreadRef, Followed>,
     typing: Typing,
 }
@@ -192,6 +195,12 @@ impl Requests {
                 false
             }
         }
+    }
+
+    /// An answer was given, and the next request can now be under the same pointer or key. It counts
+    /// as not seen yet.
+    pub fn rest(&mut self) {
+        self.typing = Typing::Until(Instant::now() + PAUSE);
     }
 
     fn knows(&self, thread: &ThreadRef) -> bool {
@@ -294,7 +303,8 @@ pub fn animate_news(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
 }
 
-/// Keeps the subagents that ask for approval open while the thread's card is on screen.
+/// Keeps the helpers that wait open while the thread's message box is on screen, so they can be
+/// answered from there.
 pub fn follow(app: &mut App, thread: &ThreadRef) {
     let loaded = app.get::<Store>().detail(thread).is_some_and(|detail| {
         matches!(detail.state, DetailState::Live) || !detail.rows().is_empty()
@@ -319,6 +329,7 @@ pub fn unfollow(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
     let children = state.followed.remove(thread).map(|it| it.children).unwrap_or_default();
     state.secrets.retain(|(at, _), _| at != thread);
+    state.helper.remove(thread);
     if state.link.take_if(|link| link.key.0 == *thread).is_some() {
         t3_ui::close(app, tx, crate::link::DIALOG);
     }
@@ -341,20 +352,12 @@ fn refresh(app: &mut App, thread: &ThreadRef) {
 }
 
 pub fn asking_children(app: &App, thread: &ThreadRef) -> Vec<ThreadRef> {
-    let children = app.get::<Store>().children(thread);
-    let asking = children.into_iter().filter(|child| child.wants_approval());
-    asking
-        .map(|child| ThreadRef {
-            environment: thread.environment.clone(),
-            thread: child.id.clone(),
-        })
-        .collect()
+    waiting_children(app, thread).into_iter().map(|child| child.thread).collect()
 }
 
-pub fn shell_changed(app: &mut App, environment: &str) {
-    let followed = app.get::<Requests>().followed.keys();
-    let threads: Vec<ThreadRef> =
-        followed.filter(|thread| &*thread.environment == environment).cloned().collect();
+/// A helper can be on another machine than the thread it works for, so any change counts.
+pub fn shell_changed(app: &mut App) {
+    let threads: Vec<ThreadRef> = app.get::<Requests>().followed.keys().cloned().collect();
     for thread in threads {
         refresh(app, &thread);
     }

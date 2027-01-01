@@ -51,6 +51,10 @@ struct Shape {
 }
 
 impl ButtonSize {
+    pub(crate) fn icon(self) -> f32 {
+        self.shape().icon
+    }
+
     fn shape(self) -> Shape {
         let (height, padding, size, radius, icon, gap) = match self {
             ButtonSize::Tiny => (16.0, 3.0, 10.0, 4.0, 12.0, 3.0),

@@ -5,18 +5,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::{
-    Color, Cursor, Cx, El, ScrollSpec, Span, Spring, SpringPair, Transition, Tx, col, el, row, text,
+    Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Span, Spring, SpringPair, Transition, Tx,
+    col, el, row, text,
 };
 use rune_kit::Markdown;
 use t3_composer_layer::{Action, Item as Row, Order, cap};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
 use t3_store::{Item, PendingQuestion, Question, QuestionOption, Store};
+use t3_ui::{Button, ButtonKind, ButtonSize, Toast, Tone, after, font, motion, notice, toast};
 use t3_ui::{Icon, icon};
-use t3_ui::{Toast, Tone, after, font, motion, notice, toast};
 
 use crate::answer::{Asking, Step, takes_text, value};
 use crate::approval::{problem, stop_button};
+use crate::reply::Field;
 use crate::state::{Answered, Key as RequestKey, Requests};
 use crate::{send, words};
 
@@ -30,12 +32,20 @@ const TITLE_CHARS: usize = 90;
 #[derive(Clone)]
 pub struct Ask {
     pub key: RequestKey,
-    item: Arc<Item>,
+    pub item: Arc<Item>,
+    /// On the message box of its thread, where it can be folded or stand behind another row.
+    on_box: bool,
 }
 
 impl Ask {
     fn new(thread: &ThreadRef, pending: &PendingQuestion) -> Self {
-        Self { key: (thread.clone(), pending.id.clone()), item: pending.item.clone() }
+        let key = (thread.clone(), pending.id.clone());
+        Self { key, item: pending.item.clone(), on_box: true }
+    }
+
+    /// The same, answered from somewhere else, such as the thread's row in the sidebar.
+    pub fn elsewhere(self) -> Self {
+        Self { on_box: false, ..self }
     }
 
     pub fn state<'a>(&self, app: &'a mut App) -> &'a mut Answered {
@@ -49,11 +59,11 @@ impl Ask {
 
     /// Whether it is the open row, so that what the person does is about it.
     fn is_open(&self, app: &App) -> bool {
-        t3_composer_layer::opened(app, &self.key.0) == Some(row_key(&self.key.1))
+        !self.on_box || t3_composer_layer::opened(app, &self.key.0) == Some(row_key(&self.key.1))
     }
 }
 
-fn is_answerable(app: &App, key: &RequestKey) -> bool {
+pub fn is_answerable(app: &App, key: &RequestKey) -> bool {
     let request = app.get::<Store>().detail(&key.0).and_then(|it| it.request(&key.1));
     request.is_some_and(|request| &*request.response_capability.kind != "not_resumable")
 }
@@ -62,7 +72,7 @@ fn row_key(id: &str) -> String {
     format!("questions-{id}")
 }
 
-fn pick(app: &mut App, tx: &mut Tx, ask: &Ask, index: usize) {
+pub fn pick(app: &mut App, tx: &mut Tx, ask: &Ask, index: usize) {
     if ask.is_sent(app) || !is_answerable(app, &ask.key) {
         return;
     }
@@ -295,6 +305,167 @@ fn row_of(sides: f32) -> El {
     row().w_full().px(sides)
 }
 
+/// A helper's questions for a list that names the helper itself. There is no message box, so the
+/// answer is written here.
+pub fn brief(app: &App, thread: &ThreadRef, pending: &PendingQuestion) -> Option<El> {
+    let ask = Ask::new(thread, pending).elsewhere();
+    let fresh = Answered::new(&pending.item);
+    let answered = app.get::<Requests>().answered.get(&ask.key).unwrap_or(&fresh);
+    let (questions, asking) = (answered.questions(), &answered.asking);
+    let question = asking.current(questions)?;
+    let sent = ask.is_sent(app);
+    let off = sent || !is_answerable(app, &ask.key);
+    let needs_rows = |option: &QuestionOption| {
+        let words = option.description.trim();
+        option.preview.is_some() || !words.is_empty() && words != option.label.trim()
+    };
+    let in_rows = question.multi_select || question.options.iter().any(needs_rows);
+    let choices = (!question.options.is_empty()).then(|| {
+        if in_rows {
+            return row_of(8.0).child(options(app, &ask, question, off));
+        }
+        let buttons = question.options.iter().enumerate().map(|(index, option)| {
+            let to = ask.clone();
+            let kind = if asking.is_selected(question, option) {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            };
+            Button::new(option.label.clone())
+                .key(format!("option-{index}"))
+                .kind(kind)
+                .size(ButtonSize::Sm)
+                .disabled(off)
+                .on_press(move |app, tx| pick(app, tx, &to, index))
+                .build(app)
+        });
+        row_of(16.0).gap(6.0).flex_wrap().justify_end().children(buttons)
+    });
+    let page = asking.page(questions);
+    let count = (questions.len() > 1).then(|| {
+        let args = [("at", (page + 1).into()), ("count", questions.len().into())];
+        let count = text(t(app, "{at} of {count}", &args)).font(font::SMALL);
+        count.color(app.colors.text_muted).grow(1.0)
+    });
+    let back_to = (page > 0).then(|| {
+        let to = ask.clone();
+        Button::new(t(app, "Previous", &[]))
+            .key("previous")
+            .kind(ButtonKind::GhostMuted)
+            .size(ButtonSize::Sm)
+            .disabled(sent)
+            .on_press(move |app, tx| back(app, tx, &to))
+            .build(app)
+    });
+    let dismiss = pending.dismissible.then(|| {
+        let key = ask.key.clone();
+        Button::new(t(app, "Dismiss", &[]))
+            .key("dismiss")
+            .kind(ButtonKind::GhostMuted)
+            .size(ButtonSize::Sm)
+            .disabled(off)
+            .on_press(move |app, tx| send::dismiss(app, tx, key.clone()))
+            .build(app)
+    });
+    // One press on an option of a single question is the whole answer. The rest needs a word that
+    // it is complete.
+    let free = takes_text(question);
+    let written = asking.draft(question).has_text() || words::has_files(app, &ask.key, question);
+    let goes_on = question.multi_select || questions.len() > 1 || free && written;
+    let forward = goes_on.then(|| {
+        let to = ask.clone();
+        let label = match sent {
+            true => t(app, "Submitting...", &[]),
+            false => forward_label(app, &ask),
+        };
+        Button::new(label)
+            .key("next")
+            .primary()
+            .size(ButtonSize::Sm)
+            .disabled(off || held_back(app, &ask).is_some())
+            .on_press(move |app, tx| advance(app, tx, &to))
+            .build(app)
+    });
+    let ends: Vec<El> = count.into_iter().chain(back_to).chain(dismiss).chain(forward).collect();
+    let ends = (!ends.is_empty())
+        .then(|| row_of(16.0).gap(8.0).items_center().justify_end().children(ends));
+    let view = col()
+        .key(format!("brief-{}", pending.id))
+        .role("group")
+        .w_full()
+        .gap(8.0)
+        .child(row_of(16.0).child(prose(app, &question.question, "question").shrink()))
+        .children(choices)
+        .children(free.then(|| field(app, &ask, question, off)))
+        .children(problem(app, &ask.key).map(|line| row_of(16.0).child(line)))
+        .children(ends);
+    Some(view)
+}
+
+/// Where the answer is written when there is no message box for it.
+fn field(app: &App, ask: &Ask, question: &Question, off: bool) -> El {
+    let fresh = Answered::new(&ask.item);
+    let answered = app.get::<Requests>().answered.get(&ask.key).unwrap_or(&fresh);
+    let draft = answered.asking.draft(question);
+    let placeholder = match question.options.is_empty() {
+        true => t(app, "Type your answer", &[]),
+        false => t(app, "Type your own answer", &[]),
+    };
+    let question = Arc::new(question.clone());
+    let place = words::place(&ask.key, &question);
+    let holder = Field { key: ask.key.clone(), question: question.clone() };
+    let keys = crate::pasted::row_of_keys(app, &holder);
+    let [edited, typed, pasted, shown] = std::array::from_fn(|_| (ask.clone(), question.clone()));
+    let [listed, changed, into] = std::array::from_fn(|_| place.clone());
+    let keyed = ask.clone();
+    let area = t3_ui::text_area(&draft.text, placeholder.clone(), 1, 6)
+        .placeholder(placeholder)
+        .disabled(off)
+        .on_edit(move |app: &mut App| {
+            let (ask, question) = &edited;
+            &mut ask.state(app).asking.draft_mut(question).text
+        })
+        .on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+            let (ask, question) = &pasted;
+            let hidden = crate::pasted::holds_keys(app, &ask.key.0)
+                && ask.state(app).asking.paste(question, content.text());
+            if hidden {
+                tx.animated();
+            }
+            hidden || words::paste(app, tx, &into, question, content)
+        })
+        .on_change(move |app: &mut App, tx: &mut Tx| {
+            let (ask, question) = &typed;
+            ask.state(app).asking.typed(question);
+            words::list(app, tx, &changed, question);
+        })
+        .on_key_preview(move |app: &mut App, event: &KeyEvent, tx: &mut Tx| {
+            if words::key(app, tx, &listed, event) {
+                return true;
+            }
+            let send = event.key == Key::Enter && !event.mods.shift && !event.mods.alt;
+            if send && !tx.key_repeat() && !app.get_mut::<Requests>().still_typing() {
+                advance(app, tx, &keyed);
+            }
+            send
+        });
+    let area = area.build(&app.kit).key(crate::reply::answer_key(&question)).grow(1.0);
+    let files = t3_attachments::answer_files(app, &place);
+    col()
+        .key(format!("field-{}", question.id))
+        .w_full()
+        .gap(8.0)
+        .on_mount(move |app: &mut App, tx: &mut Tx| {
+            // Speech and files that arrive later look for it.
+            let (ask, question) = &shown;
+            ask.state(app).asking.draft_mut(question);
+            tx.live_only();
+        })
+        .children(files.map(|files| row_of(16.0).key("files").child(files)))
+        .child(row_of(16.0).child(area))
+        .child(keys)
+}
+
 /// Holds the page on show. The next one comes in from the side it is on, and this one leaves by
 /// the other. The first is there with the card: its options must not slide away from a pointer on
 /// its way to them.
@@ -409,6 +580,16 @@ fn prose(app: &App, words: &str, key: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pick_away_from_the_message_box_goes_on_without_it() {
+        let mut app = App::default();
+        t3_store::register(&mut app);
+        let thread = t3_store::fixtures::fill(&mut app).asking;
+        let ask = first(&app, &thread).expect("it asks");
+        assert!(!ask.is_open(&app), "no message box shows it");
+        assert!(ask.elsewhere().is_open(&app), "the sidebar and the list of helpers do");
+    }
 
     #[test]
     fn a_question_appears_in_place_and_only_the_next_one_slides() {

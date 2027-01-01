@@ -4,10 +4,12 @@ mod answer;
 mod approval;
 mod approval_text;
 mod children;
+mod helpers;
 mod link;
 mod machines;
 pub mod pasted;
 mod question;
+mod quick;
 mod reply;
 mod risk;
 mod secret;
@@ -16,21 +18,24 @@ mod source;
 mod state;
 mod words;
 
-use std::sync::Arc;
-
-use rune::{Cx, El, Transition, Tx, col};
+use rune::{Cx, El, Tx, col};
+use t3_composer_layer::Item as Row;
 use t3_core::{App, ThreadRef};
-use t3_store::{DetailChanged, Item, ItemBody, ShellChanged, Store};
-use t3_ui::{motion, separator};
+use t3_store::{DetailChanged, ItemBody, ShellChanged, Store};
 
 use state::Requests;
 
+pub use answer::{Asking, Step, takes_text};
+pub use approval::{Choice, choices, detail as approval_detail, is_live, problem};
 pub use approval_text::spelled_out;
-pub use children::{WaitingChild, waiting_children};
+pub use children::{WaitingChild, helper_requests, waiting_children};
+pub use quick::{Asked, Quick, asked, press as press_quick};
 pub use reply::{
     Reply, is_blank, just_replied, name_folder, paste_reply, reply_button, reply_field, reply_key,
     reply_keys, replying, send_reply, takes_speech, type_reply,
 };
+pub use send::{Answer, answer};
+pub use state::waiting_items;
 pub use words::{Voice, answer_text, answering, focus_answer, lend_voice, write_answer};
 
 /// What someone typed for a request that went away before the agent got it. It belongs to the
@@ -42,18 +47,13 @@ pub struct LeftOver {
 
 pub fn register(app: &mut App) {
     app.insert(Requests::default());
-    app.on(words::accepted);
     t3_composer_layer::provide(app, rows);
-    app.on::<ShellChanged>(|app, _, changed| state::shell_changed(app, &changed.0));
+    app.on(words::accepted);
+    app.on::<ShellChanged>(|app, _, _| state::shell_changed(app));
     app.on::<DetailChanged>(|app, tx, changed| {
         state::animate_news(app, tx, &changed.0);
         state::tidy(app, tx, &changed.0);
     });
-}
-
-/// What waits for approval and what is asked, as rows on the message box.
-fn rows(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<t3_composer_layer::Item> {
-    approval::item(app, thread).into_iter().chain(question::item(app, cx, thread)).collect()
 }
 
 /// Whether the agent is stopped until the person approves or answers something in this thread. A
@@ -66,46 +66,24 @@ pub fn waiting(app: &App, thread: &ThreadRef) -> bool {
     })
 }
 
-/// Draws a secret or link request, and nothing for any other item.
-pub fn item_card(app: &App, thread: &ThreadRef, item: &Arc<Item>) -> Option<El> {
-    let content = match &item.body {
-        ItemBody::SecretRequest(request) => secret::view(app, thread, item, request),
-        ItemBody::LinkRequest(request) => link::view(app, thread, item, request),
-        _ => return None,
-    };
-    Some(content.key(format!("item-{}", item.id)))
-}
-
-/// Secrets and links the agent asks for, as the top of the composer's box, which they open by their
-/// own height. It also follows the requests of the thread while it is on screen.
-pub fn docked(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
-    let cards = app.get::<Store>().detail(thread).map(state::waiting_items).unwrap_or_default();
-    let cards = cards.iter().filter_map(|item| item_card(app, thread, item));
-    let cards: Vec<El> =
-        cards.map(|card| col().w_full().child(card).child(separator(app))).collect();
-    let open = !cards.is_empty();
-    let room = room(cx);
-    let content = open.then(|| {
-        let list = col().key("sections").w_full().max_h(room).scroll(rune::ScrollSpec::default());
-        col()
-            .key("docked")
-            .w_full()
-            .child(list.child(col().w_full().children(cards)))
-            .transition(Transition::opacity())
+/// The rows on the message box for what waits for the person: approvals, questions, secrets,
+/// machines to link, and the thread's helpers.
+fn rows(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<Row> {
+    let detail = app.get::<Store>().detail(thread);
+    let items = detail.map(state::waiting_items).unwrap_or_default();
+    let others = items.iter().filter_map(|item| match &item.body {
+        ItemBody::SecretRequest(request) => Some(secret::row_of(app, thread, item, request)),
+        ItemBody::LinkRequest(request) => Some(link::row_of(app, thread, item, request)),
+        _ => None,
     });
-    let key = format!("requests-room-{}-{}", thread.environment, thread.thread);
-    let content = motion::opening(app, cx, key, open, content);
-    holder(cx, thread).child(content)
+    let asked = question::item(app, cx, thread);
+    let asks = approval::item(app, thread).into_iter().chain(asked);
+    asks.chain(others).chain(helpers::row_of(app, thread)).collect()
 }
 
-/// How tall the list gets before it scrolls. In a low window the buttons under a request matter
-/// more than the messages above it, so there it may take almost all of the height.
-fn room(cx: &Cx<App>) -> f32 {
-    let height = cx.window_height();
-    (height * 0.75).max((height - 88.0).min(480.0)).max(220.0)
-}
-
-fn holder(cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+/// Follows the requests of a thread and of its helpers while its message box is on screen. It has
+/// nothing to show.
+pub fn follow(cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     // Rune would hand the focus of a field that goes away to its neighbour, such as Approve, and the
     // next Return would press it.
     cx.no_focus_rescue();

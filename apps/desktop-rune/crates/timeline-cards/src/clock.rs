@@ -63,6 +63,36 @@ fn short(app: &App, seconds: i64) -> String {
     }
 }
 
+/// How long until a time, such as `2h 11m` or `3d 4h`, counting down once a minute.
+pub(crate) fn left(app: &App, at: i64) -> String {
+    const MINUTE: i64 = 60_000;
+    let left = (at - now_ms()).max(0);
+    // Just after the minute is over, and at the time itself, when the words around it change.
+    redraw_at(app, at - (left - 1).max(0) / MINUTE * MINUTE + 20);
+    let minutes = (left + MINUTE - 1) / MINUTE;
+    match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        (0, 0, minutes) => {
+            t_in(app, "elapsed time, minutes", "{minutes}m", &[("minutes", minutes.into())])
+        }
+        (0, hours, minutes) => {
+            t(app, "{hours}h {minutes}m", &[("hours", hours.into()), ("minutes", minutes.into())])
+        }
+        (days, hours, _) => {
+            t(app, "{days}d {hours}h", &[("days", days.into()), ("hours", hours.into())])
+        }
+    }
+}
+
+/// Whole seconds until a time, counting down. None once it has come.
+pub(crate) fn seconds_to(app: &App, at: i64) -> Option<i64> {
+    let left = at - now_ms();
+    if left <= 0 {
+        return None;
+    }
+    redraw_at(app, at - (left - 1) / 1000 * 1000 + 20);
+    Some((left + 999) / 1000)
+}
+
 /// Draws the window again at a time, unless an earlier redraw is already due.
 pub(crate) fn redraw_at(app: &App, at: i64) {
     let (now, due) = (now_ms(), &app.get::<Cards>().redraw_at);

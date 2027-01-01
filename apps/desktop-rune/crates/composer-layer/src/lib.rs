@@ -26,6 +26,8 @@ pub enum Order {
     Runs,
     /// Good to know.
     Notes,
+    /// Put aside by the person. Always last.
+    Aside,
 }
 
 type Press = Rc<dyn Fn(&mut App, &mut Tx)>;
@@ -59,6 +61,7 @@ pub struct Action {
     main: bool,
     disabled: Option<String>,
     off: bool,
+    when_open: bool,
     number: Number,
     warning: Option<String>,
     in_menu: bool,
@@ -72,6 +75,7 @@ impl Action {
             main: false,
             disabled: None,
             off: false,
+            when_open: false,
             number: Number::Next,
             warning: None,
             in_menu: false,
@@ -120,6 +124,13 @@ impl Action {
 
     pub fn disabled_because(mut self, why: Option<String>) -> Self {
         self.disabled = why;
+        self
+    }
+
+    /// Hidden while the row is folded, for an answer nobody should give before they can read what it
+    /// is about.
+    pub fn when_open(mut self) -> Self {
+        self.when_open = true;
         self
     }
 }
@@ -273,6 +284,8 @@ pub type Provide = fn(&App, &mut Cx<App>, &ThreadRef) -> Vec<Item>;
 struct Place {
     /// Chosen by the person, or kept from before something more pressing came while they typed.
     open: Option<String>,
+    /// The person opened it just now.
+    chosen: bool,
     shows_all: bool,
     folded: bool,
     /// Folded by itself, as someone was typing. It opens once their message is gone and they pause.
@@ -309,8 +322,15 @@ pub fn provide(app: &mut App, provide: Provide) {
 pub fn open(app: &mut App, thread: &ThreadRef, key: &str) {
     let layer = app.get_mut::<Layer>();
     let place = layer.places.get_mut().entry(thread.clone()).or_default();
-    let top = place.top.take();
-    *place = Place { open: Some(key.to_owned()), top, drawn: true, ..Place::default() };
+    *place = Place { open: Some(key.to_owned()), chosen: true, drawn: true, ..Place::default() };
+}
+
+/// Ends [`open`]: what is most pressing opens again.
+pub fn let_go(app: &mut App, thread: &ThreadRef, key: &str) {
+    let places = app.get_mut::<Layer>().places.get_mut();
+    if let Some(place) = places.get_mut(thread).filter(|it| it.open.as_deref() == Some(key)) {
+        *place = Place { drawn: true, ..Place::default() };
+    }
 }
 
 /// The key of the row that is open now, for a message box that answers it.
@@ -411,12 +431,17 @@ pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, hands: Hands) -> Op
 }
 
 /// Which row is open: the one in use while it is there, unless something that waits for the person
-/// came. That stays closed while they write, or folded where it would take the box from them.
+/// or stops their next message came. That stays closed while they write, or folded where it would
+/// take the box from them.
 fn choose(items: &[Item], place: &mut Place, hands: Hands) -> usize {
     let top = &items[0];
     let kept = place.open.as_ref().and_then(|open| items.iter().position(|it| it.key == *open));
+    if std::mem::take(&mut place.chosen) {
+        // Only something newer takes the place of what they opened.
+        place.top = Some(top.key.clone());
+    }
     let presses_in = kept.is_some_and(|kept| {
-        top.order == Order::Asks
+        top.order <= Order::Stops
             && top.order < items[kept].order
             && place.top.as_ref() != Some(&top.key)
             && (top.writes || !hands.has_words)
@@ -506,12 +531,13 @@ enum State {
     Closed,
 }
 
-fn line(app: &App, thread: &ThreadRef, item: Item, state: State) -> El {
+fn line(app: &App, thread: &ThreadRef, mut item: Item, state: State) -> El {
     /// Less than this for the words, and the buttons go under them.
     const WORDS: f32 = 200.0;
     let c = &app.colors;
     let is_open = matches!(state, State::Open { .. });
     let caps = state == State::Open { caps: true };
+    item.actions.retain(|action| is_open || !action.when_open);
     let numbers = numbers(&item.actions);
     let shown = match is_open {
         true => 3,
@@ -558,7 +584,9 @@ fn line(app: &App, thread: &ThreadRef, item: Item, state: State) -> El {
     let ink = if is_open { c.text } else { c.text_muted };
     let title = text(item.title).font(font::ROW_MEDIUM).color(ink);
     let title = if is_open { title.wrap() } else { title.max_lines(1) };
-    let detail = text(detail.unwrap_or_default()).font(font::ROW).color(c.text_muted);
+    let detail = detail.unwrap_or_default();
+    let detail = text(detail.clone()).help_when_truncated(detail);
+    let detail = detail.font(font::ROW).color(c.text_muted);
     let steps = item.steps.filter(|steps| steps.count > 1).map(|it| steps(app, &item.key, it));
     let words = row()
         .grow(1.0)
@@ -705,6 +733,8 @@ fn button(
         Some(number) => button.trail_el(cap(app, number, action.main)).build(app),
         None => button.build(app),
     }
+    // The cursor stays in the text.
+    .preserve_focus_on_press(true)
 }
 
 /// The number key that presses something.
@@ -746,6 +776,17 @@ mod tests {
     fn what_waits_for_the_person_opens_unless_they_type() {
         let items = [item("sign in", Order::Asks), item("goal", Order::Notes)];
         let mut place = Place { open: Some("goal".into()), ..Place::default() };
+        assert_eq!(choose(&items, &mut place, WRITTEN), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 0);
+    }
+
+    #[test]
+    fn a_row_the_person_opened_gives_way_only_to_something_newer() {
+        let mut place = Place { open: Some("goal".into()), chosen: true, ..Place::default() };
+        let items = [item("move", Order::Stops), item("goal", Order::Runs)];
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
+        let items = [item("offline", Order::Stops), item("goal", Order::Runs)];
         assert_eq!(choose(&items, &mut place, WRITTEN), 1);
         assert_eq!(choose(&items, &mut place, IDLE), 0);
     }

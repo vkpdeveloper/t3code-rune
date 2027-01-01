@@ -5,28 +5,29 @@ use std::time::{Duration, Instant};
 
 use rune::{El, Tx, col, row, text};
 use t3_composer_layer::{Action, Item as Row, Order};
-use t3_core::{App, Route, ThreadRef, intent};
+use t3_core::{App, ThreadRef};
 use t3_prefs::{t, t_in};
 use t3_store::{
     ApprovalOption, ApprovalRequest, Decision, ItemBody, PendingRequestItem, PushHooks,
     RequestKind, Store, interrupt, quiet,
 };
-use t3_ui::{Button, Icon, Tone, font, notice};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, MenuItem, Placement, Tone, font, menu, notice};
 
 use crate::state::{self, Requests};
-use crate::{approval_text, risk, send};
+use crate::{approval_text, helpers, risk, send};
 
-const VERB: &str = "verb, response to an approval request";
+pub const VERB: &str = "verb, response to an approval request";
 /// The second click of a double click must not allow the request that takes this one's place.
 const GUARD: Duration = Duration::from_millis(600);
 
-struct Choice {
-    decision: Decision,
-    label: String,
-    warning: Option<String>,
+pub struct Choice {
+    pub decision: Decision,
+    pub label: String,
+    pub warning: Option<String>,
 }
 
-fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
+/// Every decision the provider offers on a request.
+pub fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
     let offered = |option: &ApprovalOption| {
         let decision = Decision::parse(&option.decision);
         let label = if option.scope.as_deref() == Some("project") {
@@ -49,6 +50,11 @@ fn choices(app: &App, request: &ApprovalRequest) -> Vec<Choice> {
     ]
 }
 
+/// Whether an answer can still reach the agent that asks.
+pub fn is_live(pending: &PendingRequestItem) -> bool {
+    &*pending.request.response_capability.kind == "live"
+}
+
 /// An approval, and the thread that answers it: the open one, or a subagent of it.
 pub struct Ask {
     pub thread: ThreadRef,
@@ -67,7 +73,7 @@ impl Ask {
     }
 
     fn is_live(&self) -> bool {
-        &*self.pending.request.response_capability.kind == "live"
+        is_live(&self.pending)
     }
 
     /// Whether the message box can say what to do instead. A subagent's own thread has its box.
@@ -104,7 +110,7 @@ pub fn row_key(asks: &[Ask]) -> Option<String> {
     asks.first().map(|ask| format!("approval-{}", ask.pending.id))
 }
 
-fn title(app: &App, request: &ApprovalRequest) -> String {
+pub fn title(app: &App, request: &ApprovalRequest) -> String {
     let words = match request.request_kind {
         _ if request.push_hooks.is_some() => "Run this repository's push hooks?",
         RequestKind::FileRead => "Read this file?",
@@ -130,7 +136,7 @@ fn override_words(app: &App, why: &str) -> String {
     t(app, words, &[])
 }
 
-fn body(pending: &PendingRequestItem) -> Option<&ApprovalRequest> {
+pub fn body(pending: &PendingRequestItem) -> Option<&ApprovalRequest> {
     match &pending.item.body {
         ItemBody::ApprovalRequest(request) => Some(request),
         _ => None,
@@ -166,7 +172,7 @@ pub fn item(app: &App, thread: &ThreadRef) -> Option<Row> {
         .folds(folded)
         .writes(ask.takes_words(app))
         .steps(at, asks.len())
-        .body(details(app, ask, request));
+        .body(details(app, thread, ask, request));
     let step = |to: usize| {
         let (thread, to) = (thread.clone(), asks[to].pending.id.clone());
         move |app: &mut App, _: &mut Tx| {
@@ -222,7 +228,8 @@ fn actions(app: &App, ask: &Ask, request: &ApprovalRequest, risky: bool) -> Vec<
     choices.into_iter().map(make).collect()
 }
 
-fn decide(app: &mut App, tx: &mut Tx, key: &state::Key, decision: Decision) {
+/// What a button of an approval does, wherever it stands.
+pub fn decide(app: &mut App, tx: &mut Tx, key: &state::Key, decision: Decision) {
     let allows = !matches!(decision, Decision::Decline | Decision::Cancel);
     let state = app.get_mut::<Requests>();
     if allows && state.decided.is_some_and(|before| before.elapsed() < GUARD) {
@@ -239,14 +246,14 @@ fn decide(app: &mut App, tx: &mut Tx, key: &state::Key, decision: Decision) {
 }
 
 /// What it wants in full, and what else there is to know before deciding.
-fn details(app: &App, ask: &Ask, request: &ApprovalRequest) -> El {
+fn details(app: &App, thread: &ThreadRef, ask: &Ask, request: &ApprovalRequest) -> El {
     let c = &app.colors;
     let quiet = |words: String| text(words).font(font::ROW).color(c.text_muted).wrap();
     let from = ask.from.as_ref().map(|name| {
-        let to = ask.thread.clone();
+        let (owner, to) = (thread.clone(), ask.thread.clone());
         let words = t!(app, "Asked by {title}", title = name.as_str());
         row().w_full().child(t3_ui::text_button(app, "open", words, move |app, tx| {
-            app.emit(tx, intent::Navigate(Route::Thread(to.clone())));
+            helpers::open(app, tx, &owner, &to);
         }))
     });
     let reason = request.reason.as_deref().map(str::trim).filter(|words| !words.is_empty());
@@ -295,7 +302,8 @@ pub fn stop_button(app: &App, thread: &ThreadRef) -> Option<Button> {
     Some(button.on_press(move |app, tx| interrupt(app, tx, &thread, Some(&run), quiet)))
 }
 
-fn detail(app: &App, id: &str, request: &ApprovalRequest) -> El {
+/// What a request asks to do, word for word.
+pub fn detail(app: &App, id: &str, request: &ApprovalRequest) -> El {
     let c = &app.colors;
     let frame = col().w_full().gap(6.0).px(12.0).py(10.0).radius(8.0).fill(c.text.alpha(0.05));
     if let Some(hooks) = &request.push_hooks {
@@ -336,4 +344,93 @@ fn push_hooks(app: &App, frame: El, hooks: &PushHooks) -> El {
                 .iter()
                 .map(|hook| line(configured.clone(), &hook.command, Some(&hook.name))),
         )
+}
+
+/// The decisions as buttons, for where there is no message box.
+fn buttons(
+    app: &App,
+    thread: &ThreadRef,
+    pending: &PendingRequestItem,
+    request: &ApprovalRequest,
+) -> El {
+    let key = (thread.clone(), pending.id.clone());
+    let off = app.get::<Requests>().outbox.contains(&key) || !is_live(pending);
+    let answer = |decision: Decision| {
+        let key = key.clone();
+        move |app: &mut App, tx: &mut Tx| decide(app, tx, &key, decision)
+    };
+    // As on the message box, a risky one has Decline where Approve would stand.
+    let best = if risk::is_risky(request) { Decision::Decline } else { Decision::Accept };
+    let (mut main, mut more) = (Vec::new(), Vec::new());
+    for choice in choices(app, request) {
+        match choice.decision {
+            Decision::Decline | Decision::Accept => main.push(choice),
+            _ => more.push(choice),
+        }
+    }
+    main.sort_by_key(|choice| choice.decision == best);
+    let rest = (!more.is_empty()).then(|| {
+        let label = t(app, "More approval options", &[]);
+        let trigger = Button::icon(Icon::Ellipsis, label).key("more").ghost().size(ButtonSize::Sm);
+        let items = more.into_iter().map(|choice| {
+            let mut item = MenuItem::new(choice.label)
+                .key(choice.decision.as_str())
+                .on_select(answer(choice.decision));
+            if let Some(warning) = choice.warning {
+                item = item.icon(Icon::TriangleAlert).detail(warning);
+            }
+            item
+        });
+        menu(app, &format!("more-brief-{}", pending.id), trigger.disabled(off).build(app), |menu| {
+            menu.items(items).placement(Placement::TopEnd)
+        })
+    });
+    let main = main.into_iter().map(|choice| {
+        let is_best = choice.decision == best;
+        let kind = if is_best { ButtonKind::Primary } else { ButtonKind::Secondary };
+        let mut button = Button::new(choice.label)
+            .key(choice.decision.as_str())
+            .kind(kind)
+            .size(ButtonSize::Sm)
+            .disabled(off)
+            .on_press(answer(choice.decision));
+        if let Some(warning) = choice.warning {
+            button = button.lead(Icon::TriangleAlert).tooltip(warning);
+        }
+        button.build(app)
+    });
+    row().gap(8.0).items_center().children(rest).children(main)
+}
+
+/// What a helper wants to do and the decisions on it, for a list that names the helper itself.
+pub fn brief(app: &App, thread: &ThreadRef, pending: &PendingRequestItem) -> Option<El> {
+    let request = body(pending)?;
+    let c = &app.colors;
+    let reason = request.reason.as_deref().map(str::trim).filter(|words| !words.is_empty());
+    let gone = (!is_live(pending)).then(|| {
+        let words = "Provider process is gone. Interrupt or restart the child thread to respond.";
+        notice(app, Tone::Warning, t(app, words, &[]), None)
+    });
+    let why = request
+        .full_access_override
+        .as_deref()
+        .map(|why| text(override_words(app, why)).font(font::SMALL).color(c.text_muted).wrap());
+    let label = title(app, request);
+    let view =
+        col()
+            .key(format!("brief-{}", pending.id))
+            .role("group")
+            .label(label)
+            .w_full()
+            .px(16.0)
+            .gap(8.0)
+            .children(reason.map(|words| {
+                text(words).font(font::ROW).color(c.text_muted).wrap().selectable(true)
+            }))
+            .child(detail(app, &format!("brief-{}", pending.id), request))
+            .children(gone)
+            .children(why)
+            .children(problem(app, &(thread.clone(), pending.id.clone())))
+            .child(buttons(app, thread, pending, request).self_end());
+    Some(view)
 }

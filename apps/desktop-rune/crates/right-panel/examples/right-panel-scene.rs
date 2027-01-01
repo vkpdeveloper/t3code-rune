@@ -184,7 +184,7 @@ mod tests {
         let asking = ThreadRef { thread: "asking".into(), ..long.clone() };
         let (main, side) = match pane {
             ChatPane::Main => (long, asking.clone()),
-            ChatPane::Side => (asking.clone(), long),
+            _ => (asking.clone(), long),
         };
         rt.state.route = Route::Thread(main.clone());
         let client = t3_rpc::Client::connect(&standin::serve(), |_| {}).unwrap();

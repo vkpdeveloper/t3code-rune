@@ -1,22 +1,19 @@
 //! Requests in their states: `SCENE=secret cargo run -p t3-requests --example requests-scene -- --snap a.png`.
-//! Scenes are `asking`, `secret` and `link`, plus `hooks`, `file`, `preview`, `key` and `child`,
-//! which run against a stand-in server in this process. It prints non-secret requests, and refuses it
-//! when `FAIL` is set. `LATE` holds the request back for 1.5 s. Those need `--realtime`.
+//! Scenes are `asking`, plus `secret`, `login`, `link`, `hooks`, `file`, `preview`, `key` and
+//! `child`, which run against a stand-in server in this process. It prints non-secret requests, and
+//! refuses them when `FAIL` is set. `LATE` holds the request back for 1.5 s. Those need `--realtime`.
 
 use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 
 use rune::{Cx, El, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use t3_core::intent::Connected;
 use t3_core::{App, Environment, ThreadRef};
-use t3_store::Item;
 use tungstenite::{Message, WebSocket};
 
 struct Scene {
     thread: ThreadRef,
-    items: Vec<Arc<Item>>,
     message: TextEdit,
 }
 
@@ -31,50 +28,9 @@ fn setup(app: &mut App) {
     t3_requests::register(app);
     let shown = t3_store::fixtures::fill(app);
     let scene = std::env::var("SCENE").unwrap_or_default();
-    if ["hooks", "file", "preview", "key", "child"].contains(&scene.as_str()) {
-        let thread = connect(app, scene);
-        app.insert(Scene { thread, items: Vec::new(), message: TextEdit::default() });
-        return;
-    }
-    let items = match scene.as_str() {
-        "secret" => vec![
-            json!({
-                "id": "s1", "type": "secret_request", "label": "STRIPE_API_KEY",
-                "reason": "The billing tests call Stripe's test mode, which needs a restricted key.",
-                "url": "https://dashboard.stripe.com/test/apikeys", "fields": [],
-                "secretStatus": "pending",
-            }),
-            json!({
-                "id": "s2", "type": "secret_request", "label": "Database login", "delivery": "file",
-                "reason": "The export runs against the reporting replica.", "secretStatus": "pending",
-                "fields": [
-                    { "name": "user", "label": "User", "secret": false, "placeholder": "readonly" },
-                    { "name": "password", "label": "Password" },
-                    { "name": "ca", "label": "Certificate", "optional": true },
-                ],
-            }),
-        ],
-        "link" => vec![
-            json!({
-                "id": "l1", "type": "link_request", "linkStatus": "pending", "hint": "studio",
-                "reason": "The iOS build has to run on a Mac, and this machine runs Linux.",
-            }),
-            json!({
-                "id": "l2", "type": "link_request", "linkStatus": "pending",
-                "url": "https://studio.tail1234.ts.net/pair", "requestedAccess": "auto",
-                "reason": "The build cache lives there.",
-            }),
-        ],
-        _ => Vec::new(),
-    };
-    let items = items.into_iter().filter_map(item).collect();
-    app.insert(Scene { thread: shown.asking, items, message: TextEdit::default() });
-}
-
-fn item(mut fields: Value) -> Option<Arc<Item>> {
-    fields["threadId"] = "asking".into();
-    fields["status"] = "waiting".into();
-    Item::from_wire(fields).map(Arc::new)
+    let served = ["secret", "login", "link", "hooks", "file", "preview", "key", "child"];
+    let thread = if served.contains(&scene.as_str()) { connect(app, scene) } else { shown.asking };
+    app.insert(Scene { thread, message: TextEdit::default() });
 }
 
 /// Stands where the composer would be. An open request writes in it.
@@ -92,22 +48,14 @@ fn composer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
             .build(&app.kit)
             .key("composer")
     };
-    let requests = t3_requests::docked(app, cx, thread);
+    let requests = t3_requests::follow(cx, thread);
     t3_ui::card(app).children(layer).child(requests).child(reply.unwrap_or_else(message))
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
     let scene = app.get::<Scene>();
     let column = col().w_full().max_w(720.0).gap(16.0);
-    let content = if scene.items.is_empty() {
-        column.child(composer(app, cx, &scene.thread))
-    } else {
-        let cards = scene.items.iter().filter_map(|item| {
-            let card = t3_requests::item_card(app, &scene.thread, item)?;
-            Some(t3_ui::card(app).child(card))
-        });
-        column.children(cards.collect::<Vec<_>>())
-    };
+    let content = column.child(composer(app, cx, &scene.thread));
     col().w_full().h_full().padding(16.0).items_center().child(el().grow(1.0)).child(content)
 }
 
@@ -246,15 +194,30 @@ fn projection(thread: &str, scene: &str, answered: bool) -> Value {
                 { "id": "q2", "header": "Name", "question": "What should the file be called?", "options": [] },
             ],
         }),
-        ("parent", "key") => json!({
+        ("parent", "key" | "secret") => json!({
             "label": "STRIPE_API_KEY", "reason": "The billing tests need a restricted key.",
-            "fields": [], "secretStatus": "pending",
+            "url": "https://dashboard.stripe.com/test/apikeys", "fields": [],
+            "secretStatus": "pending",
+        }),
+        ("parent", "login") => json!({
+            "label": "Database login", "delivery": "file", "secretStatus": "pending",
+            "reason": "The export runs against the reporting replica.",
+            "fields": [
+                { "name": "user", "label": "User", "secret": false, "placeholder": "readonly" },
+                { "name": "password", "label": "Password" },
+                { "name": "ca", "label": "Certificate", "optional": true },
+            ],
+        }),
+        ("parent", "link") => json!({
+            "linkStatus": "pending", "url": "https://studio.tail1234.ts.net/pair",
+            "requestedAccess": "auto", "reason": "The build cache lives there.",
         }),
         _ => Value::Null,
     };
     let (item, kind) = match scene {
         "preview" => ("user_input_request", "user_input"),
-        "key" => ("secret_request", ""),
+        "key" | "secret" | "login" => ("secret_request", ""),
+        "link" => ("link_request", ""),
         _ => ("approval_request", "command"),
     };
     let mut items = Vec::new();

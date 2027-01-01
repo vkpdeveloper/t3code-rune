@@ -363,9 +363,9 @@ fn instead_field(app: &App, thread: &ThreadRef, key: &RequestKey, style: TextSty
 
 /// An answer, as the holder of pasted keys.
 #[derive(Clone)]
-struct Field {
-    key: RequestKey,
-    question: Arc<Question>,
+pub(crate) struct Field {
+    pub key: RequestKey,
+    pub question: Arc<Question>,
 }
 
 impl crate::pasted::Target for Field {

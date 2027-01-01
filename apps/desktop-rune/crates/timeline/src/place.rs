@@ -11,7 +11,8 @@ use t3_core::{App, ChatPane, Route, Split, ThreadRef};
 use t3_prefs::client;
 use t3_store::{DetailState, Store};
 
-use crate::derive::{Key, Row};
+use crate::catch_up::{self, Return};
+use crate::derive::{Key, Row, RowKind};
 use crate::state::{Goal, Laid, Place, Timeline, Turn, laid, row_key, rows_key, viewport_key};
 
 /// Space above a message that a jump puts at the top.
@@ -34,10 +35,17 @@ pub fn go_to(app: &mut App, tx: &mut Tx, route: &Route) {
     }
     let previous = timeline.open.take();
     // The other half of a split view stays when only the page's own thread changes.
-    let side = ChatPane::Side.thread(app).filter(|side| Split::thread(app) != Some(*side));
-    if let Some(side) = side.cloned() {
-        remember(app, tx, ChatPane::Side, &side);
-        crate::close_side(app, &side);
+    let in_panes = app.try_get::<Split>().is_some_and(|split| split.in_panes);
+    for pane in ChatPane::SIDES {
+        // It becomes the page's own, where it is now.
+        if let Some(next) = next.clone().filter(|it| in_panes && pane.thread(app) == Some(it)) {
+            remember(app, tx, pane, &next);
+        }
+        let side = pane.thread(app).filter(|side| !Split::holds(app, side));
+        if let Some(side) = side.cloned() {
+            remember(app, tx, pane, &side);
+            crate::close_side(app, &side);
+        }
     }
     if let Some(thread) = previous {
         remember(app, tx, ChatPane::Main, &thread);
@@ -57,7 +65,9 @@ pub fn open(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: ThreadRef) {
     let sending = app.get::<Store>().sending(&thread).any(|message| !message.queued);
     // The main one remembers for both, so a thread keeps its place when it changes sides.
     let memory = ChatPane::Main.get::<Timeline>(app).memories.get(&thread).cloned();
+    let visited = app.get::<Store>().thread(&thread).and_then(|thread| thread.visited_before);
     let timeline = pane.get_mut::<Timeline>(app);
+    timeline.visited_before = visited;
     timeline.memories.extend(memory.map(|memory| (thread.clone(), memory)));
     timeline.forget_rows();
     timeline.goal = (!sending).then_some(Goal::Return);
@@ -66,7 +76,8 @@ pub fn open(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: ThreadRef) {
 }
 
 /// Reads the place off the list on screen, which is still that of `thread`.
-fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
+pub(crate) fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
+    catch_up::leave(app, pane, thread);
     let timeline = pane.get_mut::<Timeline>(app);
     // A thread left before it could go back to its place keeps the place it had.
     if timeline.goal.take().is_some() || timeline.last().is_none() {
@@ -85,10 +96,14 @@ fn remember(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
         };
         let timeline = ChatPane::Main.get_mut::<Timeline>(app);
         timeline.memory(&thread).place = Some(Place::Row { key, offset });
+        let memory = timeline.memory(&thread).clone();
         // It came straight from the other side, before its place there was known.
-        if timeline.open.as_ref() == Some(&thread) {
+        let shows = |pane: &ChatPane| pane.get::<Timeline>(app).open.as_ref() == Some(&thread);
+        if let Some(now) = ChatPane::ALL.into_iter().filter(|it| *it != pane).find(shows) {
+            let timeline = now.get_mut::<Timeline>(app);
+            timeline.memories.insert(thread.clone(), memory);
             timeline.goal = Some(Goal::Return);
-            refresh(app, tx, ChatPane::Main);
+            refresh(app, tx, now);
         }
     });
 }
@@ -99,8 +114,10 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
     if pane == ChatPane::Main {
         crate::reader::refresh(app, tx, &thread);
     }
+    catch_up::answered(app, pane, &thread);
     let before = pane.get::<Timeline>(app).last();
     let Some(after) = laid(app, &thread) else { return };
+    let is_same = before.as_ref().is_some_and(|before| Rc::ptr_eq(before, &after));
     // A pending first send can be on screen before the thread itself exists.
     let Some(detail) = app.get::<Store>().timeline(&thread) else { return };
     let cached = detail.is_loaded() && !matches!(detail.state, DetailState::Live);
@@ -123,6 +140,12 @@ pub fn refresh(app: &mut App, tx: &mut Tx, pane: ChatPane) {
         }
     }
     seek(app, tx, &thread, &after);
+    if !cached && std::mem::take(&mut pane.get_mut::<Timeline>(app).opened_saved) {
+        return_to_line(app, tx, &thread, &after);
+    }
+    if !is_same {
+        catch_up::count(pane.get_mut::<Timeline>(app), &after);
+    }
     if pane.get::<Timeline>(app).near_top {
         // A short page can leave the top in sight, which the list does not report again.
         t3_ui::after(app, Duration::from_millis(80), move |app, _| load_older_if_near(app, pane));
@@ -191,9 +214,10 @@ pub fn load_older_if_near(app: &mut App, pane: ChatPane) {
 
 pub fn jump_to_end(app: &mut App, tx: &mut Tx, pane: ChatPane) {
     let timeline = pane.get_mut::<Timeline>(app);
-    if let Some(thread) = &timeline.open {
+    if let Some(thread) = timeline.open.clone() {
         timeline.goal = None;
-        tx.scroll_to_bottom(viewport_key(thread));
+        tx.scroll_to_bottom(viewport_key(&thread));
+        catch_up::step_away(app, pane, &thread);
     }
 }
 
@@ -209,8 +233,22 @@ pub fn reveal(
     timeline.goal = Some(Goal::Item(Arc::clone(item)));
     timeline.citation = citation;
     timeline.passage = None;
+    catch_up::step_away(app, pane, thread);
     if let Some(laid) = laid(app, thread) {
         seek(app, tx, thread, &laid);
+    }
+}
+
+/// Marks one step, also within the group that holds it, instead of the whole row.
+pub fn point_out(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: &str) {
+    let Some(laid) = laid(app, thread) else { return };
+    let group = laid.rows.iter().find_map(|row| match &row.kind {
+        RowKind::Group { items, .. } if row.shows(item) => items.first(),
+        _ => None,
+    });
+    if group.is_some() {
+        ChatPane::of(app, thread).get_mut::<Timeline>(app).marked = None;
+        t3_timeline_work::point_out(app, tx, thread, item, group);
     }
 }
 
@@ -231,7 +269,16 @@ fn seek(app: &mut App, tx: &mut Tx, thread: &ThreadRef, laid: &Laid) {
 fn go_back(app: &mut App, tx: &mut Tx, thread: &ThreadRef, laid: &Laid) {
     let pane = ChatPane::of(app, thread);
     let viewport = viewport_key(thread);
-    match pane.get_mut::<Timeline>(app).memory(thread).place.clone() {
+    let live = |detail: &t3_store::ThreadDetail| matches!(detail.state, DetailState::Live);
+    let is_live = app.get::<Store>().detail(thread).is_some_and(live);
+    pane.get_mut::<Timeline>(app).opened_saved = !is_live;
+    if return_to_line(app, tx, thread, laid) {
+        return;
+    }
+    let place = pane.get_mut::<Timeline>(app).memory(thread).place.clone();
+    // The line can have moved the rows.
+    let Some(laid) = crate::state::laid(app, thread) else { return };
+    match place {
         Some(Place::End) => {}
         Some(Place::Row { key, offset }) => {
             let row = key.strip_prefix("row:").filter(|row| laid.find(row).is_some());
@@ -252,6 +299,27 @@ fn go_back(app: &mut App, tx: &mut Tx, thread: &ThreadRef, laid: &Laid) {
             }
         }
     }
+}
+
+/// Goes to the line where the person stopped reading, if the thread moved on since. Returns
+/// whether that is where it goes.
+fn return_to_line(app: &mut App, tx: &mut Tx, thread: &ThreadRef, laid: &Laid) -> bool {
+    let pane = ChatPane::of(app, thread);
+    let found = catch_up::come_back(app, thread, laid);
+    let has_place = pane.get_mut::<Timeline>(app).memory(thread).place.is_some();
+    // Without a place from before, the setting says where a thread opens, line or not.
+    if !has_place && client::settings(app).open_threads_at_last_user_message {
+        return false;
+    }
+    match found {
+        Return::Nothing => return false,
+        Return::Older => {
+            pane.get_mut::<Timeline>(app).goal = Some(Goal::Return);
+            t3_store::load_older(app, thread);
+        }
+        Return::Line => catch_up::back(app, tx, pane, thread),
+    }
+    true
 }
 
 fn seek_item(app: &mut App, tx: &mut Tx, thread: &ThreadRef, item: Arc<str>) {
@@ -444,6 +512,7 @@ pub fn jump_to_turn(app: &mut App, tx: &mut Tx, pane: ChatPane, turn: usize) {
     let Some(thread) = pane.get::<Timeline>(app).open.as_ref().cloned() else { return };
     let Some(laid) = laid(app, &thread) else { return };
     if let Some(turn) = laid.turns.get(turn) {
+        catch_up::step_away(app, pane, &thread);
         tx.release_stick_bottom(viewport_key(&thread));
         tx.scroll_key_to(row_key(pane, &laid.rows[turn.row].key), JUMP_GAP);
     }

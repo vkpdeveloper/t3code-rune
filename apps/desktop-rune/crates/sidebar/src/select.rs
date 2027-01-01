@@ -50,7 +50,7 @@ pub fn toggle(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         selection.threads.insert(thread.clone());
     }
     selection.anchor = Some(thread.clone());
-    tx.focus(state::LIST, false);
+    tx.focus(crate::pager::here(app), false);
 }
 
 pub fn extend(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
@@ -67,7 +67,7 @@ pub fn extend(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     let selection = &mut app.get_mut::<Sidebar>().selection;
     selection.threads = range.collect();
     selection.anchor = Some(anchor);
-    tx.focus(state::LIST, false);
+    tx.focus(crate::pager::here(app), false);
 }
 
 /// Returns whether anything was selected.

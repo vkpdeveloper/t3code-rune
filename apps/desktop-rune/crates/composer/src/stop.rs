@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{El, Tx, col, row, text};
+use rune::Tx;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t};
 use t3_store::{DetailChanged, Id, ItemBody, ShellChanged, Status, Store, Thread, ThreadDetail};
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, after, font, icon, toast};
+use t3_ui::{Icon, Toast, Tone, after, toast};
 
 use crate::Composer;
 
@@ -61,7 +62,7 @@ pub fn stop_background(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: &str
     interrupt(app, tx, thread, Some(run));
 }
 
-pub(crate) fn stop(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+pub fn stop(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     interrupt(app, tx, thread, None);
 }
 
@@ -137,53 +138,38 @@ fn target<'a>(app: &'a App, thread: &ThreadRef) -> Option<&'a Id> {
     unanswered(store.detail(thread)?, store.thread(thread)?)
 }
 
-pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
     let run = target(app, thread)?.clone();
     let pending = app.get::<Composer>().forcing.contains(thread);
-    let c = &app.colors;
-    let title = t(app, "Agent not responding to Stop", &[]);
-    let why = t(app, "It may be short on memory. Force stop kills its processes.", &[]);
-    let label = if pending { "Force stopping..." } else { "Force stop" };
-    let thread = thread.clone();
-    let button = Button::new(t(app, label, &[]))
-        .key("force-stop")
-        .kind(ButtonKind::Ghost)
-        .size(ButtonSize::Sm)
-        .disabled(pending)
-        .on_press(move |app, tx| {
-            if target(app, &thread) != Some(&run)
-                || !app.get_mut::<Composer>().forcing.insert(thread.clone())
-            {
-                return;
-            }
-            let asked = thread.clone();
-            t3_store::force_stop(app, tx, &thread, Some(&run), move |app, tx, result| {
-                app.get_mut::<Composer>().forcing.remove(&asked);
-                if let Err(error) = result {
-                    let title = t(app, "Could not force stop the agent", &[]);
-                    toast(app, tx, Toast::error(title).description(error.to_string()));
-                }
-            });
-        })
-        .build(app);
-    let lines = col()
-        .grow(1.0)
-        .w(0.0)
-        .child(text(title).font(font::ROW).color(c.text).wrap())
-        .child(text(why).font(font::SMALL).color(c.text_muted).wrap());
+    let label = t(app, if pending { "Force stopping..." } else { "Force stop" }, &[]);
+    let of = thread.clone();
+    let force = Action::new(label.clone(), move |app, tx| force(app, tx, &of, &run));
     Some(
-        row()
-            .w_full()
-            .pl(16.0)
-            .pr(8.0)
-            .py(8.0)
-            .items_center()
-            .gap(8.0)
-            .role("alert")
-            .child(icon(Icon::TriangleAlert, 16.0).color(c.attention))
-            .child(lines)
-            .child(button),
+        Item::new(
+            "force-stop",
+            Order::Stops,
+            Icon::TriangleAlert,
+            t(app, "Agent not responding to Stop", &[]),
+        )
+        .tone(Tone::Warning)
+        .detail(t(app, "It may be short on memory. Force stop kills its processes.", &[]))
+        .action(force.no_number().disabled_because(pending.then_some(label))),
     )
+}
+
+fn force(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: &Id) {
+    if target(app, thread) != Some(run) || !app.get_mut::<Composer>().forcing.insert(thread.clone())
+    {
+        return;
+    }
+    let asked = thread.clone();
+    t3_store::force_stop(app, tx, thread, Some(run), move |app, tx, result| {
+        app.get_mut::<Composer>().forcing.remove(&asked);
+        if let Err(error) = result {
+            let title = t(app, "Could not force stop the agent", &[]);
+            toast(app, tx, Toast::error(title).description(error.to_string()));
+        }
+    });
 }
 
 /// Ends the wait of threads that have stopped.

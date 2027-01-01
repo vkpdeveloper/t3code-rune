@@ -66,6 +66,7 @@ impl<'i, 'a> Walk<'i, 'a> {
                 let is_live = |at: &&usize| self.input.is_live_agent(self.entries[**at].item);
                 let kind = RowKind::TurnFold {
                     toggle: toggle.clone(),
+                    runs: turn.runs.iter().map(|run| (*run).clone()).collect(),
                     label: fold.label,
                     elapsed: fold.elapsed,
                     agents: turn.entries.iter().filter(is_live).count(),

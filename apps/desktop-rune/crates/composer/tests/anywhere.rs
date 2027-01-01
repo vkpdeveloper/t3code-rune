@@ -123,6 +123,8 @@ fn an_open_question_gets_the_words_and_keeps_its_numbers() {
     rt.update(move |app: &mut App, tx: &mut Tx| fixtures::resolve(app, tx, &to, "approval"));
     frames(&mut rt);
     leave(&mut rt);
+    // For a moment a number still belongs to what was being typed when the question came.
+    std::thread::sleep(std::time::Duration::from_millis(550));
     // A number picks an option while nothing is written. After that it is part of the words.
     letter(&mut rt, "1");
     leave(&mut rt);

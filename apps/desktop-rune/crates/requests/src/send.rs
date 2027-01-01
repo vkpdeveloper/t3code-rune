@@ -200,6 +200,44 @@ pub fn submit(
     });
 }
 
+/// An answer given somewhere else than on the thread's own message box.
+pub enum Answer {
+    /// With words for the agent, where the request takes some.
+    Decide(Decision, Option<String>),
+    Answers(Map<String, Value>),
+}
+
+/// Answers one request. `then` hears whether the server took it. False when an answer to it is out
+/// already, and then nothing is sent and `then` never runs.
+pub fn answer(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    request: &Id,
+    answer: Answer,
+    then: impl FnOnce(&mut App, &mut Tx, bool) + 'static,
+) -> bool {
+    let key = (thread.clone(), request.clone());
+    if app.get::<Requests>().outbox.contains(&key) {
+        return false;
+    }
+    match answer {
+        Answer::Decide(decision, words) => {
+            decide_then(app, tx, thread, request, decision, words.as_deref(), then);
+        }
+        Answer::Answers(answers) => {
+            begin(app, &key);
+            let answers = Answers { answers, ..Answers::default() };
+            answer_questions(app, tx, thread, request, answers, move |app, tx, result| {
+                let result = result.map_err(|_| t(app, "Failed to submit user input.", &[]));
+                let taken = finish(app, &key, result);
+                then(app, tx, taken);
+            });
+        }
+    }
+    true
+}
+
 pub fn dismiss(app: &mut App, tx: &mut Tx, key: Key) {
     if !begin(app, &key) {
         return;

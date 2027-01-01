@@ -14,7 +14,7 @@ fn target(app: &App, tx: &Tx) -> Option<ThreadRef> {
         return None;
     }
     let on_screen = app.get::<EditorMotion>().places.borrow();
-    let main = |thread: &&ThreadRef| ChatPane::Side.thread(app) != Some(thread);
+    let main = |thread: &&ThreadRef| !ChatPane::is_side(app, thread);
     let thread = crate::current(app).filter(|thread| on_screen.contains_key(thread));
     // A page of its own can show a thread's composer too.
     let thread = thread.or_else(|| on_screen.keys().find(main).cloned())?;

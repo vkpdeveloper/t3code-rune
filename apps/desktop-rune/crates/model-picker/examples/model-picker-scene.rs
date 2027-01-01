@@ -2,7 +2,7 @@
 //! a stand-in server in this process that lists made-up providers.
 //!
 //! `cargo run -p t3-model-picker --example model-picker-scene -- --realtime --at 2 --snap out.png --script s.json`
-//! `STATE=draft|gone|signed-out|none|asking` picks the conversation or the providers,
+//! `STATE=draft|gone|signed-out|none|asking|typed` picks the conversation or the providers,
 //! `SCENE=select` shows the select, and `WIDTH=360` narrows the composer.
 
 mod standin;
@@ -55,7 +55,8 @@ fn setup(app: &mut App) {
     let shown = t3_store::fixtures::fill(app);
     let environment = shown.long.environment.clone();
     let thread = match state().as_str() {
-        "draft" => {
+        // A new thread can still go to any provider.
+        "draft" | "typed" => {
             let draft =
                 ThreadRef { environment: environment.clone(), thread: "not-sent-yet".into() };
             t3_model_picker::start_draft(app, &draft, &shown.project, None);

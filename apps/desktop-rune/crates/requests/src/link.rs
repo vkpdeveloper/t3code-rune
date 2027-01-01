@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
+use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t, t_in};
 use t3_store::{Item, ItemBody, LinkRequest};
 use t3_ui::{
-    Button, ButtonKind, ButtonSize, Dialog, FieldSize, Select, SelectOption, Tone, font, notice,
+    Button, ButtonKind, Dialog, FieldSize, Icon, Select, SelectOption, Tone, font, notice,
 };
-use t3_ui::{Icon, icon};
 
 use crate::approval::problem;
 use crate::machines::{self, Machine, Target, by_hint, origin};
@@ -202,10 +202,9 @@ fn mint(app: &mut App, machine: Machine) {
     });
 }
 
-pub fn view(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &LinkRequest) -> El {
-    let c = &app.colors;
+/// The row on the message box. Its button opens the dialog that settles everything else.
+pub fn row_of(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &LinkRequest) -> Row {
     let key: Key = (thread.clone(), item.id.clone());
-    let sent = app.get::<Requests>().outbox.contains(&key);
     let named = request.environment_id.is_some() || request.url.is_some();
     let target = request.url.as_deref().map(|url| origin(url).unwrap_or_else(|| url.to_owned()));
     let target = target.or_else(|| {
@@ -216,58 +215,39 @@ pub fn view(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &LinkReque
         Some(target) => t!(app, "Link {target} to this environment", target = target),
         None => t(app, "Link a machine to this environment", &[]),
     };
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .items_start()
-        .child(row().h(20.0).center_y().child(icon(Icon::Link2, 16.0).color(c.attention)))
-        .child(text(title).font(font::BODY_MEDIUM).color(c.text_strong).wrap_anywhere().shrink());
-    let label = if named { "Review link…" } else { "Choose machine…" };
-    let (declined, reviewed) = ((thread.clone(), item.clone()), (thread.clone(), item.clone()));
-    let buttons = row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(el().grow(1.0))
-        .child(
-            Button::new(t(app, "Decline", &[]))
-                .key("decline")
-                .kind(ButtonKind::Secondary)
-                .size(ButtonSize::Sm)
-                .disabled(sent)
-                .on_press(move |app, tx| {
-                    let answer = json!({ "type": "decline" });
-                    let (thread, item) = &declined;
-                    send::answer_item(app, tx, thread, item, METHOD, answer, |_, _, _| {});
-                })
-                .build(app),
-        )
-        .child(
-            Button::new(t(app, label, &[]))
-                .key("review")
-                .primary()
-                .size(ButtonSize::Sm)
-                .disabled(sent)
-                .on_press(move |app, tx| review(app, tx, &reviewed.0, &reviewed.1))
-                .build(app),
-        );
     if let Some(draft) = app.get::<Requests>().link.as_ref().filter(|draft| draft.key == key) {
         dialog(app, draft, request);
     }
+    let sent = app.get::<Requests>().outbox.contains(&key);
+    let waits = sent.then(|| t(app, "Sending...", &[]));
+    let (declined, reviewed) = ((thread.clone(), item.clone()), (thread.clone(), item.clone()));
+    let decline = Action::new(t(app, "Decline", &[]), move |app, tx| {
+        let (thread, item) = &declined;
+        send::answer_item(
+            app,
+            tx,
+            thread,
+            item,
+            METHOD,
+            json!({ "type": "decline" }),
+            |_, _, _| {},
+        );
+    });
+    let label = if named { "Review link…" } else { "Choose machine…" };
+    let review = Action::new(t(app, label, &[]), move |app, tx| {
+        review(app, tx, &reviewed.0, &reviewed.1);
+    });
+    let row = Row::new(format!("link-{}", item.id), Order::Asks, Icon::Link2, title)
+        .action(decline.no_number().disabled_because(waits.clone()))
+        .action(review.main().disabled_because(waits));
+    let problem = problem(app, &key);
     let reason = request.reason.trim();
-    col()
-        .w_full()
-        .px(16.0)
-        .pt(14.0)
-        .pb(12.0)
-        .gap(10.0)
-        .child(head)
-        .children(
-            (!reason.is_empty())
-                .then(|| text(reason).font(font::ROW).color(c.text_muted).wrap().selectable(true)),
-        )
-        .children(problem(app, &key))
-        .child(buttons)
+    if reason.is_empty() && problem.is_none() {
+        return row;
+    }
+    let c = &app.colors;
+    let reason = text(reason).font(font::ROW).color(c.text_muted).wrap().selectable(true);
+    row.body(col().w_full().gap(8.0).child(reason).children(problem))
 }
 
 fn dialog(app: &App, draft: &LinkDraft, request: &LinkRequest) {

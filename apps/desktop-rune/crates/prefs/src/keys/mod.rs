@@ -8,9 +8,11 @@
 //! ```
 //!
 //! Commands are the ones features add with `App::command`. Bindings come from the primary server
-//! (see [`server::primary_environment`]), project scripts from the open thread's server.
+//! (see [`server::primary_environment`]), project scripts from the open thread's server. Those the
+//! server does not know are kept on this computer (see [`is_kept_here`]).
 
 mod defaults;
+mod own;
 mod when;
 mod words;
 
@@ -22,13 +24,13 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Tx};
 use serde_json::{Value, json};
 use t3_core::{App, EnvironmentId, Route};
 
-pub use when::{When, WhenError};
+pub use when::{When, WhenError, can_meet};
 pub use words::{
     command_label, condition_names, knows_condition, plain_command, web_command_label, when_label,
 };
 
 use crate::types::KeyShortcut;
-use crate::{SaveFailed, server};
+use crate::{SaveFailed, client, server};
 
 /// The server keeps at most this many, dropping the oldest.
 pub const MAX_BINDINGS: usize = 256;
@@ -69,13 +71,21 @@ struct Keys {
     guards: HashMap<&'static str, Probe>,
     suspended: Vec<Probe>,
     chords: RefCell<HashMap<String, Option<Chord>>>,
+    /// Your own rules for the commands of [`is_kept_here`].
+    kept: Vec<Binding>,
 }
 
 pub(crate) fn register(app: &mut App) {
-    app.insert(Keys::default());
+    let kept = own::load(app);
+    app.insert(Keys { kept, ..Keys::default() });
     app.on::<KeybindingsChanged>(|app, _, _| app.get::<Keys>().chords.borrow_mut().clear());
     app.on::<t3_core::intent::Connected>(|app, tx, _| app.emit(tx, KeybindingsChanged));
     app.on::<t3_core::intent::Disconnected>(|app, tx, _| app.emit(tx, KeybindingsChanged));
+    app.on::<client::ClientSettingsChanged>(|app, tx, changed| {
+        if LABS.iter().any(|(_, is_on)| is_on(&changed.before) != is_on(client::settings(app))) {
+            app.emit(tx, KeybindingsChanged);
+        }
+    });
 }
 
 /// Answers a name used in conditions. `isMac`, `isDesktop`, `isWeb` and `editableFocus` are built
@@ -222,14 +232,30 @@ fn active_environment(app: &App) -> Option<EnvironmentId> {
     }
 }
 
+/// Commands of features under Labs. Switched off, they have no shortcut and hold no key.
+type IsOn = fn(&client::ClientSettings) -> bool;
+const LABS: [(&str, IsOn); 2] = [
+    ("agents.overview", |settings| settings.overview_enabled),
+    ("tabs.fillPane", |settings| settings.thread_panes_enabled),
+];
+
 /// Every rule in effect, lowest priority first.
 pub fn bindings(app: &App) -> Arc<[Binding]> {
-    with_window_shortcuts(&server_bindings(app))
+    let kept = app.try_get::<Keys>().map_or(&[][..], |keys| &keys.kept);
+    let kept: Vec<_> =
+        kept.iter().filter(|rule| is_kept_here(app, &rule.command)).cloned().collect();
+    let mut rules = own::merge(&with_window_shortcuts(&server_bindings(app)), &kept);
+    let settings = client::settings(app);
+    rules.retain(|rule| {
+        LABS.iter().all(|(command, is_on)| *command != &*rule.command || is_on(settings))
+    });
+    rules.into()
 }
 
+static RUNE: LazyLock<Vec<Binding>> = LazyLock::new(|| parsed(defaults::RUNE));
+static TABS: LazyLock<Vec<Binding>> = LazyLock::new(|| parsed(defaults::TABS));
+
 fn with_window_shortcuts(server: &[Binding]) -> Arc<[Binding]> {
-    static RUNE: LazyLock<Vec<Binding>> = LazyLock::new(|| parsed(defaults::RUNE));
-    static TABS: LazyLock<Vec<Binding>> = LazyLock::new(|| parsed(defaults::TABS));
     // Recent-thread shortcuts have no defaults. An explicit assignment such as
     // Ctrl+Tab must win over the window's built-in tab navigation.
     // Numbers go to tabs. Servers also list them for the rows of the sidebar, which has none here.
@@ -284,12 +310,12 @@ fn beside_shells(rule: &Binding) -> Vec<Binding> {
 /// Commands T3 Code's own server does not know. It never lists them and refuses to save them.
 const OWN: [&str; 2] = ["composer.attach", "composer.toggleWorktree"];
 
-/// Whether the primary server can save a shortcut for a command.
-pub fn can_change(app: &App, command: &str) -> bool {
-    if defaults::RUNE.iter().chain(defaults::TABS).any(|(_, own, _)| *own == command) {
-        return false;
-    }
-    !OWN.contains(&command) || server::primary_environment(app).is_none_or(|id| knows_own(app, &id))
+/// Whether a command's shortcuts are saved on this computer, because the primary server would
+/// refuse them.
+pub fn is_kept_here(app: &App, command: &str) -> bool {
+    RUNE.iter().chain(&*TABS).any(|rule| &*rule.command == command)
+        || OWN.contains(&command)
+            && server::primary_environment(app).is_none_or(|id| !knows_own(app, &id))
 }
 
 fn knows_own(app: &App, environment: &str) -> bool {
@@ -300,6 +326,13 @@ pub fn defaults() -> Arc<[Binding]> {
     static DEFAULTS: LazyLock<Arc<[Binding]>> =
         LazyLock::new(|| parsed(defaults::DEFAULTS).iter().flat_map(beside_shells).collect());
     DEFAULTS.clone()
+}
+
+/// [`defaults`] with those of the commands only this app has.
+pub fn all_defaults() -> Arc<[Binding]> {
+    static ALL: LazyLock<Arc<[Binding]>> =
+        LazyLock::new(|| RUNE.iter().chain(&*defaults()).chain(&*TABS).cloned().collect());
+    ALL.clone()
 }
 
 fn parsed(rules: &[(&str, &str, &str)]) -> Vec<Binding> {
@@ -467,22 +500,29 @@ pub(crate) fn bindings_from_wire(rules: Option<&Value>) -> Vec<Binding> {
     rules.iter().filter_map(binding).collect()
 }
 
-/// Saves a rule on the primary server, in place of `replace` if given. The first rule of your own
-/// for a command replaces all of that command's defaults.
+/// Saves a rule in place of `replace` if given, on the primary server or, where that would refuse
+/// it, on this computer. The first rule of your own for a command replaces all of that command's
+/// defaults.
 pub fn save(app: &mut App, tx: &mut Tx, binding: &Binding, replace: Option<&Binding>) {
     let Some(mut rule) = wire_rule(binding) else {
         app.emit(tx, SaveFailed { message: "That key cannot be used in a shortcut.".into() });
         return;
     };
+    if is_kept_here(app, &binding.command) {
+        own::save(app, tx, binding, replace);
+        return;
+    }
     if let Some(replace) = replace.and_then(wire_rule) {
         rule["replace"] = replace;
     }
     send(app, tx, "server.upsertKeybinding", rule);
 }
 
-/// Removes a rule of your own on the primary server; a command with none left has its defaults.
+/// Removes a rule of your own where [`save`] put it; a command with none left has its defaults.
 pub fn remove(app: &mut App, tx: &mut Tx, binding: &Binding) {
-    if let Some(rule) = wire_rule(binding) {
+    if is_kept_here(app, &binding.command) {
+        own::remove(app, tx, binding);
+    } else if let Some(rule) = wire_rule(binding) {
         send(app, tx, "server.removeKeybinding", rule);
     }
 }
