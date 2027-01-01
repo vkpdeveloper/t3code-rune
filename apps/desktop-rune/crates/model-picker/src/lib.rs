@@ -32,6 +32,9 @@ mod select;
 mod spending;
 #[cfg(test)]
 mod tests;
+mod typed;
+#[cfg(test)]
+mod typed_tests;
 
 use rune::{Cx, El};
 use t3_core::{App, ThreadRef};
