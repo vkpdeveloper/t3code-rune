@@ -86,11 +86,7 @@ fn links(app: &App) -> Vec<El> {
         links.push(link(Route::Page("usage"), Icon::ChartNoAxesColumn, t(app, "Usage", &[])));
     }
     if server::any_capability(app, "wrappedHistory") {
-        let gift = rune::icon(t3_ui::lucide("gift").unwrap(), 16.0)
-            .color(app.colors.text_muted)
-            .group_color(app.colors.text);
-        let mut button = Button::icon(Icon::Package, t(app, "Wrapped 2026", &[]))
-            .lead_el(gift)
+        let mut button = Button::icon(Icon::Gift, t(app, "Wrapped 2026", &[]))
             .key("sidebar-wrapped")
             .size(ButtonSize::Sm)
             .tooltip_side(Side::Top)
