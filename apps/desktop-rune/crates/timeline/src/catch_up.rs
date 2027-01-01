@@ -1,5 +1,5 @@
 //! Coming back to a thread that went on without the person: the line where they stopped reading,
-//! and a message under it with what happened since. Facts the thread already has, no summary.
+//! and a message under it with the files changed since and what waits. No message without either.
 //!
 //! How far the person read is kept on this device. The server only knows when they last looked.
 
@@ -129,8 +129,6 @@ pub enum Ask {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct News {
     left: i64,
-    turns: usize,
-    last_turn: Option<(Id, Timestamp)>,
     files: usize,
     lines: (u64, u64),
     last_file: Option<Id>,
@@ -139,9 +137,7 @@ pub struct News {
 
 impl News {
     fn facts(&self) -> usize {
-        usize::from(self.turns > 0)
-            + usize::from(self.files > 0)
-            + usize::from(!self.asks.is_empty())
+        usize::from(self.files > 0) + usize::from(!self.asks.is_empty())
     }
 
     pub fn height(&self) -> f32 {
@@ -216,17 +212,17 @@ fn finished_runs<'a>(detail: &'a ThreadDetail, items: &[&Arc<Item>]) -> Vec<&'a 
     detail.runs.iter().filter(is_done).filter(|run| touched.contains(&run.id)).collect()
 }
 
+/// The answer of the turn that finished last, or its last item.
+fn last_answer(items: &[&Arc<Item>], finished: &[&Run]) -> Option<Id> {
+    let run = finished.iter().max_by_key(|run| run.completed_at)?;
+    let of_run = || items.iter().rev().filter(|item| item.run_id.as_ref() == Some(&run.id));
+    let answer = of_run().find(|item| matches!(item.body, ItemBody::AssistantMessage(_)));
+    answer.or_else(|| of_run().next()).map(|item| item.id.clone())
+}
+
 fn news(detail: &ThreadDetail, mark: &Mark) -> News {
     let items = items_after(detail, mark);
-    let finished = finished_runs(detail, &items);
-    let mut news = News { turns: finished.len(), ..News::default() };
-    if let Some(run) = finished.iter().max_by_key(|run| run.completed_at) {
-        let of_run = || items.iter().rev().filter(|item| item.run_id.as_ref() == Some(&run.id));
-        let answer = of_run().find(|item| matches!(item.body, ItemBody::AssistantMessage(_)));
-        let last = answer.or_else(|| of_run().next());
-        news.last_turn = last.map(|item| (item.id.clone(), run.completed_at.unwrap_or_default()));
-    }
-
+    let mut news = News::default();
     let mut paths: HashSet<&str> = HashSet::new();
     for item in items.iter().filter(|item| item.status == Status::Completed) {
         let ItemBody::FileChange(edit) = &item.body else { continue };
@@ -242,6 +238,7 @@ fn news(detail: &ThreadDetail, mark: &Mark) -> News {
     if news.lines == (0, 0) {
         // Some agents do not count lines, and a command changes files without saying so. Both show
         // in what the server saved after the turn.
+        let finished = finished_runs(detail, &items);
         let mut saved: HashMap<&str, (u64, u64)> = HashMap::new();
         for run in &finished {
             for file in detail.run_checkpoint(run).into_iter().flat_map(|saved| &saved.files) {
@@ -253,8 +250,7 @@ fn news(detail: &ThreadDetail, mark: &Mark) -> News {
             news.files = saved.len();
             news.lines = saved.values().fold((0, 0), |sum, it| (sum.0 + it.0, sum.1 + it.1));
         }
-        let answer = news.last_turn.as_ref().map(|(item, _)| item.clone());
-        news.last_file = news.last_file.or(answer);
+        news.last_file = news.last_file.or_else(|| last_answer(&items, &finished));
     }
 
     for asks in detail.pending_questions() {
@@ -571,17 +567,6 @@ pub fn draw(app: &App, thread: &ThreadRef, news: &News) -> El {
             })
     };
     let quiet = |mark| icon(mark, 16.0).color(c.text_muted);
-    let turns = (news.turns > 0).then(|| {
-        let label = "{count, plural, one {{count} turn finished} other {{count} turns finished}}";
-        let label = t(app, label, &[("count", news.turns.into())]);
-        let at = news.last_turn.as_ref().map(|(_, at)| words.ago(at.0, now)).unwrap_or_default();
-        let more = match news.turns {
-            1 => at,
-            _ => t(app, "Last one {ago}", &[("ago", at.into())]),
-        };
-        let item = news.last_turn.as_ref().map(|(item, _)| item);
-        fact("turns", quiet(Icon::Check), label, faint(more), item)
-    });
     let files = (news.files > 0).then(|| {
         let label = "{count, plural, one {{count} file changed} other {{count} files changed}}";
         let label = t(app, label, &[("count", news.files.into())]);
@@ -619,7 +604,6 @@ pub fn draw(app: &App, thread: &ThreadRef, news: &News) -> El {
         .radius(12.0)
         .fill(c.message)
         .border(1.0, c.hairline)
-        .children(turns)
         .children(files)
         .children(asks);
     col().w_full().gap(10.0).child(line).children((news.facts() > 0).then_some(card))
@@ -760,8 +744,7 @@ mod tests {
             detail
         };
         let counted = news(&detail(Some(3)), &mark("a1", 1));
-        assert_eq!((counted.turns, counted.files, counted.lines), (1, 1, (6, 6)));
-        assert_eq!(counted.last_turn, Some(("a2".into(), Timestamp(2))));
+        assert_eq!((counted.files, counted.lines), (1, (6, 6)));
         assert_eq!(counted.last_file.as_deref(), Some("e3"));
         // The files saved after the last answer do not bring back a line that was read past.
         let rows = [says("a1", 1), fold(2), says("a2", 3)];
@@ -771,6 +754,11 @@ mod tests {
         let uncounted = news(&detail(None), &mark("a1", 1));
         assert_eq!((uncounted.files, uncounted.lines), (1, (7, 2)));
         assert_eq!(uncounted.last_file.as_deref(), Some("e3"));
+        // An answer that changed no files gets the line alone.
+        let mut talk = detail(None);
+        talk.checkpoints.clear();
+        assert_eq!(news(&talk, &mark("e3", 1)).height(), News::default().height());
+        assert!(news(&detail(None), &mark("e3", 1)).height() > News::default().height());
     }
 
     #[test]
