@@ -260,6 +260,20 @@ pub(crate) fn key(app: &mut App, tx: &mut Tx, thread: &ThreadRef, event: &KeyEve
     if suggestion::key(app, tx, thread, event) {
         return true;
     }
+    if let Key::Text(typed) = &event.key
+        && let Ok(number @ 1..=9) = typed.parse::<usize>()
+        && !(event.mods.cmd || event.mods.alt || event.mods.ctrl)
+        && crate::is_empty(app, thread)
+        && t3_composer_layer::press(app, tx, thread, number)
+    {
+        return true;
+    }
+    if event.key == Key::Escape
+        && crate::is_empty(app, thread)
+        && t3_composer_layer::fold(app, tx, thread)
+    {
+        return true;
+    }
     if event.key == Key::Escape && crate::chips::close(app, tx, thread) {
         return true;
     }
