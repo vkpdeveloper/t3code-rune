@@ -1,21 +1,22 @@
 //! A new worktree on its way: each step with its time, what the setup script says, and a way to
 //! call it off. The server sends it apart from the thread and forgets it soon after it ends.
 
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{Cx, El, TextStyle, Tx, col, row, text};
 use rune_kit::Placement;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_composer_layer::{self as layer, Action, Order};
 use t3_core::intent::{Connected, OpenPanel, Panel};
 use t3_core::{App, StreamEvent, Subscription, ThreadRef};
 use t3_prefs::{t, t_in, tr};
-use t3_store::{Id, Timestamp};
+use t3_store::{Id, ItemBody, Run, Store, ThreadDetail, Timestamp};
 use t3_ui::{
-    Button, ButtonKind, ButtonSize, Icon, Popover, Toast, disclosure_chevron, font, icon, motion,
-    toast,
+    Button, ButtonKind, ButtonSize, Icon, Popover, Toast, Tone, disclosure_chevron, font, icon,
+    motion, toast,
 };
 
 use crate::line::{self, Line};
-use crate::{clock, state};
+use crate::{clock, lifecycle, state};
 
 const CODE: TextStyle = TextStyle::new(11.0, 400.0).lh(17.0).mono();
 /// What the server keeps of a step's output.
@@ -308,56 +309,166 @@ fn details(app: &App, snapshot: &SetupSnapshot) -> El {
     col().w_full().pl(line::INDENT).pt(4.0).pb(6.0).gap(2.0).children(facts)
 }
 
-/// The setup in the timeline. `embedded` once the agent is at work: what is left is a note, told
-/// in one line when it has ended.
-pub fn setup_card(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot, embedded: bool) -> El {
+/// Each step, and under the script what it says.
+fn steps(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot) -> El {
+    let step = |stage: &Stage| {
+        let failed = stage.status == StageStatus::Failed;
+        let running = stage.status == StageStatus::Running && !stage.tail.is_empty();
+        let said = (&*stage.id == "setup-script" && (failed || running))
+            .then(|| output(app, &stage.tail, failed));
+        col()
+            .key(format!("step-{}", stage.id))
+            .w_full()
+            .child(stage_row(app, thread, snapshot, stage))
+            .children(said)
+    };
+    col().w_full().children(snapshot.stages.iter().map(step))
+}
+
+/// The terminal the setup script runs in, once it has begun.
+fn terminal(snapshot: &SetupSnapshot) -> Option<&Id> {
+    let began = snapshot.stage("setup-script")?.status != StageStatus::Pending;
+    snapshot.setup_script.as_ref().filter(|_| began).map(|script| &script.terminal_id)
+}
+
+fn open_terminal(app: &mut App, tx: &mut Tx, thread: &ThreadRef, terminal: &Id) {
+    let panel = Panel::Terminal { terminal: Some(terminal.clone()) };
+    app.emit(tx, OpenPanel { thread: thread.clone(), panel });
+}
+
+/// A worktree on its way, or one that could not be set up, on the message box.
+pub(crate) fn rows(app: &App, _: &mut Cx<App>, thread: &ThreadRef) -> Vec<layer::Item> {
+    getting_ready(app, thread).or_else(|| failed(app, thread)).into_iter().collect()
+}
+
+fn getting_ready(app: &App, thread: &ThreadRef) -> Option<layer::Item> {
+    let snapshot =
+        setup(app, thread).filter(|it| it.phase == SetupPhase::Running && !it.agent_started())?;
+    let title = t(app, "Getting the worktree ready", &[]);
+    let mut row = layer::Item::new(row_key(thread), Order::Runs, Icon::GitBranch, title).short(t(
+        app,
+        "a worktree",
+        &[],
+    ));
+    if let Some(now) = progress(app, snapshot) {
+        row = row.detail(now);
+    }
+    row = with_details(app, thread, snapshot, row);
+    let checking =
+        snapshot.stage("check-project").is_some_and(|stage| stage.status == StageStatus::Running);
+    if !checking {
+        let key = format!("setup-{}-cancel", thread.thread);
+        let busy = state::is_busy(app, &key).then(|| t(app, "Cancelling...", &[]));
+        let of = thread.clone();
+        let cancel = move |app: &mut App, tx: &mut Tx| cancel(app, tx, &of, &key);
+        let cancel = Action::new(t(app, "Cancel", &[]), cancel).no_number();
+        row = row.action(cancel.disabled_because(busy));
+    }
+    Some(row)
+}
+
+fn row_key(thread: &ThreadRef) -> String {
+    format!("setup-{}", thread.thread)
+}
+
+/// `Check out files 43% · 3 of 5`.
+fn progress(app: &App, snapshot: &SetupSnapshot) -> Option<String> {
+    let counted = || snapshot.stages.iter().filter(|stage| stage.status != StageStatus::Skipped);
+    let at = counted()
+        .position(|stage| stage.status == StageStatus::Running)
+        .or_else(|| counted().position(|stage| stage.status == StageStatus::Pending))?;
+    let stage = counted().nth(at)?;
+    let label = stage_label(app, snapshot, stage);
+    let label = match stage.percent.filter(|_| &*stage.id == "checkout") {
+        Some(percent) => format!("{label} {percent}%"),
+        None => label,
+    };
+    let args =
+        [("step", label.into()), ("n", (at + 1).into()), ("count", counted().count().into())];
+    Some(t(app, "{step} \u{b7} {n} of {count}", &args))
+}
+
+fn failed(app: &App, thread: &ThreadRef) -> Option<layer::Item> {
+    let detail = app.get::<Store>().detail(thread)?;
+    let run = lifecycle::failed_preparation(detail)?;
+    let mut row = if was_cancelled(detail, run) {
+        let title = t(app, "Worktree setup cancelled", &[]);
+        layer::Item::new(row_key(thread), Order::Notes, Icon::GitBranch, title)
+    } else {
+        let title = t(app, "Worktree setup failed", &[]);
+        layer::Item::new(row_key(thread), Order::Asks, Icon::TriangleAlert, title)
+            .tone(Tone::Error)
+            .short(t(app, "a failed setup", &[]))
+    };
+    let snapshot = setup(app, thread).filter(|it| it.phase == SetupPhase::Failed);
+    if let Some(snapshot) = snapshot {
+        let stage = snapshot.stages.iter().find(|stage| stage.status == StageStatus::Failed);
+        let named = stage.and_then(|stage| {
+            Some(format!("{} {}", stage_label(app, snapshot, stage), stage.detail.as_ref()?))
+        });
+        // The step and how it ended say it shorter than the whole error, which the thread has.
+        if let Some(why) = named.or_else(|| snapshot.error.clone()) {
+            row = row.detail(crate::text::one_line(&why));
+        }
+        row = with_details(app, thread, snapshot, row);
+    }
+    let key = format!("setup-{}-retry", thread.thread);
+    let busy = state::is_busy(app, &key).then(|| t(app, "Retrying...", &[]));
+    let (of, run) = (thread.clone(), run.id.clone());
+    let retry = move |app: &mut App, tx: &mut Tx| {
+        lifecycle::prepare_again(app, tx, &of, &run, &key);
+    };
+    Some(row.action(Action::new(t(app, "Retry", &[]), retry).main().disabled_because(busy)))
+}
+
+/// The server files a setup the person called off as a failure, and only its words tell them apart.
+fn was_cancelled(detail: &ThreadDetail, run: &Run) -> bool {
+    let mut items = detail.items().rev().filter(|item| item.run_id.as_ref() == Some(&run.id));
+    items.any(|item| match &item.body {
+        ItemBody::Error(error) => error.failure.message.contains("Worktree setup cancelled"),
+        _ => false,
+    })
+}
+
+/// The steps with the script's output behind a click, and the way to its terminal.
+fn with_details(
+    app: &App,
+    thread: &ThreadRef,
+    snapshot: &SetupSnapshot,
+    row: layer::Item,
+) -> layer::Item {
+    let key = format!("setup-{}-steps", thread.thread);
+    let open = state::is_open(app, &key, false);
+    let label = if open { "Hide details" } else { "Details" };
+    let toggle = move |app: &mut App, tx: &mut Tx| state::set_open(app, tx, &key, !open);
+    let mut row = row.action(Action::new(t(app, label, &[]), toggle).no_number());
+    if open {
+        let steps = steps(app, thread, snapshot);
+        row = row.body(col().w_full().child(steps).child(details(app, snapshot)));
+    }
+    if let Some(terminal) = terminal(snapshot).cloned() {
+        let of = thread.clone();
+        let open = move |app: &mut App, tx: &mut Tx| open_terminal(app, tx, &of, &terminal);
+        row = row.action(Action::new(t(app, "Open terminal", &[]), open).no_number());
+    }
+    row
+}
+
+/// A setup that goes on behind the agent, or the one line that stays when its script failed.
+pub fn setup_card(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot) -> El {
     let c = &app.colors;
     let is_running = snapshot.phase == SetupPhase::Running;
     let key = format!("setup-{}", thread.thread);
-    let script = snapshot.stage("setup-script");
-    let script_failed = script.is_some_and(|stage| stage.status == StageStatus::Failed);
-    let ended_in_trouble = matches!(snapshot.phase, SetupPhase::Failed | SetupPhase::Cancelled);
-    let folded = embedded && !is_running;
-    let spent = || elapsed(app, Some(snapshot.started_at), snapshot.ended_at, is_running);
-
-    let head = (!embedded && ended_in_trouble).then(|| {
-        let failed = snapshot.phase == SetupPhase::Failed;
-        let ink = if failed { c.error } else { c.text_muted };
-        let words = row()
-            .w_full()
-            .min_h(line::LINE)
-            .pb(6.0)
-            .items_center()
-            .justify_between()
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.hairline)
-            .child(text(title(app, snapshot)).font(line::TEXT).color(ink))
-            .children(spent());
-        col().key("head").w_full().pb(8.0).child(words)
-    });
-    let steps = if folded {
-        let trouble = ended_in_trouble || script_failed;
-        let status = if trouble { StageStatus::Failed } else { StageStatus::Done };
-        let end = spent().into_iter().collect();
-        vec![stage_line(app, format!("{key}-summary"), status, title(app, snapshot), end)]
+    let trouble = matches!(snapshot.phase, SetupPhase::Failed | SetupPhase::Cancelled)
+        || snapshot.has_failed_stage();
+    let steps = if is_running {
+        steps(app, thread, snapshot)
     } else {
-        let row = |stage: &Stage| {
-            let shows_output = &*stage.id == "setup-script"
-                && (stage.status == StageStatus::Failed
-                    || stage.status == StageStatus::Running && !stage.tail.is_empty());
-            let output =
-                shows_output.then(|| output(app, &stage.tail, stage.status == StageStatus::Failed));
-            col()
-                .key(format!("step-{}", stage.id))
-                .w_full()
-                .child(stage_row(app, thread, snapshot, stage))
-                .children(output)
-        };
-        snapshot.stages.iter().map(row).collect()
+        let status = if trouble { StageStatus::Failed } else { StageStatus::Done };
+        let spent = elapsed(app, Some(snapshot.started_at), snapshot.ended_at, false);
+        let end = spent.into_iter().collect();
+        stage_line(app, format!("{key}-summary"), status, title(app, snapshot), end)
     };
-    let error = snapshot.error.as_ref().filter(|_| snapshot.phase == SetupPhase::Failed);
-    let error = error.map(|error| {
-        col().key("error").w_full().pl(line::INDENT).py(4.0).child(line::prose(error, c.text_muted))
-    });
 
     let details_key = format!("{key}-details");
     let open = state::is_open(app, &details_key, false);
@@ -372,33 +483,19 @@ pub fn setup_card(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot, embed
             .expanded(open)
             .on_press(move |app, tx| state::set_open(app, tx, &toggle, !open)),
     ];
-    let began = script.is_some_and(|stage| stage.status != StageStatus::Pending);
-    if let Some(script) = snapshot.setup_script.as_ref().filter(|_| began) {
-        let (thread, terminal) = (thread.clone(), script.terminal_id.clone());
-        buttons.push(
-            quiet("Open terminal").key(format!("{key}-terminal")).lead(Icon::Terminal).on_press(
-                move |app, tx| {
-                    let panel = Panel::Terminal { terminal: Some(terminal.clone()) };
-                    app.emit(tx, OpenPanel { thread: thread.clone(), panel });
-                },
-            ),
-        );
-    }
-    let checking =
-        snapshot.stage("check-project").is_some_and(|stage| stage.status == StageStatus::Running);
-    if is_running && !embedded && !checking {
-        let cancel_key = format!("{key}-cancel");
+    if let Some(terminal) = terminal(snapshot).cloned() {
         let thread = thread.clone();
         buttons.push(
-            quiet("Cancel")
-                .key(cancel_key.clone())
-                .lead(Icon::X)
-                .busy(state::is_busy(app, &cancel_key))
-                .on_press(move |app, tx| cancel(app, tx, &thread, &cancel_key)),
+            quiet("Open terminal")
+                .key(format!("{key}-terminal"))
+                .lead(Icon::Terminal)
+                .on_press(move |app, tx| open_terminal(app, tx, &thread, &terminal)),
         );
     }
     let more = state::was_opened(app, &details_key, false).then(|| {
-        let failed = script.filter(|_| folded && script_failed);
+        let failed = snapshot
+            .stage("setup-script")
+            .filter(|stage| !is_running && stage.status == StageStatus::Failed);
         let why = failed.and_then(|stage| stage.detail.clone()).map(|why| {
             col().w_full().pl(line::INDENT).pb(4.0).child(line::prose(why, c.text_muted))
         });
@@ -418,9 +515,7 @@ pub fn setup_card(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot, embed
         .w_full()
         .role("group")
         .label(t(app, "Worktree setup", &[]))
-        .children(head)
-        .children(steps)
-        .children(error)
+        .child(steps)
         .child(buttons)
         .child(motion::expand(details_key, open, more.unwrap_or_else(rune::el)))
 }
@@ -442,7 +537,7 @@ pub fn setup_chip(app: &App, thread: &ThreadRef, snapshot: &SetupSnapshot) -> El
         .placement(Placement::BottomEnd)
         .padding(12.0)
         .width(384.0)
-        .build(app, trigger, || setup_card(app, thread, snapshot, true))
+        .build(app, trigger, || setup_card(app, thread, snapshot))
 }
 
 fn cancel(app: &mut App, tx: &mut Tx, thread: &ThreadRef, key: &str) {
@@ -463,6 +558,21 @@ fn cancel(app: &mut App, tx: &mut Tx, thread: &ThreadRef, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_row_counts_only_the_steps_that_run() {
+        let stage = |id: &str, status: &str| json!({ "id": id, "status": status, "percent": 43 });
+        let stages = [
+            stage("fetch", "done"),
+            stage("submodules", "skipped"),
+            stage("checkout", "running"),
+            stage("agent", "pending"),
+        ];
+        let app = App::default();
+        let snapshot = serde_json::from_value(json!({ "stages": stages })).unwrap();
+        assert_eq!(progress(&app, &snapshot).unwrap(), "Check out files 43% \u{b7} 2 of 3");
+        assert_eq!(progress(&app, &SetupSnapshot::default()), None);
+    }
 
     fn snapshot(sequence: u64, attempt: &str, phase: &str) -> Value {
         json!({ "sequence": sequence, "attemptId": attempt, "phase": phase,

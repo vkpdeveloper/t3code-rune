@@ -1,13 +1,17 @@
-//! The sign-in a tool waits for: a card when the agent just added it, or an offer beside the notice.
+//! The sign-in a tool waits for: a row on the message box when the agent just added it, or an offer
+//! beside the notice.
 
 use rune::{El, Tx, col, row, text};
-use t3_core::{App, ThreadRef};
+use t3_composer_layer::{Action, Item as Row, Order};
+use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_prefs::{server, t, t_in};
 use t3_settings_tools as tools;
-use t3_store::{Item, SystemNotice};
-use t3_ui::{Button, ButtonSize, Icon, font, icon, text_button};
+use t3_store::{Item, NewMessage, Store, SystemNotice};
+use t3_ui::{Icon, Toast, font, icon, text_button, toast};
 
+use crate::asks;
 use crate::line::{self, Line};
+use crate::state::{self, Cards, cards};
 
 /// The agent session a notice came from, and the server it names.
 struct Asked<'a> {
@@ -24,55 +28,111 @@ fn asked<'a>(thread: &ThreadRef, item: &'a Item, notice: &'a SystemNotice) -> Op
     Some(Asked { thread, session: item.provider_thread_id.as_deref()?, server })
 }
 
-/// The whole row of a server the agent added for the person. None for any other notice.
-pub(crate) fn card(
+fn is_requested(notice: &SystemNotice) -> bool {
+    notice.mcp_sign_in.as_ref().is_some_and(|it| it["requested"] == true)
+}
+
+fn is_signed_in(app: &App, asked: &Asked, item: &Item) -> bool {
+    tools::signed_in_since(app, &asked.thread, asked.server, item.updated_at)
+        || tools::is_tool_signed_in(app, &asked.thread.environment, asked.server)
+}
+
+/// The line that stays for a server the agent added. None for any other notice.
+pub(crate) fn line(
     app: &App,
     thread: &ThreadRef,
     item: &Item,
     notice: &SystemNotice,
 ) -> Option<El> {
-    if notice.mcp_sign_in.as_ref()?["requested"] != true {
-        return None;
-    }
-    let asked = asked(thread, item, notice)?;
+    let asked = asked(thread, item, notice).filter(|_| is_requested(notice))?;
     let c = &app.colors;
     let environment = thread.environment.clone();
     let key = format!("tool-sign-in-{}", item.id);
     let named = [("server", asked.server.into())];
-    let signed_in = tools::signed_in_since(app, &asked.thread, asked.server, item.updated_at)
-        || tools::is_tool_signed_in(app, &environment, asked.server);
-    let row = if signed_in {
-        let label = t(app, "Signed in to {server}", &named);
-        let words = row()
-            .min_w(0.0)
-            .gap(6.0)
-            .items_center()
-            .child(line::words(app, label.clone()))
-            .child(icon(Icon::Check, 14.0).color(c.success));
-        Line::new(key.clone(), line::mark(app, Icon::Globe), words, label).build(app)
-    } else {
-        let title = t(app, "Sign in to {server}", &named);
-        let small = |words: String| text(words).font(font::SMALL).color(c.text_muted);
-        let where_it_is = tools::tool_summary(app, &environment, asked.server);
-        let why =
-            "The agent needs this sign-in to use the server. You'll finish it in your browser.";
-        let body = col()
-            .w_full()
-            .gap(4.0)
-            .children(where_it_is.map(|it| small(it.to_owned()).truncate()))
-            .child(small(t(app, why, &[])).wrap());
-        let press = begin(&asked);
-        let button = Button::new(t(app, "Sign in", &[]))
-            .key(format!("{key}-go"))
-            .primary()
-            .size(ButtonSize::Sm)
-            .on_press(press)
-            .build(app);
-        let name = text(title.clone()).truncate();
-        line::card(app, key.clone(), Icon::Globe, name, &title, Some(button), Some(body))
-    };
+    let signed_in = is_signed_in(app, &asked, item);
+    let label = if signed_in { "Signed in to {server}" } else { "Sign in to {server}" };
+    let label = t(app, label, &named);
+    let done = signed_in.then(|| icon(Icon::Check, 14.0).color(c.success));
+    let words = row()
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .child(line::words(app, label.clone()))
+        .children(done);
+    // Put off, or asked for in the thread this one was forked from: it can still be done here.
+    let detail = app.get::<Store>().detail(thread);
+    let is_asked = || detail.is_some_and(|detail| asks::is_asked(detail, item));
+    let later = (!signed_in && !is_asked()).then(|| {
+        let words = t(app, "Sign in", &[]);
+        text_button(app, format!("{key}-go"), words, begin(&asked)).label(label.clone())
+    });
+    let line = Line::new(key.clone(), line::mark(app, Icon::Globe), words, label);
+    let line = line.end_opt(later).build(app);
     let ask = move |app: &mut App, _: &mut Tx| tools::ask_tool_sign_ins(app, &environment);
-    Some(col().key(format!("{key}-row")).w_full().pb(6.0).on_mount(ask).child(row))
+    Some(col().key(format!("{key}-row")).w_full().on_mount(ask).child(line))
+}
+
+/// The row on the message box. None once the person is signed in.
+pub(crate) fn row_of(
+    app: &App,
+    thread: &ThreadRef,
+    item: &Item,
+    notice: &SystemNotice,
+) -> Option<Row> {
+    let asked = asked(thread, item, notice).filter(|_| is_requested(notice))?;
+    if is_signed_in(app, &asked, item) {
+        return None;
+    }
+    let key = format!("tool-sign-in-{}", item.id);
+    find_out(app, &thread.environment, &key);
+    let named = [("server", asked.server.into())];
+    let about = match tools::tool_summary(app, &thread.environment, asked.server) {
+        Some(place) => t(app, "Opens your browser, for {place}", &[("place", place.into())]),
+        None => t(app, "Opens your browser", &[]),
+    };
+    let waits = state::is_busy(app, &key).then(|| t(app, "Sending...", &[]));
+    let (of, busy) = (thread.clone(), key.clone());
+    let words = t(app, "I am not signing in to {server} now. Go on without it.", &named);
+    let later = Action::new(t(app, "Not now", &[]), move |app, tx| {
+        put_off(app, tx, &of, &busy, &words);
+    });
+    let sign_in = Action::new(t(app, "Sign in", &[]), begin(&asked));
+    let title = t(app, "Sign in to {server}", &named);
+    let row = Row::new(key, Order::Asks, Icon::Globe, title)
+        .detail(about)
+        .action(later.no_number().disabled_because(waits.clone()))
+        .action(sign_in.main().disabled_because(waits));
+    Some(row)
+}
+
+/// Asks once whether it is signed in already, as someone may have done it elsewhere.
+fn find_out(app: &App, environment: &EnvironmentId, key: &str) {
+    let Some(handle) = app.handle.as_ref().filter(|_| !app.get::<Cards>().asked.contains(key))
+    else {
+        return;
+    };
+    let (environment, key) = (environment.clone(), key.to_owned());
+    handle.update(move |app: &mut App, _| {
+        if cards(app).asked.insert(key) {
+            tools::ask_tool_sign_ins(app, &environment);
+        }
+    });
+}
+
+/// The server knows no answer to a sign-in, so the agent hears it as a message. That message also
+/// puts the row away, on every device.
+fn put_off(app: &mut App, tx: &mut Tx, thread: &ThreadRef, key: &str, words: &str) {
+    if !state::begin(app, tx, key) {
+        return;
+    }
+    let key = key.to_owned();
+    t3_store::send_message(app, tx, thread, NewMessage::text(words), move |app, tx, result| {
+        state::end(app, tx, &key);
+        if result.is_err() {
+            let title = t(app, "Failed to send message.", &[]);
+            toast(app, tx, Toast::error(title));
+        }
+    });
 }
 
 /// What goes at the end of a notice that names a server which needs a sign-in.

@@ -50,7 +50,7 @@ fn with_subject<R>(
 }
 
 pub fn view(app: &App, thread: &ThreadRef) -> El {
-    if app.route == t3_core::Route::Home && t3_core::ChatPane::Side.thread(app) != Some(thread) {
+    if app.route == t3_core::Route::Home && !t3_core::ChatPane::is_side(app, thread) {
         app.get::<State>().picker.thread.replace(Some(thread.clone()));
     }
     let now = Situation::of(app, thread);

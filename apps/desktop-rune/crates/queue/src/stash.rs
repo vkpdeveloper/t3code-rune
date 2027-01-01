@@ -1,5 +1,6 @@
 //! Prompts set aside for later, from any thread, kept on this device.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -78,6 +79,9 @@ pub struct Entry {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     context: Option<Value>,
+    /// The start of the prompt on one line, kept because the message box shows it all the time.
+    #[serde(skip)]
+    line: OnceCell<String>,
 }
 
 #[derive(Default)]
@@ -154,6 +158,7 @@ pub fn stash_or_open(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         environment: thread.environment.clone(),
         attachments: draft.attachments,
         context: draft.context,
+        line: OnceCell::new(),
     };
     keep_images(app, &entry);
     let id = entry.id.clone();
@@ -172,6 +177,7 @@ pub fn toggle_stash(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
     let focused = tx.focused_path().map(str::to_owned);
     app.get_mut::<Stash>().open = Some(Open { thread: thread.clone(), highlighted: 0, focused });
+    t3_composer_layer::open(app, thread, stash_view::ROW);
     for entry in app.get::<Stash>().entries.clone() {
         show_images(app, &entry);
     }
@@ -181,6 +187,7 @@ pub fn toggle_stash(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
 
 pub fn close(app: &mut App, tx: &mut Tx, give_back_focus: bool) {
     let Some(open) = app.get_mut::<Stash>().open.take() else { return };
+    t3_composer_layer::let_go(app, &open.thread, stash_view::ROW);
     if let Some(focused) = open.focused.filter(|_| give_back_focus) {
         tx.return_focus(focused, false);
     }
@@ -368,12 +375,15 @@ fn show_images(app: &mut App, entry: &Entry) {
 /// The start of a prompt on one line, or what it holds instead of text.
 pub fn snippet(app: &App, entry: &Entry) -> String {
     const LONGEST: usize = 90;
-    let words = chips::plain(&entry.prompt).split_whitespace().collect::<Vec<_>>().join(" ");
-    if !words.is_empty() {
-        return match words.char_indices().nth(LONGEST) {
+    let line = entry.line.get_or_init(|| {
+        let words = chips::plain(&entry.prompt).split_whitespace().collect::<Vec<_>>().join(" ");
+        match words.char_indices().nth(LONGEST) {
             Some((end, _)) => format!("{}\u{2026}", words[..end].trim_end()),
             None => words,
-        };
+        }
+    });
+    if !line.is_empty() {
+        return line.clone();
     }
     let count = entry.attachments.len();
     let images = entry.attachments.iter().filter(|file| is_image(file)).count();

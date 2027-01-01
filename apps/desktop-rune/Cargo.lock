@@ -4666,14 +4666,12 @@ name = "t3-activity"
 version = "0.1.0"
 dependencies = [
  "rune",
- "rune-kit",
- "serde",
  "serde_json",
  "t3-core",
  "t3-prefs",
+ "t3-sidebar-row",
  "t3-store",
  "t3-timeline-work",
- "t3-ui",
 ]
 
 [[package]]
@@ -5321,17 +5319,15 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit",
- "serde",
  "serde_json",
  "t3-activity",
  "t3-composer",
  "t3-core",
- "t3-markdown",
  "t3-prefs",
  "t3-requests",
+ "t3-sidebar-chrome",
  "t3-sidebar-row",
  "t3-store",
- "t3-timeline-work",
  "t3-ui",
 ]
 
@@ -5536,6 +5532,21 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "t3-profiles"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "t3-core",
+ "t3-prefs",
+ "t3-sidebar-chrome",
+ "t3-store",
+ "t3-ui",
 ]
 
 [[package]]
@@ -5804,6 +5815,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-activity",
  "t3-attachments",
  "t3-bots",
  "t3-branch",
@@ -5815,6 +5827,7 @@ dependencies = [
  "t3-model-picker",
  "t3-native",
  "t3-prefs",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-settings-appearance",
@@ -5859,6 +5872,7 @@ dependencies = [
  "t3-machines",
  "t3-popout",
  "t3-prefs",
+ "t3-requests",
  "t3-sidebar-chrome",
  "t3-store",
  "t3-terminal",
@@ -5945,6 +5959,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "t3-activity",
  "t3-attachments",
  "t3-bots",
  "t3-branch",
@@ -5964,12 +5979,14 @@ dependencies = [
  "t3-machines",
  "t3-markdown",
  "t3-model-picker",
+ "t3-overview",
  "t3-palette",
  "t3-popout",
  "t3-pr-code",
  "t3-pr-detail",
  "t3-prefs",
  "t3-preview",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-right-panel",
@@ -6020,7 +6037,9 @@ dependencies = [
  "t3-composer",
  "t3-composer-layer",
  "t3-core",
+ "t3-desktop",
  "t3-guest-share",
+ "t3-handoff",
  "t3-markdown",
  "t3-model-picker",
  "t3-onboarding",
@@ -6053,11 +6072,15 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "t3-activity",
+ "t3-attachments",
  "t3-chat-pages",
  "t3-composer-layer",
+ "t3-composer-menus",
  "t3-core",
  "t3-handoff",
  "t3-markdown",
+ "t3-model-picker",
  "t3-prefs",
  "t3-requests",
  "t3-rpc",
@@ -6293,6 +6316,7 @@ dependencies = [
  "t3-pr-list",
  "t3-prefs",
  "t3-preview",
+ "t3-profiles",
  "t3-queue",
  "t3-requests",
  "t3-right-panel",

@@ -2,8 +2,13 @@
 
 use std::collections::HashSet;
 
-use t3_core::{App, ThreadRef};
+use rune::{El, col, row, text};
+use t3_core::{App, Route, ThreadRef, intent};
+use t3_prefs::t;
 use t3_store::{Store, Thread, ThreadStatus};
+use t3_ui::{Button, ButtonSize, font};
+
+use crate::{approval, question, state};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaitingChild {
@@ -12,6 +17,37 @@ pub struct WaitingChild {
     pub side_chat: bool,
     /// It waits for an approval, else for an answer.
     pub approval: bool,
+}
+
+/// All that a helper waits for, with what answers it, for a list that names the helper itself. None
+/// until its conversation is here: it has to be open, see [`t3_store::open_thread`].
+pub fn helper_requests(app: &App, helper: &ThreadRef) -> Option<El> {
+    let detail = app.get::<Store>().detail(helper)?;
+    let approvals = detail.pending_requests();
+    let mut parts: Vec<El> =
+        approvals.iter().filter_map(|pending| approval::brief(app, helper, pending)).collect();
+    let questions = detail.pending_questions();
+    parts.extend(questions.first().and_then(|it| question::brief(app, helper, it)));
+    let items = state::waiting_items(detail);
+    parts.extend((!items.is_empty()).then(|| on_its_own_box(app, helper)));
+    (!parts.is_empty()).then(|| col().w_full().gap(12.0).children(parts))
+}
+
+/// A secret or a machine link is answered on the helper's own message box, which protects what is
+/// typed into it.
+fn on_its_own_box(app: &App, helper: &ThreadRef) -> El {
+    let of = helper.clone();
+    let words = text(t(app, "Asks for a secret or a machine link", &[]));
+    let open = Button::new(t(app, "Open thread", &[]))
+        .key(format!("helper-open-{}", helper.thread))
+        .size(ButtonSize::Sm)
+        .on_press(move |app, tx| app.emit(tx, intent::Navigate(Route::Thread(of.clone()))));
+    row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(words.font(font::SMALL).color(app.colors.text_muted).grow(1.0).w(0.0))
+        .child(open.build(app))
 }
 
 /// Every thread at any depth below this one that waits for the person, the nearest first. Tasks
