@@ -34,16 +34,20 @@ use t3_store::{Item, ItemBody, Store};
 pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, model_switch_note};
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
+pub use plan::plan_waits;
 pub use problem::limit_recovery;
 pub use setup::{
     SetupChanged, SetupPhase, SetupSnapshot, follow_setup, setup, setup_card, setup_chip,
 };
-pub use thread_status::thread_status;
+pub use thread_status::is_snoozed;
 
 pub fn register(app: &mut App) {
     app.insert(state::Cards::default());
     app.insert(t3_timeline_user::MessageCard(message_card));
     setup::register(app);
+    t3_composer_layer::provide(app, plan::rows);
+    t3_composer_layer::provide(app, setup::rows);
+    t3_composer_layer::provide(app, thread_status::rows);
     app.fill(Slot::Overlay("timeline-cards"), plan::save_dialog);
 }
 

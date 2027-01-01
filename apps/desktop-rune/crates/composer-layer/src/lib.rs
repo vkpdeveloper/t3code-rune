@@ -158,6 +158,10 @@ pub fn register(app: &mut App) {
 
 /// Adds a source of rows. It runs on every frame the message box is drawn, so it must be cheap.
 pub fn provide(app: &mut App, provide: Provide) {
+    // A scene may register one feature without the whole app around it.
+    if app.try_get::<Layer>().is_none() {
+        register(app);
+    }
     app.get_mut::<Layer>().providers.push(provide);
 }
 

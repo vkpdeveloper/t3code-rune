@@ -1,8 +1,11 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::Tx;
 use t3_core::App;
+use t3_store::Item;
 
 use crate::{move_request::Move, plan::Save};
 
@@ -16,6 +19,8 @@ pub(crate) struct Cards {
     pub failed: HashMap<String, String>,
     pub save: Option<Save>,
     pub moves: HashMap<String, Move>,
+    /// The steps of the plan last asked about, as its row is drawn on every frame.
+    pub steps: RefCell<Option<(Arc<Item>, Rc<[String]>)>>,
     /// When the next clock redraw is due, zero when none is.
     pub redraw_at: Cell<i64>,
 }

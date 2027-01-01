@@ -64,13 +64,7 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
             .build(app);
         let notice = agent_notice::notice(app, cx, thread);
         let empty = col().w_full().grow(1.0).center().child(empty);
-        let status = t3_timeline_cards::thread_status(app, thread).map(|line| {
-            let width = lane(app);
-            let content = col().w_full();
-            let content = if width.is_finite() { content.max_w(width) } else { content };
-            col().w_full().items_center().px(SIDE).pb(28.0).child(content.child(line))
-        });
-        return col().w_full().h_full().child(notice).child(empty).children(status);
+        return col().w_full().h_full().child(notice).child(empty);
     }
     let lane = lane(app);
     let size = cx.layout_size(frame(app, thread));

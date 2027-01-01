@@ -125,7 +125,7 @@ pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) ->
         RowKind::Footer { .. } => 24.0,
         RowKind::Subagents { items, .. } => items.len() as f32 * WORK,
         RowKind::Card { item } => t3_timeline_cards::estimate(app, thread, item),
-        RowKind::Setup { embedded: false } => 6.0 * WORK,
+        RowKind::Setup => 2.0 * WORK,
         RowKind::BotNote(note) => lines(&note.text, 80) * LINE + 46.0,
         _ => WORK,
     };
@@ -183,8 +183,8 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
             let label = working_label(app, *since, *waiting, *compacting, *preparing);
             working(app, ChatPane::of(app, thread), row, label, agents.as_ref(), chip)
         }
-        RowKind::Setup { embedded } => match t3_timeline_cards::setup(app, thread) {
-            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup, *embedded),
+        RowKind::Setup => match t3_timeline_cards::setup(app, thread) {
+            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup),
             None => el(),
         },
         RowKind::Compaction { item: id, active, .. } => match item(app, thread, id) {
@@ -378,7 +378,7 @@ fn working_label(
 ) -> String {
     match since {
         _ if waiting => t(app, "Waiting for you", &[]),
-        _ if preparing => t(app, "Setting up worktree…", &[]),
+        _ if preparing => t(app, "Waiting for the worktree", &[]),
         Some(since) => {
             let words = if compacting { "Compacting for {timer}" } else { "Working for {timer}" };
             t(app, words, &[("timer", tr(app).working(now_since(since)).into())])

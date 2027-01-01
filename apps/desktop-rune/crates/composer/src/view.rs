@@ -331,6 +331,9 @@ fn editor(app: &App, thread: &ThreadRef, edit: &TextEdit) -> El {
     // Still there for a screen reader while the suggestion is drawn over it.
     let (placeholder, ink_of_placeholder) = match suggestion::offered(app, thread) {
         Some(words) => (words.to_owned(), Color::TRANSPARENT),
+        None if t3_timeline_cards::plan_waits(app, thread) => {
+            (t(app, "Or say what to change about the plan", &[]), c.text_faint)
+        }
         None => (t(app, "Ask anything. @ files, $ skills, / commands", &[]), c.text_faint),
     };
     let [of, on_change, on_caret, on_key, on_copy, on_paste, on_chip] =
@@ -455,7 +458,7 @@ fn actions(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<El> {
         Primary::Stop => stop_button(app, thread, stop),
         _ => send_button(app, thread, primary, compact_tokens.as_deref()),
     };
-    actions.push(el().key("main").size(32.0, 32.0).child(main));
+    actions.push(el().key("main").h(32.0).min_w(32.0).child(main));
     // A rejected send restores the draft. Keep Stop beside it until the work ends.
     let landing = stop.is_some_and(|stop| stop != Stop::Done);
     let refused = composer.drafts.get(thread).is_some_and(|draft| draft.background_refusal);
@@ -521,7 +524,14 @@ fn send_button(app: &App, thread: &ThreadRef, primary: Primary, compact: Option<
         _ => label.clone(),
     });
     let of = thread.clone();
-    Button::icon(glyph, label)
+    // A message ends the snooze, which the arrow alone would not say.
+    let wakes = primary == Primary::Send && !off && t3_timeline_cards::is_snoozed(app, thread);
+    let button = if wakes {
+        Button::new(t(app, "Send and wake", &[])).lead(glyph)
+    } else {
+        Button::icon(glyph, label)
+    };
+    button
         .key("send")
         .kind(if off { ButtonKind::Secondary } else { ButtonKind::Primary })
         .size(ButtonSize::Md)

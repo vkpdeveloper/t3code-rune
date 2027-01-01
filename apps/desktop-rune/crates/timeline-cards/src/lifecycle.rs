@@ -93,11 +93,13 @@ fn stopped_by<'a>(detail: &'a ThreadDetail, item: &Item) -> Option<&'a ThreadRef
     })
 }
 
-/// The button that sets up a run's worktree again, when that is what failed or was stopped.
+/// The button that sets up a run's worktree again, when that is what failed or was stopped. The
+/// message box has it for the failure that is in the way now.
 pub(crate) fn retry(app: &App, thread: &ThreadRef, item: &Item) -> Option<El> {
     let detail = app.get::<Store>().detail(thread)?;
     let run = detail.run(item.run_id.as_deref()?)?;
-    if !can_prepare_again(detail, run) {
+    let in_the_way = failed_preparation(detail).is_some_and(|failed| failed.id == run.id);
+    if in_the_way || !can_prepare_again(detail, run) {
         return None;
     }
     let key = format!("prepare-{}", item.id);
@@ -108,20 +110,34 @@ pub(crate) fn retry(app: &App, thread: &ThreadRef, item: &Item) -> Option<El> {
         .size(ButtonSize::Xs)
         .lead(Icon::RotateCcw)
         .busy(busy)
-        .on_press(move |app, tx| {
-            if !state::begin(app, tx, &busy_key) {
-                return;
-            }
-            let key = busy_key.clone();
-            t3_store::retry_preparation(app, tx, &thread, &run, move |app, tx, result| {
-                state::end(app, tx, &key);
-                if let Err(error) = result {
-                    let title = t(app, "Could not retry", &[]);
-                    toast(app, tx, Toast::error(title).description(error.to_string()));
-                }
-            });
-        });
+        .on_press(move |app, tx| prepare_again(app, tx, &thread, &run, &busy_key));
     Some(button.build(app))
+}
+
+pub(crate) fn prepare_again(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    run: &str,
+    busy_key: &str,
+) {
+    if !state::begin(app, tx, busy_key) {
+        return;
+    }
+    let key = busy_key.to_owned();
+    t3_store::retry_preparation(app, tx, thread, run, move |app, tx, result| {
+        state::end(app, tx, &key);
+        if let Err(error) = result {
+            let title = t(app, "Could not retry", &[]);
+            toast(app, tx, Toast::error(title).description(error.to_string()));
+        }
+    });
+}
+
+/// The latest run, when its worktree could not be set up.
+pub(crate) fn failed_preparation(detail: &ThreadDetail) -> Option<&Run> {
+    let run = detail.latest_run().filter(|run| run.status == Status::Failed)?;
+    can_prepare_again(detail, run).then_some(run)
 }
 
 fn can_prepare_again(detail: &ThreadDetail, run: &Run) -> bool {

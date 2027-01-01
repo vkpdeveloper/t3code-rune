@@ -57,7 +57,7 @@ fn unwatched(app: &mut App, tx: &mut Tx, result: Result<(), t3_core::RpcError>) 
     }
 }
 
-/// Requests, background work and the thread status at the end of the chat.
+/// Requests and background work at the end of the chat.
 pub fn now(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Vec<El> {
     let store = app.get::<Store>();
     let Some(own) = store.thread(thread) else { return Vec::new() };
@@ -81,7 +81,7 @@ pub fn now(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Vec<
         lines.children()
     };
     let work = (!background.is_empty()).then(|| lines.work(&background, false, end(true)));
-    attention.into_iter().chain(work).chain(crate::thread_status(app, thread)).collect()
+    attention.into_iter().chain(work).collect()
 }
 
 /// One piece of work in the background, with what the conversation knows about it.

@@ -6,7 +6,7 @@
 //! then writes to 60 times a second. `command`, `works`, `you` and `asked` are the long thread after
 //! its turn, with work and children that go on (see `after.rs`). `missing`, `signed-out`,
 //! `signed-out-cli`, `failed`, `unsupported` and `broken` are what is wrong with its agent.
-//! `snoozed`, `settled` and `woke` show the thread status at the end of the conversation.
+//! `snoozed`, `settled` and `woke` leave the thread like that, which only the message box says.
 //! With `bulk`, `OLDER=1` leaves the history to load page by page, and `GROW=1` adds a message a
 //! second instead of writing. `BACK=1` leaves the thread for another after 4 s and returns.
 //! `MEASURE=1` opens no window and prints how long frames take.
@@ -299,11 +299,17 @@ fn the_lines_at_the_end_stop_the_work_and_open_who_waits() {
 fn the_thread_status_action_targets_the_open_thread() {
     use rune::{AppSpec, Env};
 
-    for (show, command) in
-        [("snoozed", "thread.unsnooze"), ("settled", "thread.unsettle"), ("woke", "thread.visit")]
-    {
+    fn message_box(app: &App, cx: &mut Cx<App>) -> El {
+        let Route::Thread(thread) = &app.route else { return rune::el() };
+        t3_composer_layer::view(app, cx, thread, false).unwrap_or_else(rune::el)
+    }
+    for (show, command, button) in [
+        ("snoozed", "thread.unsnooze", "layer-thread-status-1"),
+        ("settled", "thread.unsettle", "layer-thread-status-0"),
+        ("woke", "thread.visit", "layer-close-thread-status"),
+    ] {
         let size = (390.0, 640.0);
-        let scene = rune::App::new(AppSpec::new("Timeline", size, App::default, view));
+        let scene = rune::App::new(AppSpec::new("Timeline", size, App::default, message_box));
         let handle = scene.handle();
         let mut rt = scene.headless_runtime(size, Env::default());
         rt.state.handle = Some(handle.clone());
@@ -333,14 +339,19 @@ fn the_thread_status_action_targets_the_open_thread() {
         };
         set_access("orchestration:read");
         rt.frame(0.016);
-        assert!(rt.find("thread-status-action").is_none(), "{show}");
+        // Without the permission the button is off, and there is nothing to close.
+        if rt.find(button).is_some() {
+            rt.click(button);
+            rt.frame(0.016);
+        }
+        assert!(commands.recv_timeout(Duration::from_millis(100)).is_err(), "{show}");
         set_access("orchestration:operate");
         rt.frame(0.016);
-        rt.click("thread-status-action");
+        rt.click(button);
         rt.frame(0.016);
         let sent = commands.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(sent["type"], command);
         assert_eq!(sent["threadId"], "long");
-        assert!(rt.find("thread-status-action").is_none());
+        assert!(rt.find(button).is_none(), "{show}");
     }
 }
