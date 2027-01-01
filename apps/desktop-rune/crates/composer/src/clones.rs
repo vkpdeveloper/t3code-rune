@@ -3,18 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{El, Tx, col, row, text};
+use rune::{Tx, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::intent::{Connected, Disconnected, Navigate};
 use t3_core::{App, EnvironmentId, StreamEvent, Subscription, ThreadRef};
 use t3_prefs::{t, t_in};
 use t3_store::{Id, Store, delete_project};
-use t3_ui::{
-    Button, ButtonKind, ButtonSize, Icon, Toast, dismiss_toast, font, icon, is_toast_shown, toast,
-};
+use t3_ui::{Icon, Toast, Tone, dismiss_toast, font, is_toast_shown, toast};
 
 use crate::{Composer, current};
+
+pub(crate) const ROW: &str = "clone";
 
 #[derive(Default)]
 struct Clones {
@@ -287,50 +288,25 @@ fn remove(app: &mut App, tx: &mut Tx, (environment, project): &Key) {
 }
 
 /// How the clone of this thread's project goes.
-pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
     let clone = waiting(app, thread)?;
-    let c = &app.colors;
     let key = (thread.environment.clone(), clone.project_id.clone());
-    let button = |id: &str, label: &str, run: fn(&mut App, &mut Tx, &Key)| {
+    let action = |label: &str, run: fn(&mut App, &mut Tx, &Key)| {
         let key = key.clone();
-        Button::new(t(app, label, &[]))
-            .key(id.to_owned())
-            .kind(ButtonKind::Ghost)
-            .size(ButtonSize::Sm)
-            .on_press(move |app, tx| run(app, tx, &key))
-            .build(app)
+        Action::new(t(app, label, &[]), move |app, tx| run(app, tx, &key))
     };
-    let (detail, buttons) = match clone.phase {
+    let item = Item::new(ROW, Order::Stops, Icon::Download, clone.title(app));
+    let item = match clone.phase {
         Phase::Running | Phase::Done => {
-            (clone.progress(app), vec![button("cancel", "Cancel", cancel)])
+            let item = item.short(t(app, "a clone", &[])).detail(clone.progress(app));
+            return Some(item.action(action("Cancel", cancel).no_number()));
         }
-        phase => {
-            let detail = match phase {
-                Phase::Cancelled => t(app, "Retry to bring in the repository.", &[]),
-                _ => why(app, clone),
-            };
-            let remove = button("remove", "Remove project", remove);
-            (detail, vec![remove, button("retry", "Retry", retry)])
+        Phase::Cancelled => item.detail(t(app, "Retry to bring in the repository.", &[])),
+        Phase::Failed => {
+            let why = text(why(app, clone)).font(font::SMALL).color(app.colors.text_muted).wrap();
+            item.tone(Tone::Error).body(why)
         }
     };
-    let failed = clone.phase == Phase::Failed;
-    let banner = row()
-        .key("clone")
-        .w_full()
-        .pl(16.0)
-        .pr(8.0)
-        .py(8.0)
-        .gap(8.0)
-        .items_center()
-        .child(icon(Icon::Download, 16.0).color(if failed { c.error } else { c.text_muted }))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(text(clone.title(app)).font(font::ROW).color(c.text).truncate())
-                .child(text(detail).font(font::SMALL).color(c.text_muted).wrap()),
-        )
-        .children(buttons);
-    Some(banner)
+    let remove = action("Remove project", remove).no_number();
+    Some(item.action(remove).action(action("Retry", retry).main()))
 }

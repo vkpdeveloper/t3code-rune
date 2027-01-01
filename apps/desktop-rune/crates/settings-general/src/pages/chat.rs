@@ -7,7 +7,7 @@ use t3_prefs::client::{
     SideThreadTarget, ToolCallVisibility,
 };
 use t3_prefs::{t, t_in, ui_state};
-use t3_ui::Toggle;
+use t3_ui::{Button, ButtonKind, ButtonSize, Toggle};
 
 use super::page;
 use crate::index;
@@ -21,12 +21,39 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     page([
         section(app, "Composer", composer(app)),
         section(app, "Follow-ups", [follow_ups(app)]),
+        section(app, "Usage limits", usage_limits(app)),
         section(app, "Subagents and side chats", [side_threads(app)]),
         section(app, "File links", [file_links(app)]),
         section(app, "Opening threads", [opening(app)]),
         section(app, "Activity", [tool_calls(app)]),
         section(app, "Screen reader", screen_reader(app)),
     ])
+}
+
+fn usage_limits(app: &App) -> Vec<El> {
+    let forget = Button::new(t(app, "Forget", &[]))
+        .key("forget-agent-suggestions-button")
+        .kind(ButtonKind::Outline)
+        .size(ButtonSize::Sm)
+        .disabled(t3_handoff::learned(app) == 0)
+        .on_press(t3_handoff::forget)
+        .build(app);
+    vec![
+        device_switch(
+            app,
+            "handoff-by-itself",
+            "Continue a thread with the suggested agent 10 seconds after a usage limit stops it, while this app is open. You can cancel each time.",
+            field!(handoff_by_itself),
+        ),
+        named(app, "forget-agent-suggestions")
+            .description(t(
+                app,
+                "Suggestions follow how you switch between agents. What was learned stays on this computer.",
+                &[],
+            ))
+            .control(forget)
+            .build(app),
+    ]
 }
 
 fn with_modifier(app: &App, source: &str) -> String {

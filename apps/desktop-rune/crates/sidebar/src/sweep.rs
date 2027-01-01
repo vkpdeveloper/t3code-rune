@@ -5,7 +5,7 @@ use t3_core::{App, ThreadRef};
 
 use crate::drag::RowTag;
 use crate::list::{Kind, List, Section};
-use crate::state::{self, LIST, Sidebar};
+use crate::state::{self, Sidebar};
 
 pub struct Sweep {
     origin: ThreadRef,
@@ -43,7 +43,7 @@ pub fn drag(app: &mut App, tx: &mut Tx, thread: &ThreadRef, drag: &mut Drag) {
             drag.data = 1.0;
             let released = drag.phase == Phase::Up;
             let [x, y] = drag.window;
-            tx.elements_at_in(LIST, x, y, move |app: &mut App, hits, tx| {
+            tx.elements_at_in(crate::pager::here(app), x, y, move |app: &mut App, hits, tx| {
                 aim(app, tx, hits.iter().find_map(|hit| hit.data::<RowTag>()), released)
             });
         }

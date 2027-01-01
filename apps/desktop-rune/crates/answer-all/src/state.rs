@@ -574,12 +574,12 @@ fn send(app: &mut App, tx: &mut Tx, serial: u64) {
     let settle = move |app: &mut App, tx: &mut Tx, taken: bool| settled(app, tx, serial, taken);
     let sent = match reply {
         Reply::Decide { decision } => {
-            let reply = t3_requests::Reply::Decide(Decision::parse(&decision), None);
-            t3_requests::reply(app, tx, thread, request, reply, settle)
+            let reply = t3_requests::Answer::Decide(Decision::parse(&decision), None);
+            t3_requests::answer(app, tx, thread, request, reply, settle)
         }
         Reply::Answers { answers } => {
-            let reply = t3_requests::Reply::Answers(answers);
-            t3_requests::reply(app, tx, thread, request, reply, settle)
+            let reply = t3_requests::Answer::Answers(answers);
+            t3_requests::answer(app, tx, thread, request, reply, settle)
         }
         Reply::Redirect { words, message, declined: true } => {
             say(app, tx, serial, thread, NewMessage::text(words), message);
@@ -592,8 +592,8 @@ fn send(app: &mut App, tx: &mut Tx, serial: u64) {
                 .is_some_and(|it| it.response_capability.supports_feedback == Some(true));
             let to = thread.clone();
             let reply =
-                t3_requests::Reply::Decide(Decision::Decline, takes_words.then(|| words.clone()));
-            t3_requests::reply(app, tx, thread, request, reply, move |app, tx, taken| {
+                t3_requests::Answer::Decide(Decision::Decline, takes_words.then(|| words.clone()));
+            t3_requests::answer(app, tx, thread, request, reply, move |app, tx, taken| {
                 if !taken || takes_words {
                     return settled(app, tx, serial, taken);
                 }

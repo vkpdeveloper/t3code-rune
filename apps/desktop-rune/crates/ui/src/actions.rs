@@ -8,7 +8,8 @@ use rune::{
 use t3_core::App;
 
 use crate::button::{Button, ButtonSize};
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
+use crate::motion;
 use crate::state::Ui;
 use crate::toast::{Toast, toast};
 
@@ -112,8 +113,13 @@ pub fn copy_rich_button(
 ) -> El {
     let owned = key.to_owned();
     let copied = is_copied(app, key);
-    let (icon, label) = if copied { (Icon::Check, "Copied") } else { (Icon::Copy, label) };
-    Button::icon(icon, label)
+    let button = if copied {
+        let check = icon(Icon::Check, size.icon()).color(app.colors.text);
+        Button::icon(Icon::Check, "Copied").lead_el(check.transition(motion::check()))
+    } else {
+        Button::icon(Icon::Copy, label)
+    };
+    button
         .key(key)
         .size(size)
         .on_press(move |app, tx| {

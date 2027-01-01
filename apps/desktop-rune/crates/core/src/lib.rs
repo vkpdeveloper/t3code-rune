@@ -4,7 +4,7 @@
 pub mod activity;
 mod chat;
 pub mod citation;
-pub use chat::{ChatPane, HomeThread, PageThread, Panes, SideThread, Split};
+pub use chat::{ChatPane, HomeThread, MoreThreads, PageThread, Panes, SideThread, Split};
 pub mod demo;
 pub mod intent;
 pub mod motion;

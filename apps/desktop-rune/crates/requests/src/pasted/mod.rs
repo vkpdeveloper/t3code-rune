@@ -13,10 +13,13 @@ use std::ops::Range;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::Placement;
 use serde_json::json;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t};
 use t3_store::{Id, new_id, saved_secret_text, saved_secrets};
-use t3_ui::{Button, ButtonKind, ButtonSize, FieldSize, Icon, Popover, Toast, font, icon, motion};
+use t3_ui::{
+    Button, ButtonKind, ButtonSize, FieldSize, Icon, Popover, Toast, Tone, font, icon, motion,
+};
 
 use crate::state::Requests;
 
@@ -249,32 +252,74 @@ fn rename(app: &mut App, tx: &mut Tx, target: &impl Target, id: &Id) {
     }
 }
 
+/// The layer's name for the keys of a message.
+pub const ROW: &str = "keys";
+
+/// The keys that wait beside a message, as a row on the message box.
+pub fn item(app: &App, target: &impl Target) -> Option<Item> {
+    let (keys, edit) = target.draft(app).filter(|(keys, _)| !keys.is_empty())?;
+    let words = "{count, plural, one {{count} pasted key} other {{count} pasted keys}}";
+    let title = t(app, words, &[("count", keys.pending.len().into())]);
+    let why = match keys.duplicates(edit).is_empty() {
+        true => "Secure or remove pending keys before sending.",
+        false => "Resolve duplicate key names before sending.",
+    };
+    let of = target.clone();
+    let secure = Action::new(secure_label(app, keys), move |app, tx| secure(app, tx, &of));
+    let off = match keys.busy {
+        true => Some(t(app, "Securing\u{2026}", &[])),
+        false => cannot_secure(app, target, keys, edit),
+    };
+    Some(
+        Item::new(ROW, Order::Stops, Icon::KeyRound, title.clone())
+            .tone(Tone::Warning)
+            .short(title)
+            .detail(t(app, why, &[]))
+            .body(row().w_full().gap(6.0).flex_wrap().children(chips(app, target, keys, edit)))
+            .action(secure.main().disabled_because(off)),
+    )
+}
+
+fn secure_label(app: &App, keys: &Keys) -> String {
+    match keys.pending.len() {
+        1 => t(app, "Secure key", &[]),
+        count => t(app, "Secure all ({count})", &[("count", count.into())]),
+    }
+}
+
+fn cannot_secure(app: &App, target: &impl Target, keys: &Keys, edit: &TextEdit) -> Option<String> {
+    if !can_store(app, target.thread()) {
+        Some(t(app, "This server cannot store pasted keys.", &[]))
+    } else if !keys.duplicates(edit).is_empty() {
+        Some(t(app, "Resolve duplicate key names first.", &[]))
+    } else {
+        None
+    }
+}
+
+fn chips(app: &App, target: &impl Target, keys: &Keys, edit: &TextEdit) -> Vec<El> {
+    let twice = keys.duplicates(edit);
+    let chip = |key: &PastedKey| {
+        let chip = chip(app, target, key, twice.contains(&key.id), keys.busy);
+        chip.transition(motion::pop())
+    };
+    keys.pending.iter().map(chip).collect()
+}
+
+/// The keys that wait beside an answer.
 pub fn row_of_keys(app: &App, target: &impl Target) -> El {
     let draft = target.draft(app).filter(|(keys, _)| !keys.is_empty());
     let content = draft.map(|(keys, edit)| {
-        let busy = keys.busy;
-        let twice = keys.duplicates(edit);
-        let chips = keys.pending.iter().map(|key| {
-            let chip = chip(app, target, key, twice.contains(&key.id), busy);
-            chip.transition(motion::pop())
-        });
-        let label = match keys.pending.len() {
-            1 => t(app, "Secure key", &[]),
-            count => t(app, "Secure all ({count})", &[("count", count.into())]),
-        };
         let of = target.clone();
-        let button = Button::new(label)
+        let button = Button::new(secure_label(app, keys))
             .key("secure-keys")
             .primary()
             .size(ButtonSize::Sm)
-            .busy(busy)
+            .busy(keys.busy)
             .on_press(move |app, tx| secure(app, tx, &of));
-        let button = if !can_store(app, target.thread()) {
-            button.disabled(true).tooltip(t(app, "This server cannot store pasted keys.", &[]))
-        } else if !twice.is_empty() {
-            button.disabled(true).tooltip(t(app, "Resolve duplicate key names first.", &[]))
-        } else {
-            button
+        let button = match cannot_secure(app, target, keys, edit) {
+            Some(why) => button.disabled(true).tooltip(why),
+            None => button,
         };
         row()
             .key("keys")
@@ -283,7 +328,14 @@ pub fn row_of_keys(app: &App, target: &impl Target) -> El {
             .pb(8.0)
             .gap(8.0)
             .items_end()
-            .child(row().grow(1.0).w(0.0).gap(6.0).flex_wrap().children(chips))
+            .child(
+                row()
+                    .grow(1.0)
+                    .w(0.0)
+                    .gap(6.0)
+                    .flex_wrap()
+                    .children(chips(app, target, keys, edit)),
+            )
             .child(button.build(app))
             .transition(rune::Transition::opacity())
     });

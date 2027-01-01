@@ -7,7 +7,7 @@ use t3_core::{App, ChatPane, Split, ThreadRef};
 use t3_prefs::{t, ui_state};
 use t3_ui::{SplitAxis, SplitHandle, font};
 
-use crate::{ThreadTabs, focus_pane, tabs, take_place, view};
+use crate::{ThreadTabs, focus_pane, panes, tabs, take_place, view};
 
 pub const PAGE: &str = "page";
 pub const SHARE: &str = "threadTabs.share";
@@ -16,9 +16,9 @@ const LEAST: f32 = 340.0;
 /// How far below the tabs one has to be dragged to be over the page.
 const CLEAR: f32 = 16.0;
 /// Around the page, around the halves in it, and between them.
-const GAP: f32 = 6.0;
+pub(crate) const GAP: f32 = 6.0;
 const RADIUS: f32 = 10.0;
-const PANE_RADIUS: f32 = 8.0;
+pub(crate) const PANE_RADIUS: f32 = 8.0;
 /// How many open tabs an empty half offers.
 const OFFERED: usize = 4;
 
@@ -93,17 +93,15 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
     let page = page.h_full().fill(c.canvas).clip_rounded(RADIUS).radius(RADIUS);
     let page =
         if t3_right_panel::leaves_card(app) { page.child_exit(Transition::none()) } else { page };
+    if tabs(app).in_panes {
+        return around(panes::page(app, cx, page, main));
+    }
     let place = cx.layout(PAGE).filter(has_room);
     app.get::<Split>().collapsed.set(place.is_none());
     let here = t3_composer::current(app);
     let halves = app.get::<ThreadTabs>();
     let over = halves.strip.over();
-    // By thread, so that each stays where it is while the two trade places in the app.
-    let key = |thread: Option<&ThreadRef>| match thread {
-        Some(thread) => format!("pane-{}-{}", thread.environment, thread.thread),
-        None => "pane".into(),
-    };
-    let own = col().key(key(here.as_ref())).min_w(0.0).h_full();
+    let own = col().key(pane_key(here.as_ref())).min_w(0.0).h_full();
     let Some([_, _, width, height]) = place else {
         return around(page.child(own.grow(1.0).child(body(main))));
     };
@@ -146,7 +144,7 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
         .build(app);
     let panel_focused = t3_right_panel::has_focus(app);
     let own = card(app, own, !panel_focused).child(body(main)).children(offers(app, here));
-    let side = col().key(key(Some(other))).min_w(0.0).h_full();
+    let side = col().key(pane_key(Some(other))).min_w(0.0).h_full();
     let side = card(app, side, false).child(body(half(app, cx, other)));
     let side = if drawer.as_ref().is_some_and(|it| it.maximized) { side.inert() } else { side };
     let (first, second) = if is_right { (own, side) } else { (side, own) };
@@ -168,9 +166,17 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
     around(page.child(drawer.edge).child(panel))
 }
 
+/// By thread, so that each stays where it is while two trade places in the app.
+pub(crate) fn pane_key(thread: Option<&ThreadRef>) -> String {
+    match thread {
+        Some(thread) => format!("pane-{}-{}", thread.environment, thread.thread),
+        None => "pane".into(),
+    }
+}
+
 /// The conversation in a pane, under its bar if it has one. Keyed, so that it stays as it is when a
 /// split view opens or closes around it.
-fn body(conversation: El) -> El {
+pub(crate) fn body(conversation: El) -> El {
     col().key("pane-body").w_full().grow(1.0).min_h(0.0).child(conversation)
 }
 
@@ -196,13 +202,13 @@ fn target(app: &App) -> El {
 }
 
 /// Open tabs to put where a new thread nothing is written in stands.
-fn offers(app: &App, blank: &ThreadRef) -> Option<El> {
+pub(crate) fn offers(app: &App, blank: &ThreadRef) -> Option<El> {
     if !t3_composer::is_unsent(app, blank) || !t3_composer::is_blank(app, blank) {
         return None;
     }
     let c = &app.colors;
     let others = tabs(app).open.iter().filter(|tab| {
-        *tab != blank && Split::thread(app) != Some(*tab) && !t3_composer::is_unsent(app, tab)
+        *tab != blank && !Split::holds(app, tab) && !t3_composer::is_unsent(app, tab)
     });
     let rows: Vec<El> = others
         .take(OFFERED)
@@ -237,12 +243,14 @@ fn offers(app: &App, blank: &ThreadRef) -> Option<El> {
     Some(col().key("offers").w_full().px(16.0).pb(16.0).items_center().child(list))
 }
 
-fn half(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+pub(crate) fn half(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+    let pane = ChatPane::SIDES.into_iter().find(|pane| Split::in_pane(app, *pane) == Some(thread));
+    let pane = pane.unwrap_or(ChatPane::Side);
     let is_unsent = t3_composer::is_unsent(app, thread);
     let is_popped = t3_popout::is_open(app, thread);
     let content = if is_popped {
         t3_popout::placeholder(app, thread)
-    } else if ChatPane::Side.thread(app) != Some(thread) {
+    } else if pane.thread(app) != Some(thread) {
         el()
     } else {
         let above = if is_unsent { el().grow(1.0) } else { t3_timeline::embedded(app, cx, thread) };
@@ -268,9 +276,9 @@ fn half(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
         body = body
             .on_mount(move |app: &mut App, tx: &mut Tx| {
                 if t3_composer::is_unsent(app, &opened) {
-                    t3_timeline::hold_side(app, &opened);
+                    t3_timeline::hold_in(app, pane, &opened);
                 } else {
-                    t3_timeline::open_side(app, tx, &opened);
+                    t3_timeline::open_in(app, tx, pane, &opened);
                 }
                 tx.instant();
             })
@@ -280,7 +288,7 @@ fn half(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     // A click on selectable text stops at the first focusable ancestor, before the outer card.
     let to = thread.clone();
     let side = col()
-        .key(ChatPane::SIDE_KEY)
+        .key(pane.key().unwrap_or(ChatPane::SIDE_KEY))
         .on_background_press(move |app: &mut App, tx: &mut Tx| focus_pane(app, tx, &to))
         .focusable(true)
         .w_full()

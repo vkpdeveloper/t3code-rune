@@ -4,13 +4,14 @@ use rune::{El, TextStyle, Tx, row, text};
 use t3_core::intent::Panel;
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t};
+use t3_requests::Quick;
 use t3_ui::{Icon, font, icon, machine_icon};
 
 use crate::layout::{Item, Token};
 use crate::pull_requests::{self, has_badge};
 use crate::row::Shape;
-use crate::status::Facts;
-use crate::{Place, RowLook, actions};
+use crate::status::{Facts, News};
+use crate::{Place, RowLook, actions, hold};
 
 /// Everything a row is drawn from.
 pub struct RowView<'a> {
@@ -24,6 +25,11 @@ pub struct RowView<'a> {
     pub machine: Machine<'a>,
     pub terminals: usize,
     pub pressure: Option<String>,
+    pub news: Option<News>,
+    /// What answers the thread from here.
+    pub answers: Vec<Quick>,
+    /// One of them is on its way.
+    pub answered: bool,
 }
 
 #[derive(Hash)]
@@ -173,7 +179,7 @@ impl RowView<'_> {
         open: impl Fn(&mut App, &mut Tx, &ThreadRef) + 'static,
     ) -> El {
         let target = self.target.clone();
-        row()
+        let badge = row()
             .key(key.to_owned())
             .h(16.0)
             .gap(3.0)
@@ -187,7 +193,8 @@ impl RowView<'_> {
             .focusable(true)
             .press_on_return()
             .focus_ring(1.5, 0.0, self.app.colors.focus)
-            .on_press(move |app: &mut App, tx: &mut Tx| open(app, tx, &target))
+            .on_press(move |app: &mut App, tx: &mut Tx| open(app, tx, &target));
+        hold::own_press(badge)
     }
 
     fn pull_request(&self) -> Option<El> {
@@ -236,11 +243,19 @@ impl RowView<'_> {
             .help(label)
     }
 
+    pub fn is_held(&self) -> bool {
+        hold::stage(self.app, self.target).is_some_and(|stage| stage != hold::Stage::Emptying)
+    }
+
     /// What the row says at its end: what the person should not miss, how long the agent has been
     /// at work, or when it last did something.
     pub fn corner(&self) -> El {
         let c = &self.app.colors;
         let facts = &self.facts;
+        if self.is_held() {
+            let words = text(t(self.app, "Keep holding", &[])).font(font::SMALL);
+            return words.color(c.text_muted).nowrap();
+        }
         if let Some(left) = facts.wakes_in(self.app) {
             return row()
                 .gap(4.0)
