@@ -189,3 +189,56 @@ fn profiles_and_the_one_in_front_are_there_after_a_restart() {
     let again = open(test.folder.clone());
     assert_eq!((again.names(), current(&again.app)), (vec!["one".into(), "two".into()], id("two")));
 }
+
+#[test]
+fn the_sheet_grows_out_of_the_control_that_was_pressed() {
+    use rune::{col, el, row};
+
+    const SIDE: f32 = 240.0;
+    let size = (1280.0, 800.0);
+    let scene = rune::App::new(rune::AppSpec::new("Profiles", size, App::default, |app, cx| {
+        let above = el().w_full().grow(1.0);
+        let title = title(app, &on_sidebar(app));
+        let marks = marks(app, SIDE, SIDE, &HashSet::new());
+        let footer = el().w_full().h(40.0);
+        let sidebar = col().w(SIDE).h_full().child(el().key("header").w_full().h(200.0));
+        let sidebar = sidebar.children(title).child(above.key("list"));
+        let sidebar = sidebar.children(marks).child(footer.key("footer"));
+        app.compose(row().w_full().h_full().child(sidebar).child(el().grow(1.0)), cx)
+    }));
+    let mut rt = scene.headless_runtime(size, rune::Env::default());
+    let mut test = test();
+    std::mem::swap(&mut rt.state, &mut test.app);
+    let press = |rt: &mut rune::Runtime<App>, key: &str| {
+        (0..60).for_each(|_| _ = rt.frame(1.0 / 60.0));
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let frames = (0..60).filter_map(|_| {
+            rt.frame(1.0 / 60.0);
+            rt.presented("profile-sheet").map(|(rect, _)| rect)
+        });
+        let frames: Vec<[f32; 4]> = frames.collect();
+        assert!(!frames.is_empty(), "{key} opens nothing");
+        let (first, last) = (frames[0], frames[frames.len() - 1]);
+        assert!(first[2] < last[2], "{key}: it does not grow: {first:?} {last:?}");
+        // Level with the control, and never on its far side.
+        assert!(last[1] < y && y < last[1] + last[3], "{key} at {y}: {last:?}");
+        for rect in frames {
+            let end = |rect: [f32; 4]| rect[0] + rect[2];
+            assert!(x < rect[0] && rect[0] < last[0] + 2.0, "{key}: {rect:?}, then {last:?}");
+            assert!(end(rect) < end(last) + 8.0, "{key}: {rect:?}, then {last:?}");
+        }
+        rt.update(sheet::dismiss);
+    };
+    press(&mut rt, marks::FIRST);
+    rt.update(|app, tx| {
+        let value = json!({ "id": "one", "name": "one", "projects": [] });
+        edit_list(app, tx, |list| list.push(serde_json::from_value(value).unwrap()));
+        go(app, tx, id("one"));
+    });
+    press(&mut rt, marks::PLUS);
+    rt.update(|app, tx| go(app, tx, id("one")));
+    press(&mut rt, "profile-title-face");
+    std::mem::swap(&mut rt.state, &mut test.app);
+}

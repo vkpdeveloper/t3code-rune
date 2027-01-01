@@ -13,6 +13,9 @@ use crate::faces::{self, face};
 use crate::{At, Profiles, delete, duplicate, edit, edit_one, find, go, has_any, sheet, state};
 
 const MENU: &str = "profile-menu";
+const LINE: &str = "profile-title";
+const FACE: &str = "profile-title-face";
+const DOTS: &str = "profile-title-menu";
 const FIELD: &str = "profile-rename";
 
 pub(crate) struct Rename {
@@ -35,7 +38,7 @@ pub fn title(app: &App, at: &At) -> Option<El> {
     let id = profile.id.clone();
     let ink = faces::color(app, &profile.color);
     let mark = row()
-        .key("profile-title-face")
+        .key(FACE)
         .size(24.0, 24.0)
         .ml(-4.0)
         .center()
@@ -49,7 +52,7 @@ pub fn title(app: &App, at: &At) -> Option<El> {
         .focus_ring(1.5, -1.5, c.focus)
         .on_press({
             let id = id.clone();
-            move |app: &mut App, tx: &mut Tx| edit(app, tx, &id, true)
+            move |app: &mut App, tx: &mut Tx| edit(app, tx, &id, true, FACE)
         })
         .child(face(profile, 16.0, ink));
     let renaming = state(app).rename.as_ref().filter(|it| it.id == id);
@@ -102,12 +105,12 @@ pub fn title(app: &App, at: &At) -> Option<El> {
         .focus_ring(1.5, -1.5, c.focus)
         .on_press(move |app: &mut App, tx: &mut Tx| rename(app, tx, &renamed));
     let dots = Button::icon(Icon::Ellipsis, t(app, "Profile menu", &[])).size(ButtonSize::Xs);
-    let dots = menu(app, "profile-title-menu", dots.build(app), |menu| items(app, &id, menu));
-    let line = line.key("profile-title").hover_group().child(mark).child(name);
-    let line =
-        line.child(rune::el().grow(1.0)).child(motion::reveal_on_hover(dots, "profile-title"));
+    let from = format!("{DOTS}-trigger");
+    let dots = menu(app, DOTS, dots.build(app), |menu| items(app, &id, &from, menu));
+    let line = line.key(LINE).hover_group().child(mark).child(name);
+    let line = line.child(rune::el().grow(1.0)).child(motion::reveal_on_hover(dots, LINE));
     Some(line.on_secondary_press(move |app: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-        open_menu(app, tx, &id, [press.x, press.y]);
+        open_menu(app, tx, &id, LINE, [press.x, press.y]);
     }))
 }
 
@@ -134,26 +137,32 @@ pub fn drop_rename(app: &mut App) {
     app.get_mut::<Profiles>().rename = None;
 }
 
-pub(crate) fn open_menu(app: &mut App, tx: &mut Tx, id: &Id, point: [f32; 2]) {
-    app.get_mut::<Profiles>().menu = Some(id.clone());
+pub(crate) fn open_menu(app: &mut App, tx: &mut Tx, id: &Id, from: &str, point: [f32; 2]) {
+    app.get_mut::<Profiles>().menu = Some((id.clone(), from.to_owned()));
     open_menu_at(app, tx, MENU, point);
 }
 
 /// Draws the menu of the profile it was opened on, whatever moves below it.
 pub(crate) fn mark_menu(app: &App) {
-    let Some(id) = state(app).menu.as_ref().filter(|id| find(app, id).is_some()) else { return };
-    context_menu(app, MENU, rune::el(), |menu| items(app, id, menu));
+    let menu = state(app).menu.as_ref().filter(|(id, _)| find(app, id).is_some());
+    let Some((id, from)) = menu else { return };
+    context_menu(app, MENU, rune::el(), |menu| items(app, id, from, menu));
 }
 
-fn items(app: &App, id: &Id, menu: Menu) -> Menu {
+fn items(app: &App, id: &Id, from: &str, menu: Menu) -> Menu {
     let item = |label: &str, glyph: Icon, run: fn(&mut App, &mut Tx, &Id)| {
         let id = id.clone();
         let item = MenuItem::new(t(app, label, &[])).icon(glyph);
         item.on_select(move |app, tx| run(app, tx, &id))
     };
-    menu.item(item("Choose projects", Icon::ListChecks, |app, tx, id| edit(app, tx, id, false)))
+    let edits = |label: &str, glyph: Icon, on_icon: bool| {
+        let (id, from) = (id.clone(), from.to_owned());
+        let item = MenuItem::new(t(app, label, &[])).icon(glyph);
+        item.on_select(move |app, tx| edit(app, tx, &id, on_icon, &from))
+    };
+    menu.item(edits("Choose projects", Icon::ListChecks, false))
         .item(item("Rename", Icon::Pencil, rename))
-        .item(item("Change icon and color", Icon::Palette, |app, tx, id| edit(app, tx, id, true)))
+        .item(edits("Change icon and color", Icon::Palette, true))
         .item(item("Duplicate", Icon::Copy, |app, tx, id| duplicate(app, tx, id)))
         .separator()
         .item(item("Delete", Icon::Trash2, |app, tx, id| delete(app, tx, id)).danger())

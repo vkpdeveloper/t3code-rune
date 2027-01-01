@@ -58,8 +58,8 @@ pub(crate) struct Profiles {
     sheet: Option<sheet::Sheet>,
     lift: Option<marks::Lift>,
     rename: Option<title::Rename>,
-    /// The profile whose menu was last open.
-    menu: Option<Id>,
+    /// The profile whose menu was last open, and the control it was opened on.
+    menu: Option<(Id, String)>,
     /// The project filter each profile had when it was left.
     filters: HashMap<At, Vec<String>>,
     /// The checkout of every project, per machine, since it was last connected.

@@ -1,10 +1,11 @@
 //! The sheet that makes or changes a profile. The sidebar beside it shows every tick at once.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, Drag, DragAutoScroll, El, Key, KeyEvent, Phase, ScrollSpec, TextEdit, Tx, col,
-    el, row, text,
+    Color, Cursor, Drag, DragAutoScroll, El, Key, KeyEvent, Phase, ScrollSpec, SpringPair,
+    TextEdit, Transition, Tx, Vec2, col, el, row, text,
 };
 use t3_core::App;
 use t3_prefs::t;
@@ -14,7 +15,7 @@ use t3_ui::{Button, ButtonSize, FieldSize, Icon, Toast, font, icon, input, motio
 
 use crate::faces::{self, face};
 use crate::saved::{COLORS, Profile};
-use crate::{Profiles, current, edit_list, edit_one, find, go, holds_group, put, state};
+use crate::{Profiles, current, edit_list, edit_one, find, go, holds_group, marks, put, state};
 
 const NAME: &str = "profile-name";
 const SEARCH: &str = "profile-search";
@@ -24,6 +25,8 @@ const FACE: &str = "profile-face";
 const NAME_LIMIT: usize = 40;
 const WIDTH: f32 = 384.0;
 const HEIGHT: f32 = 520.0;
+/// How far it reaches below the control it came from.
+const BELOW: f32 = 32.0;
 const ROW: f32 = 32.0;
 const CELL: f32 = 36.0;
 /// How many icons stand in a line of the grid.
@@ -31,6 +34,10 @@ const ACROSS: usize = 10;
 
 pub(crate) struct Sheet {
     pub id: Id,
+    /// The control that opened it.
+    from: String,
+    /// The middle of that control, kept from the first frame: opening can take the control away.
+    origin: OnceCell<[f32; 2]>,
     /// Not created yet. Closing the sheet drops it.
     pub draft: bool,
     /// The icon still follows the name.
@@ -86,14 +93,17 @@ pub fn make(app: &mut App, tx: &mut Tx) {
 }
 
 fn draft(app: &mut App, tx: &mut Tx, profile: Profile, auto: bool) {
-    show(app, &profile, true, auto);
+    let from = if state(app).list.is_empty() { marks::FIRST } else { marks::PLUS };
+    show(app, &profile, from, true, auto);
     edit_list(app, tx, |list| list.push(profile));
     tx.focus_when_shown(NAME, false);
 }
 
-fn show(app: &mut App, profile: &Profile, draft: bool, auto: bool) {
+fn show(app: &mut App, profile: &Profile, from: &str, draft: bool, auto: bool) {
     app.get_mut::<Profiles>().sheet = Some(Sheet {
         id: profile.id.clone(),
+        from: from.to_owned(),
+        origin: OnceCell::new(),
         draft,
         auto,
         name: TextEdit::new(&profile.name),
@@ -105,11 +115,12 @@ fn show(app: &mut App, profile: &Profile, draft: bool, auto: bool) {
     });
 }
 
-/// Opens the sheet on a profile, on its projects or on its icon.
-pub fn edit(app: &mut App, tx: &mut Tx, id: &str, on_icon: bool) {
+/// Opens the sheet on a profile, on its projects or on its icon. `from` is the key of the control
+/// that was pressed.
+pub fn edit(app: &mut App, tx: &mut Tx, id: &str, on_icon: bool, from: &str) {
     let Some(profile) = find(app, id).cloned() else { return };
     go(app, tx, Some(profile.id.clone()));
-    show(app, &profile, false, false);
+    show(app, &profile, from, false, false);
     tx.animated();
     if on_icon {
         open_icons(app, tx);
@@ -397,13 +408,21 @@ pub fn overlay(app: &App, cx: &mut rune::Cx<App>) -> El {
     let Some((sheet, profile)) =
         state(app).sheet.as_ref().and_then(|sheet| Some((sheet, find(app, &sheet.id)?)))
     else {
-        return el();
+        // Out of the row as the open one is. Else opening would slide it in from the row's end.
+        return el().absolute(0.0, 0.0);
     };
     let side = state(app).side.get();
     let (width, height) = (cx.window_width(), cx.window_height());
     let room = (width - side - 24.0).min(WIDTH);
     let tall = (height - 72.0).min(HEIGHT);
-    let fade = rune::Transition::opacity().springs(motion::OVERLAY);
+    let origin = *sheet.origin.get_or_init(|| {
+        let middle = |[x, y, w, h]: [f32; 4]| [x + w / 2.0, y + h / 2.0];
+        // A hidden sidebar has no such control.
+        cx.window_layout(&sheet.from).map_or([side, height], middle)
+    });
+    let left = side + 12.0;
+    let above = ((origin[1] + BELOW).min(height - 16.0) - tall).max(56.0);
+    let fade = Transition::opacity().springs(motion::OVERLAY);
     let scrim = el()
         .key("profile-scrim")
         .absolute(side, 0.0)
@@ -412,17 +431,24 @@ pub fn overlay(app: &App, cx: &mut rune::Cx<App>) -> El {
         .transition(fade);
     let panel = t3_ui::surface(app, col(), 14.0)
         .key("profile-sheet")
-        .absolute(side + 12.0, height - tall - 16.0)
+        .absolute(left, above)
         .size(room, tall)
         .clip_rounded(14.0)
         .role("dialog")
         .label(t(app, if sheet.draft { "New profile" } else { "Change profile" }, &[]))
         .modal_tx(true, |app: &mut App, tx: &mut Tx| step_back(app, tx))
-        .transition(motion::overlay())
+        .transition(grow([(origin[0] - left) / room, (origin[1] - above) / tall]))
         .child(top(app, sheet, profile, room))
         .child(middle(app, sheet, profile))
         .child(bottom(app, sheet, profile));
     el().absolute(0.0, 0.0).child(scrim).child(panel)
+}
+
+/// Comes out of the control that opened it, at `origin` in parts of the sheet's own size.
+fn grow(origin: [f32; 2]) -> Transition {
+    let enter = Transition::scale_anchor(0.7, Vec2::new(origin[0], origin[1])).allow_small_scale();
+    let springs = SpringPair::new(motion::CONTROL, motion::OVERLAY.exit);
+    Transition::asymmetric(enter, Transition::opacity()).springs(springs)
 }
 
 fn top(app: &App, sheet: &Sheet, profile: &Profile, room: f32) -> El {
