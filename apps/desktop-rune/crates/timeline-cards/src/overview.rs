@@ -10,6 +10,8 @@ use t3_store::{
     Relationship, Run, Status, Store, Subagent, Thread, Timestamp, Workflow, WorkflowAgent,
 };
 
+use crate::problem;
+
 /// A request can outlive the run. Stop and timing still use the actual run state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentStatus {
@@ -44,15 +46,29 @@ pub(crate) struct Agent<'a> {
     pub status: AgentStatus,
     pub active: bool,
     pub subtree_active: bool,
+    /// Its account ran into a limit, and nothing is planned for when that ends.
+    pub limited: bool,
+    /// It or one below it waits for the person.
     needs_user: bool,
-    pub child_count: usize,
+    /// How many of those right below it are not finished.
+    pub busy_children: usize,
     pub started: Option<Timestamp>,
     pub ended: Option<Timestamp>,
     pub updated: Option<Timestamp>,
+    began: i64,
     recent: i64,
 }
 
 impl<'a> Agent<'a> {
+    /// Nothing happens here until the person does something.
+    pub fn is_stuck(&self) -> bool {
+        self.status.needs_user() || self.limited
+    }
+
+    pub fn is_finished(&self) -> bool {
+        !self.subtree_active && !self.needs_user
+    }
+
     pub fn workflow(&self) -> Option<&'a Workflow> {
         self.record.filter(|record| record.remote_child.is_none())?.workflow.as_ref()
     }
@@ -61,9 +77,17 @@ impl<'a> Agent<'a> {
 #[derive(Default)]
 pub(crate) struct Overview<'a> {
     pub agents: Vec<Agent<'a>>,
+    /// How many of `agents` come before the teams that are finished.
+    pub live: usize,
     /// Agents the members of a workflow started, by the member's thread.
     pub under_members: HashMap<&'a str, Vec<Agent<'a>>>,
     pub counts: Counts,
+}
+
+impl<'a> Overview<'a> {
+    pub fn everyone(&self) -> impl Iterator<Item = &Agent<'a>> {
+        self.agents.iter().chain(self.under_members.values().flatten())
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -77,9 +101,10 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, status: AgentStatus) {
+    fn add(&mut self, agent: &Agent) {
         use AgentStatus::*;
-        *match status {
+        *match agent.status {
+            _ if agent.limited => &mut self.waiting,
             NeedsInput | NeedsApproval => &mut self.waiting,
             Run(Status::Pending | Status::Running | Status::Waiting) => &mut self.working,
             Run(Status::Completed) => &mut self.done,
@@ -258,12 +283,16 @@ pub(crate) fn overview<'a>(
             }
         }
     }
-    let agents = flatten(trees);
-    agents
-        .iter()
-        .chain(under_members.values().flatten())
-        .for_each(|agent| counts.add(agent.status));
-    Overview { agents, under_members, counts }
+    let (finished, live): (Vec<_>, Vec<_>) =
+        trees.into_iter().partition(|tree| tree.agent.is_finished());
+    let mut agents = flatten(live);
+    let live = agents.len();
+    let mut finished: Vec<_> = finished.into_iter().map(|tree| (tree.agent.recent, tree)).collect();
+    finished
+        .sort_by(|(a, one), (b, other)| b.cmp(a).then_with(|| one.agent.key.cmp(&other.agent.key)));
+    agents.extend(finished.into_iter().flat_map(|(_, tree)| flatten(vec![tree])));
+    agents.iter().chain(under_members.values().flatten()).for_each(|agent| counts.add(agent));
+    Overview { agents, live, under_members, counts }
 }
 
 /// The thread an agent works in, here or on another machine.
@@ -279,13 +308,9 @@ fn member_threads(workflow: &Workflow) -> impl Iterator<Item = &str> {
     workflow.agents.iter().filter_map(|agent| agent.child_thread_id.as_deref())
 }
 
-/// Requests first, then working agents, then the latest.
+/// The oldest first, whatever they do, so that nobody changes places while you look at them.
 fn in_order(a: &Agent, b: &Agent) -> Ordering {
-    b.needs_user
-        .cmp(&a.needs_user)
-        .then(b.subtree_active.cmp(&a.subtree_active))
-        .then(b.recent.cmp(&a.recent))
-        .then_with(|| a.key.cmp(&b.key))
+    a.began.cmp(&b.began).then_with(|| a.key.cmp(&b.key))
 }
 
 fn flatten<'a>(mut trees: Vec<Tree<'a>>) -> Vec<Agent<'a>> {
@@ -408,7 +433,7 @@ impl<'a> Builder<'a> {
             children.extend(self.children_of(thread, depth + 1));
         }
         let mut agent = agent(key, depth, thread_id, thread, record);
-        agent.child_count = children.len();
+        agent.busy_children = children.iter().filter(|it| !it.agent.is_finished()).count();
         agent.subtree_active |= children.iter().any(|child| child.agent.subtree_active);
         agent.needs_user |= children.iter().any(|child| child.agent.needs_user);
         Tree { agent, children }
@@ -441,6 +466,7 @@ pub(crate) fn agent<'a>(
         (None, None, None) => (None, None),
     };
     let status = AgentStatus::of(thread, status);
+    let limited = !active && thread.is_some_and(problem::stopped_at_limit);
     let ended = ended.filter(|_| !active);
     let recorded = record.map(|record| record.updated_at);
     let changed = thread.map(|thread| thread.updated_at);
@@ -455,11 +481,14 @@ pub(crate) fn agent<'a>(
         status,
         active,
         subtree_active: active,
-        needs_user: status.needs_user(),
-        child_count: 0,
+        limited,
+        needs_user: status.needs_user() || limited,
+        busy_children: 0,
         started,
         ended: ended.filter(|_| !status.needs_user()),
         updated: changed.or(ended).or(recorded).or(started),
+        // Not when it started last: asked again, it stays where it was.
+        began: thread.map(|thread| thread.created_at).or(started).or(recorded).map_or(0, |at| at.0),
         recent: [started, ended, recorded, changed]
             .into_iter()
             .flatten()
@@ -469,6 +498,7 @@ pub(crate) fn agent<'a>(
 }
 
 /// An agent a workflow runs.
+#[derive(Clone)]
 pub(crate) struct Member<'a> {
     pub agent: &'a WorkflowAgent,
     pub status: Status,
@@ -590,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_nest_by_thread_and_by_launcher_and_working_ones_come_first() {
+    fn agents_nest_by_thread_and_by_launcher_and_finished_teams_come_last() {
         let records = [
             record(json!({ "id": "old", "childThreadId": "t1" })),
             record(json!({ "id": "native", "origin": "provider_native", "status": "running" })),
@@ -605,13 +635,49 @@ mod tests {
         let expected =
             [("subagent:native", 0), ("subagent:helper", 1), ("thread:t1", 0), ("thread:t2", 1)];
         assert_eq!(listed(&found), expected);
+        assert_eq!(found.live, 2, "the helper is done, but the one it works for is not");
         assert_eq!(found.counts, Counts { working: 1, done: 2, idle: 1, ..Counts::default() });
     }
 
     #[test]
-    fn an_approval_in_a_nested_agent_moves_its_whole_team_ahead_of_running_agents() {
+    fn agents_keep_their_places_until_their_whole_team_is_finished() {
+        let ids = |status: [&str; 3]| {
+            let threads = [
+                thread(json!({"id":"a","status":status[0],"createdAt":"2026-01-01T00:00:01Z"})),
+                thread(json!({"id":"b","status":status[1],"createdAt":"2026-01-01T00:00:02Z"})),
+                thread(json!({"id":"b1","parent":"b","status":status[2]})),
+            ];
+            let store = Store::default();
+            let found = overview(&store, "root", &[], &[], threads.iter());
+            let ids: Vec<_> = found.agents.iter().map(|it| it.key.replace("thread:", "")).collect();
+            (ids.join(" "), found.live)
+        };
+        assert_eq!(ids(["running", "running", "running"]), ("a b b1".into(), 3));
+        assert_eq!(ids(["running", "completed", "running"]), ("a b b1".into(), 3));
+        assert_eq!(ids(["completed", "running", "completed"]), ("b b1 a".into(), 2));
+        assert_eq!(ids(["running", "completed", "completed"]), ("a b b1".into(), 1));
+    }
+
+    #[test]
+    fn an_agent_at_its_limit_waits_for_the_person_until_a_resume_is_planned() {
+        let at = |plan: Value| {
+            let threads = [thread(json!({
+                "status": "failed", "latestRunId": "r", "lastErrorClass": "usage_limit",
+                "usageLimitResetAt": "2100-01-01T00:00:00Z", "limitRecovery": plan,
+            }))];
+            let store = Store::default();
+            let found = overview(&store, "root", &[], &[], threads.iter());
+            (found.agents[0].is_stuck(), found.live, found.counts.waiting)
+        };
+        assert_eq!(at(Value::Null), (true, 1, 1));
+        let plan = json!({ "runId": "r", "resetAt": "2100-01-01T00:00:00Z", "autoResume": true });
+        assert_eq!(at(plan), (false, 0, 0));
+    }
+
+    #[test]
+    fn an_approval_in_a_nested_agent_keeps_its_whole_team_out_of_the_finished_ones() {
         let threads = [
-            thread(json!({"id":"running","status":"running"})),
+            thread(json!({"id":"done"})),
             thread(json!({"id":"parent"})),
             thread(json!({"id":"child","parent":"parent", "pendingRuntimeRequest": {
                 "id":"request", "kind":"command", "createdAt":"2026-01-01T00:00:00Z", "blocking":true
@@ -619,10 +685,8 @@ mod tests {
         ];
         let store = Store::default();
         let found = overview(&store, "root", &[], &[], threads.iter());
-        assert_eq!(
-            listed(&found),
-            [("thread:parent", 0), ("thread:child", 1), ("thread:running", 0)]
-        );
+        assert_eq!(listed(&found), [("thread:parent", 0), ("thread:child", 1), ("thread:done", 0)]);
+        assert_eq!(found.live, 2);
     }
 
     #[test]

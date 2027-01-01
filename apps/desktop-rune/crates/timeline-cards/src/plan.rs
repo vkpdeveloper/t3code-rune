@@ -247,6 +247,14 @@ fn write(app: &mut App, tx: &mut Tx) {
     });
 }
 
+/// A finished plan nobody has acted on, in a thread that is free to start on it.
+pub fn can_implement(app: &App, thread: &ThreadRef, plan: &ProposedPlan) -> bool {
+    let store = app.get::<Store>();
+    let waits = store.detail(thread).and_then(|detail| detail.plan(&plan.plan_id));
+    let free = store.thread(thread).is_some_and(|shell| !shell.is_working());
+    !plan.streaming && free && waits.is_some_and(|plan| &*plan.status == "active")
+}
+
 /// The newest plan, while nobody has started it and the thread is free to. `true` when the
 /// conversation has moved on from it: a message came after it and the thread plans no more.
 fn undecided<'a>(app: &'a App, thread: &ThreadRef) -> Option<(&'a Arc<Item>, bool)> {
@@ -418,7 +426,8 @@ fn implement(app: &App, thread: &ThreadRef, key: &str, item: &Item) -> Option<El
     Some(row().gap(4.0).child(main).child(more))
 }
 
-fn message(markdown: &str, source: &(Id, Id)) -> NewMessage {
+/// The message that asks for a plan to be carried out. `source` is its thread and its id.
+pub fn message(markdown: &str, source: &(Id, Id)) -> NewMessage {
     NewMessage {
         source_plan: Some(source.clone()),
         ..NewMessage::text(plan_text::implement_prompt(markdown))

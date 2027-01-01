@@ -23,6 +23,7 @@ fn scene(word: &str) -> bool {
 fn setup(app: &mut App) {
     let folder = std::env::temp_dir().join(format!("thread-tabs-scene-{}", t3_store::new_id()));
     t3_store::register(app);
+    t3_activity::register(app);
     t3_prefs::register_in(app, &folder);
     t3_ui::register(app);
     t3_markdown::register(app);

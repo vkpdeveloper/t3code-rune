@@ -9,7 +9,7 @@ use crate::options::{self, Ultrathink};
 use crate::picker::Change;
 use crate::provider;
 use crate::rules::{Draft, Given, Lock, Sticky, effective_mode, offered_modes, toggle_several};
-use crate::search::{Fields, score};
+use crate::search::{Fields, Lowered, score};
 use crate::select::pick;
 
 struct Server {
@@ -237,9 +237,29 @@ fn a_select_keeps_options_for_the_same_model_only() {
         instance: "claudeAgent".into(),
         model: model.into(),
         more: false,
+        set: Vec::new(),
+        is_effort: false,
     };
     assert_eq!(pick(&catalog, Some(&current), to("sonnet")), Some(current.clone()));
     assert_eq!(pick(&catalog, Some(&current), to("opus")), Some(plain("claudeAgent", "opus")));
+}
+
+#[test]
+fn a_select_takes_a_model_with_the_options_typed_beside_it() {
+    let server = two_providers();
+    let catalog = server.catalog();
+    let current = chosen("claudeAgent", "sonnet", low());
+    let set = serde_json::from_value(json!([{ "id": "effort", "value": "high" }])).unwrap();
+    let change = Change::Model {
+        instance: "claudeAgent".into(),
+        model: "sonnet".into(),
+        more: false,
+        set,
+        is_effort: true,
+    };
+    let picked = pick(&catalog, Some(&current), change).unwrap();
+    let level = picked.option("effort").cloned();
+    assert_eq!(level, Some(t3_prefs::types::OptionValue::Text("high".into())));
 }
 
 #[test]
@@ -380,8 +400,8 @@ fn search_ranks_exact_names_first_and_forgives_gaps() {
         slug,
         is_favorite: false,
     };
-    let sonnet = fields("Sonnet 5", "claude-sonnet-5");
-    let old = fields("Sonnet 4.5", "claude-sonnet-4-5");
+    let sonnet: Lowered = fields("Sonnet 5", "claude-sonnet-5").lowered();
+    let old = fields("Sonnet 4.5", "claude-sonnet-4-5").lowered();
     assert!(score("sonnet 5", &sonnet) < score("sonnet 5", &old));
     assert!(score("snnt", &sonnet).is_some());
     assert!(score("claude 4", &old).is_some());
@@ -465,6 +485,7 @@ fn effort_shortcut_targets_the_visible_control_in_both_layouts() {
         several: &[],
         ultrathink: Ultrathink::None,
         keep_hidden: false,
+        saved: &|_, _| None,
         change: std::rc::Rc::new(|_, _, _| {}),
     };
     let app = t3_core::App::default();

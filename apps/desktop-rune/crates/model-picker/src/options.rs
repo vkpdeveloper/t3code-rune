@@ -164,11 +164,24 @@ fn split_ultracode(saved: &[ModelOption], has_switch: bool) -> Vec<ModelOption> 
 
 /// Every option after one was changed.
 pub fn changed(controls: &[Control], changed: &str, to: OptionValue) -> Vec<ModelOption> {
+    all_with(controls, &[ModelOption { id: changed.to_owned(), value: to }])
+}
+
+/// Every option of a model that runs with `saved`, after `set` was changed.
+pub fn with(
+    capabilities: Option<&ModelCapabilities>,
+    saved: &[ModelOption],
+    set: &[ModelOption],
+) -> Vec<ModelOption> {
+    all_with(&controls(capabilities, saved), set)
+}
+
+fn all_with(controls: &[Control], set: &[ModelOption]) -> Vec<ModelOption> {
     controls
         .iter()
         .filter_map(|control| {
-            let value = if id(control) == changed { Some(to.clone()) } else { value(control) };
-            Some(ModelOption { id: id(control).to_owned(), value: value? })
+            let set = set.iter().find(|it| it.id == id(control)).map(|it| it.value.clone());
+            Some(ModelOption { id: id(control).to_owned(), value: set.or_else(|| value(control))? })
         })
         .collect()
 }

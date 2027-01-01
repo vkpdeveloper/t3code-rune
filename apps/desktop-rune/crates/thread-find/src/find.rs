@@ -279,16 +279,13 @@ pub(crate) fn shown_in(
 
 fn current(app: &App, pane: ChatPane) -> Option<&Open> {
     let panes = app.try_get::<Panes<Find>>()?;
-    let find = match pane {
-        ChatPane::Main => &panes.main,
-        ChatPane::Side => &panes.side,
-    };
+    let find = pane.of_panes(panes);
     let open = find.open.as_ref()?;
     (pane.thread(app) == Some(&open.thread)).then_some(open)
 }
 
-pub fn forget_side(app: &mut App) {
-    let find = ChatPane::Side.get_mut::<Find>(app);
+pub fn forget_side(app: &mut App, pane: ChatPane) {
+    let find = pane.get_mut::<Find>(app);
     *find = Find { turn: find.turn + 1, ..Find::default() };
 }
 
@@ -296,6 +293,8 @@ fn key(pane: ChatPane) -> &'static str {
     match pane {
         ChatPane::Main => KEY,
         ChatPane::Side => SIDE,
+        ChatPane::Third => "third-thread-find",
+        ChatPane::Fourth => "fourth-thread-find",
     }
 }
 

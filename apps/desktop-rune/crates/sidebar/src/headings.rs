@@ -6,7 +6,9 @@ use t3_core::App;
 use t3_prefs::{t, t_in, tr};
 use t3_sidebar_chrome::group_icon;
 use t3_store::{Store, ThreadStatus};
-use t3_ui::{Button, ButtonSize, Icon, disclosure_chevron, font, icon, motion, status_dot};
+use t3_ui::{
+    Button, ButtonKind, ButtonSize, Icon, disclosure_chevron, font, icon, motion, status_dot,
+};
 
 use crate::list::{Folder, SETTLED_PAGE, Section, folder_key, shelf_key};
 use crate::menus;
@@ -73,12 +75,31 @@ pub fn shelf(app: &App, section: Section, threads: usize, open: bool, target: bo
     el().w_full().pt(8.0).pb(2.0).child(line)
 }
 
-/// Over the threads that need the person. It has nothing to press, as they are always on show.
+/// Over the threads that need the person. It does not fold, as they are always on show. Its button
+/// answers them one after the other.
 pub fn needs_you(app: &App, key: &str, threads: usize) -> El {
     let name = t(app, "Needs you", &[]);
     let words = text(name.clone()).font(font::SMALL_MEDIUM).color(app.colors.text_muted);
-    let line = row().w_full().h(28.0).px(8.0).gap(6.0).items_center().role("heading").label(name);
-    el().w_full().pt(8.0).pb(2.0).child(line.child(words).child(count(app, key, threads)))
+    let heading = row().gap(6.0).items_center().role("heading").label(name);
+    let heading = heading.child(words).child(count(app, key, threads));
+    let line = row().w_full().h(28.0).pl(8.0).pr(2.0).items_center();
+    let line = line.child(heading).child(el().grow(1.0)).children(answer_all(app));
+    el().w_full().pt(8.0).pb(2.0).child(line)
+}
+
+fn answer_all(app: &App) -> Option<El> {
+    const COMMAND: &str = "agents.answerAll";
+    let label = t(app, "Answer all", &[]);
+    let mut button = Button::new(label.clone())
+        .key("answer-all-open")
+        .tooltip(label)
+        .kind(ButtonKind::GhostMuted)
+        .size(ButtonSize::Xs)
+        .on_press(|app, tx| _ = app.run_command(COMMAND, tx));
+    if let Some(keys) = t3_prefs::keys::label(app, COMMAND) {
+        button = button.shortcut(keys);
+    }
+    app.has_command(COMMAND).then(|| button.build(app))
 }
 
 /// The most pressing thing among threads a closed folder hides. Those that need the person are

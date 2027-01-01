@@ -107,6 +107,8 @@ pub enum RowKind {
     },
     TurnFold {
         toggle: Key,
+        /// Its own run, then those that news woke.
+        runs: Arc<[Id]>,
         label: FoldLabel,
         elapsed: Option<i64>,
         agents: usize,
