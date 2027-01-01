@@ -169,7 +169,7 @@ impl Body<'_> {
         );
         note.sending = self.sending;
         let files = note.split();
-        let mut rows = col().key(format!("message-{}", self.key)).w_full().gap(4.0).items_end();
+        let mut rows = col().key(self.group()).w_full().gap(4.0).items_end();
         if message.fresh_context == Some(true) {
             rows = rows.child(divider(app, t!(app, "New session")));
         }
@@ -474,7 +474,14 @@ impl Body<'_> {
                     .build(app),
             );
         }
-        motion::reveal_on_hover(line.h(24.0).mr(-5.0), format!("message-{}", self.key))
+        motion::reveal_on_hover(line.h(24.0).mr(-5.0), self.group())
+    }
+
+    /// Named after the message and not its item, so it is the same one before and after the
+    /// server has it. The composer names it too, for a sent message to fly to its bubble.
+    fn group(&self) -> String {
+        let message = &*self.message.message_id;
+        format!("message-{}", if message.is_empty() { self.key } else { message })
     }
 }
 

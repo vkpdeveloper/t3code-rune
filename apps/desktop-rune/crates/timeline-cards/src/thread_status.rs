@@ -1,21 +1,31 @@
-//! The thread's own status follows the last message and any background work.
+//! A snoozed, settled or archived thread, and one that just woke.
 
-use rune::{El, row, text};
+use rune::{Cx, Tx};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ChatPane, ThreadRef};
 use t3_prefs::{t, t_in, tr};
 use t3_store::{Store, Timestamp};
-use t3_ui::{Icon, font, icon, text_button};
+use t3_ui::{Icon, Tone};
 
 use crate::{clock, problem};
 
+const ROW: &str = "thread-status";
+
 #[derive(Clone, Copy, PartialEq)]
 enum State {
+    Archived,
     Snoozed(Timestamp),
     Settled(Option<Timestamp>),
     Woke(Timestamp),
 }
 
 fn state(app: &App, key: &ThreadRef) -> Option<State> {
+    let store = app.get::<Store>();
+    // The list drops an archived thread, and the open conversation still knows it.
+    let listed = store.thread(key).map(|it| &**it);
+    if listed.or(store.detail(key).map(|detail| &detail.thread))?.is_archived() {
+        return Some(State::Archived);
+    }
     let facts = t3_sidebar_row::facts(app, key)?;
     let thread = facts.thread;
     if facts.snoozed {
@@ -29,6 +39,11 @@ fn state(app: &App, key: &ThreadRef) -> Option<State> {
         return Some(State::Settled(thread.settled_at));
     }
     facts.woke.then_some(State::Woke(thread.snoozed_until?))
+}
+
+/// Whether the next message ends a snooze.
+pub fn is_snoozed(app: &App, key: &ThreadRef) -> bool {
+    t3_sidebar_row::facts(app, key).is_some_and(|facts| facts.snoozed)
 }
 
 fn blocked(app: &App, key: &ThreadRef) -> Option<&'static str> {
@@ -48,72 +63,90 @@ fn blocked(app: &App, key: &ThreadRef) -> Option<&'static str> {
     }
 }
 
-pub fn thread_status(app: &App, key: &ThreadRef) -> Option<El> {
+/// The state of the thread and the way out of it, on the message box. No number keys: none of this
+/// asks for an answer, and a message may start with a number.
+pub(crate) fn rows(app: &App, _: &mut Cx<App>, key: &ThreadRef) -> Vec<Item> {
+    row(app, key).into_iter().collect()
+}
+
+fn row(app: &App, key: &ThreadRef) -> Option<Item> {
     let current = state(app, key)?;
     let now = Timestamp::now();
     let minute = now.0 + 60_000 - now.0.rem_euclid(60_000);
-    let (mark, label, action) = match current {
+    let why = blocked(app, key).map(|why| t(app, why, &[]));
+    let action = |label: &str, act: fn(&mut App, &mut Tx, &ThreadRef)| {
+        let press = guarded(app, key, current, act);
+        Action::new(t(app, label, &[]), press).no_number().disabled_because(why.clone())
+    };
+    Some(match current {
         State::Snoozed(until) => {
-            let label = if Timestamp::parse(t3_sidebar_row::INDEFINITE) == Some(until) {
+            let title = if Timestamp::parse(t3_sidebar_row::INDEFINITE) == Some(until) {
                 t_in(app, "thread status", "Snoozed", &[])
             } else {
+                // The day it names changes at midnight, and the row goes when the thread wakes.
                 clock::redraw_at(app, minute.min(until.0));
-                let left = t3_sidebar_row::wake_label(&tr(app), until, now);
-                t(app, "Snoozed, {remaining} left", &[("remaining", left.into())])
+                let time = tr(app).upcoming(until.0, now.0);
+                t(app, "Snoozed until {time}", &[("time", time.into())])
             };
-            (Icon::AlarmClock, label, "Wake now")
+            Item::new(ROW, Order::Stops, Icon::AlarmClock, title)
+                .short(t_in(app, "thread status", "Snoozed", &[]))
+                .action(action("Change", pick_time))
+                .action(action("Wake now", |app, tx, key| {
+                    t3_sidebar_row::wake(app, tx, std::slice::from_ref(key));
+                }))
+        }
+        State::Woke(_) => {
+            let title = t(app, "Woke from snooze", &[]);
+            let row = Item::new(ROW, Order::Notes, Icon::AlarmClock, title)
+                .tone(Tone::Info)
+                .action(action("Snooze again", pick_time));
+            if why.is_some() {
+                row
+            } else {
+                row.close(guarded(app, key, current, t3_sidebar_row::dismiss_woke))
+            }
         }
         State::Settled(at) => {
-            let label = if let Some(at) = at {
+            let title = if let Some(at) = at {
                 clock::redraw_at(app, minute);
                 let ago = tr(app).ago(at.0, now.0);
                 t(app, "Settled {time}", &[("time", ago.into())])
             } else {
                 t_in(app, "thread status", "Settled", &[])
             };
-            (Icon::CheckCircle2, label, "Un-settle")
+            Item::new(ROW, Order::Notes, Icon::CheckCircle2, title)
+                .action(action("Un-settle", |app, tx, key| {
+                    t3_sidebar_row::unsettle(app, tx, std::slice::from_ref(key))
+                }))
         }
-        State::Woke(_) => (Icon::AlarmClock, t(app, "Woke from snooze", &[]), "Dismiss"),
-    };
-    let c = &app.colors;
-    let action = t(app, action, &[]);
-    let button = if let Some(why) = blocked(app, key) {
-        text(action)
-            .font(font::SMALL_MEDIUM)
-            .color(c.text_faint)
-            .role("button")
-            .focusable(true)
-            .aria_disabled(true)
-            .help(t(app, why, &[]))
-    } else {
-        let pane = ChatPane::of(app, key);
-        let key = key.clone();
-        text_button(app, "thread-status-action", action, move |app, tx| {
-            // A new snooze can replace the one under the pointer.
-            if pane.thread(app) != Some(&key)
-                || state(app, &key) != Some(current)
-                || blocked(app, &key).is_some()
-            {
-                return;
-            }
-            match current {
-                State::Snoozed(_) => t3_sidebar_row::wake(app, tx, std::slice::from_ref(&key)),
-                State::Settled(_) => t3_sidebar_row::unsettle(app, tx, std::slice::from_ref(&key)),
-                State::Woke(_) => t3_sidebar_row::dismiss_woke(app, tx, &key),
-            }
-        })
-    };
-    Some(
-        row()
-            .w_full()
-            .min_h(24.0)
-            .gap(6.0)
-            .items_center()
-            .child(icon(mark, 14.0).color(c.text_muted))
-            .child(text(label).font(font::SMALL).color(c.text_muted).truncate().shrink().min_w(0.0))
-            .child(text("·").font(font::SMALL).color(c.text_faint))
-            .child(button),
-    )
+        State::Archived => Item::new(ROW, Order::Stops, Icon::Archive, t(app, "Archived", &[]))
+            .detail(t(app, "Bring it back to send a message", &[]))
+            .action(action("Bring back", t3_sidebar_row::unarchive).main()),
+    })
+}
+
+/// Today's menu of times, under the button that asks for it: the first one of the row.
+fn pick_time(app: &mut App, tx: &mut Tx, key: &ThreadRef) {
+    t3_sidebar_row::open_snooze_menu(app, tx, key, format!("layer-{ROW}-0"));
+}
+
+/// Acts only while the thread is as the row showed it: a new snooze can replace the one under the
+/// pointer.
+fn guarded(
+    app: &App,
+    key: &ThreadRef,
+    shown: State,
+    act: fn(&mut App, &mut Tx, &ThreadRef),
+) -> impl Fn(&mut App, &mut Tx) + 'static {
+    let (pane, key) = (ChatPane::of(app, key), key.clone());
+    move |app, tx| {
+        if pane.thread(app) == Some(&key)
+            && state(app, &key) == Some(shown)
+            && blocked(app, &key).is_none()
+        {
+            act(app, tx, &key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +183,7 @@ mod tests {
         assert!(matches!(state(&app, &key), Some(State::Settled(_))));
         fixtures::patch(&mut app, &mut tx, "long", json!({"settledOverride": "active"}));
         assert!(state(&app, &key).is_none());
+        fixtures::patch(&mut app, &mut tx, "long", json!({ "archivedAt": now }));
+        assert!(matches!(state(&app, &key), Some(State::Archived)));
     }
 }

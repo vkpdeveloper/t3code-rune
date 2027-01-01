@@ -29,7 +29,7 @@ pub fn register(app: &mut App) {
         // A page can embed a bot chat that reads incoming updates automatically.
         let open = match ChatPane::focused(tx) {
             ChatPane::Main => current(app),
-            ChatPane::Side => ChatPane::Side.thread(app),
+            side => side.thread(app),
         };
         let Some(reference) = open.cloned() else { return };
         let Some(thread) = app.get::<Store>().thread(&reference) else { return };

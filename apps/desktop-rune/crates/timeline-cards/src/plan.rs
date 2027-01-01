@@ -1,11 +1,17 @@
-//! Proposed plans: read, copy, save and carry out.
+//! Proposed plans: read, copy and save them in the conversation, decide on them on the message box.
+
+use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
 use serde_json::json;
-use t3_core::intent::Navigate;
+use t3_composer_layer::{self as layer, Action, Order};
+use t3_core::intent::{Navigate, RevealItem};
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::t;
-use t3_store::{Id, InteractionMode, Item, NewMessage, NewThread, ProposedPlan, Store, Workspace};
+use t3_store::{
+    Id, InteractionMode, Item, ItemBody, NewMessage, NewThread, ProposedPlan, Store, Workspace,
+};
 use t3_ui::{
     Button, ButtonKind, ButtonSize, Dialog, FieldSize, Icon, MenuItem, Toast, font, input,
     is_copied, labelled, menu, toast,
@@ -67,7 +73,8 @@ pub(crate) fn card(
             .on_press(move |app, tx| state::set_open(app, tx, &toggled, folded))
             .build(app)
     });
-    let implement = can_implement(app, thread, plan).then(|| implement(app, thread, &key, plan));
+    let decides = decides_here(app, thread, plan);
+    let implement = decides.then(|| implement(app, thread, &key, item)).flatten();
     let foot = (fold.is_some() || implement.is_some()).then(|| {
         row()
             .w_full()
@@ -248,20 +255,158 @@ pub fn can_implement(app: &App, thread: &ThreadRef, plan: &ProposedPlan) -> bool
     !plan.streaming && free && waits.is_some_and(|plan| &*plan.status == "active")
 }
 
-fn implement(app: &App, thread: &ThreadRef, key: &str, plan: &ProposedPlan) -> El {
+/// The newest plan, while nobody has started it and the thread is free to. `true` when the
+/// conversation has moved on from it: a message came after it and the thread plans no more.
+fn undecided<'a>(app: &'a App, thread: &ThreadRef) -> Option<(&'a Arc<Item>, bool)> {
+    let store = app.get::<Store>();
+    let (shell, detail) = (store.thread(thread)?, store.detail(thread)?);
+    let is_active =
+        |plan: &t3_store::Plan| &*plan.kind == "proposed_plan" && &*plan.status == "active";
+    if !detail.plans.iter().any(is_active)
+        || shell.is_working()
+        || store.sending(thread).next().is_some()
+    {
+        return None;
+    }
+    let mut answered = false;
+    for item in detail.items().rev() {
+        match &item.body {
+            ItemBody::ProposedPlan(plan) => {
+                let waits = !plan.streaming && detail.plan(&plan.plan_id).is_some_and(is_active);
+                let passed = answered && shell.interaction_mode != InteractionMode::Plan;
+                return waits.then_some((item, passed));
+            }
+            ItemBody::UserMessage(_) => answered = true,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The plan whose decision waits on the message box, where the next message changes it.
+fn waiting<'a>(app: &'a App, thread: &ThreadRef) -> Option<&'a Arc<Item>> {
+    undecided(app, thread).filter(|(_, passed)| !passed).map(|(item, _)| item)
+}
+
+pub fn plan_waits(app: &App, thread: &ThreadRef) -> bool {
+    waiting(app, thread).is_some()
+}
+
+/// A plan the conversation has moved on from can still be started, from its own card.
+fn decides_here(app: &App, thread: &ThreadRef, plan: &ProposedPlan) -> bool {
+    undecided(app, thread).is_some_and(|(item, passed)| {
+        passed && matches!(&item.body, ItemBody::ProposedPlan(it) if it.plan_id == plan.plan_id)
+    })
+}
+
+fn steps(app: &App, item: &Arc<Item>, markdown: &str) -> Rc<[String]> {
+    let mut known = app.get::<state::Cards>().steps.borrow_mut();
+    if let Some((_, steps)) = known.as_ref().filter(|(of, _)| Arc::ptr_eq(of, item)) {
+        return Rc::clone(steps);
+    }
+    let steps: Rc<[String]> = plan_text::steps(markdown).into();
+    *known = Some((Arc::clone(item), Rc::clone(&steps)));
+    steps
+}
+
+/// The decision, on the message box.
+pub(crate) fn rows(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<layer::Item> {
+    let Some(item) = waiting(app, thread) else { return Vec::new() };
+    let ItemBody::ProposedPlan(plan) = &item.body else { return Vec::new() };
+    let key = format!("plan-{}", item.id);
+    let busy_key = format!("{key}-implement");
+    let sending = state::is_busy(app, &busy_key).then(|| t(app, "Sending...", &[]));
+    let steps = steps(app, item, &plan.markdown);
+    let mut row =
+        layer::Item::new(key.clone(), Order::Asks, Icon::ListTodo, t(app, "Plan ready", &[]))
+            .short(t(app, "a plan", &[]));
+    if !steps.is_empty() {
+        let count = "{count, plural, one {{count} step} other {{count} steps}}";
+        let shown_key = format!("{key}-steps");
+        let shown = state::is_open(app, &shown_key, true);
+        row = row.detail(t(app, count, &[("count", steps.len().into())]));
+        // Beside another thread the title needs the room, and Escape folds the list as well.
+        let narrow = cx.layout_size(&format!("layer-row-{key}")).is_some_and(|[w, _]| w < 520.0);
+        if !(narrow && shown) {
+            let label = if shown { "Hide steps" } else { "Show steps" };
+            let toggle =
+                move |app: &mut App, tx: &mut Tx| state::set_open(app, tx, &shown_key, !shown);
+            row = row.action(Action::new(t(app, label, &[]), toggle).no_number());
+        }
+        if shown {
+            row = row.body(step_list(app, thread, item, &steps));
+        }
+    }
+    let start = |label: &str, start| {
+        let press = starts(thread, item, &busy_key, start);
+        Action::new(t(app, label, &[]), press).disabled_because(sending.clone())
+    };
+    let elsewhere = start("Implement in a new thread", implement_new as Start).no_number();
+    vec![row.action(elsewhere).action(start("Implement", implement_here as Start).main())]
+}
+
+fn step_list(app: &App, thread: &ThreadRef, item: &Arc<Item>, steps: &[String]) -> El {
+    let c = &app.colors;
+    let step = |(at, step): (usize, &String)| {
+        let (thread, id) = (thread.clone(), item.id.clone());
+        row()
+            .key(format!("plan-step-{at}"))
+            .w_full()
+            .min_h(28.0)
+            .gap(8.0)
+            .items_center()
+            .hover_group()
+            .role("button")
+            .label(step.clone())
+            .focusable(true)
+            .keyboard_focus_only()
+            .press_on_return()
+            .preserve_focus_on_press(true)
+            .radius(6.0)
+            .focus_ring(1.5, 0.0, c.focus)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                // All of it is in view there, and not only its first lines.
+                state::set_open(app, tx, &format!("plan-{id}"), true);
+                app.emit(tx, RevealItem { thread: thread.clone(), item: id.clone() });
+            })
+            .child(text((at + 1).to_string()).font(font::ROW).color(c.text_faint).w(16.0))
+            .child(
+                text(step.clone())
+                    .font(font::ROW)
+                    .color(c.text_muted)
+                    .group_color(c.text)
+                    .truncate()
+                    .grow(1.0)
+                    .w(0.0),
+            )
+    };
+    col().w_full().children(steps.iter().enumerate().map(step))
+}
+
+/// Starts a plan, here or in a thread of its own.
+type Start = fn(&mut App, &mut Tx, &ThreadRef, &str, &str, &(Id, Id));
+
+fn starts(
+    thread: &ThreadRef,
+    item: &Arc<Item>,
+    busy_key: &str,
+    start: Start,
+) -> impl Fn(&mut App, &mut Tx) + 'static {
+    let (thread, item, key) = (thread.clone(), Arc::clone(item), busy_key.to_owned());
+    move |app, tx| {
+        let ItemBody::ProposedPlan(plan) = &item.body else { return };
+        let source = (thread.thread.clone(), plan.plan_id.clone());
+        start(app, tx, &thread, &key, &plan.markdown, &source);
+    }
+}
+
+fn implement(app: &App, thread: &ThreadRef, key: &str, item: &Item) -> Option<El> {
+    let item = app.get::<Store>().detail(thread)?.item(&item.id)?;
     let busy_key = format!("{key}-implement");
     let busy = state::is_busy(app, &busy_key);
     let label = if busy { t(app, "Sending...", &[]) } else { t(app, "Implement", &[]) };
-    let source = (thread.thread.clone(), plan.plan_id.clone());
-    let here = {
-        let (thread, key) = (thread.clone(), busy_key.clone());
-        let (markdown, source) = (plan.markdown.clone(), source.clone());
-        move |app: &mut App, tx: &mut Tx| implement_here(app, tx, &thread, &key, &markdown, &source)
-    };
-    let elsewhere = {
-        let (thread, key, markdown) = (thread.clone(), busy_key.clone(), plan.markdown.clone());
-        move |app: &mut App, tx: &mut Tx| implement_new(app, tx, &thread, &key, &markdown, &source)
-    };
+    let here = starts(thread, item, &busy_key, implement_here);
+    let elsewhere = starts(thread, item, &busy_key, implement_new);
     let main = Button::new(label)
         .key(busy_key.clone())
         .primary()
@@ -278,7 +423,7 @@ fn implement(app: &App, thread: &ThreadRef, key: &str, plan: &ProposedPlan) -> E
     let more = menu(app, &format!("{busy_key}-menu"), trigger, |menu| {
         menu.item(MenuItem::new(t(app, "Implement in a new thread", &[])).on_select(elsewhere))
     });
-    row().gap(4.0).child(main).child(more)
+    Some(row().gap(4.0).child(main).child(more))
 }
 
 /// The message that asks for a plan to be carried out. `source` is its thread and its id.

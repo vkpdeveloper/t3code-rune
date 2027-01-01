@@ -54,17 +54,23 @@ fn the_box_closes_over_answered_questions() {
     // Both at once, then one after the other.
     for apart in [0, 40] {
         let (mut rt, thread) = start(apart);
-        let card = format!("requests-{}-{}", thread.environment, thread.thread);
-        assert!(height(&rt, &card) > 100.0);
+        let layer = format!("composer-layer-{}-{}", thread.environment, thread.thread);
+        let editor = format!("composer-editor-{}-{}", thread.environment, thread.thread);
+        assert!(height(&rt, &layer) > 80.0);
+        assert!(height(&rt, &editor) > 80.0, "the message box stays");
         for request in ["approval", "questions"] {
             let thread = thread.clone();
             rt.update(move |app: &mut App, tx: &mut Tx| {
                 fixtures::resolve(app, tx, &thread, request);
             });
-            settle(&mut rt, apart);
+            for _ in 0..apart {
+                rt.frame(1.0 / 60.0);
+            }
         }
+        // The next row may be taller than the one it follows. From here on nothing opens.
         settle(&mut rt, 60);
-        assert_eq!(height(&rt, &card), 0.0);
+        assert_eq!(height(&rt, &layer), 0.0);
+        assert!(height(&rt, &editor) > 80.0);
         assert_eq!(rt.live_only_warnings(), [] as [String; 0]);
     }
 }

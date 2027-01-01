@@ -1,14 +1,15 @@
 //! A thread's goal and its standalone commands, independent of the draft.
 
-use rune::{El, Tx, col, row, text};
+use rune::Tx;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::{server, t, t_in, tr};
 use t3_store::{Goal, NewMessage, SendMode, Store};
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, font, icon, toast};
+use t3_ui::{Icon, Toast, toast};
 
 use crate::send;
 
-fn summary(app: &App, goal: &Goal, working: bool) -> String {
+fn title(app: &App, goal: &Goal, working: bool) -> String {
     let title = match &*goal.status {
         "active" if working => "Pursuing goal",
         "paused" => "Goal paused",
@@ -18,8 +19,13 @@ fn summary(app: &App, goal: &Goal, working: bool) -> String {
         "complete" => "Goal complete",
         _ => "Goal set",
     };
+    t(app, title, &[])
+}
+
+/// What it has used, then what it is.
+fn detail(app: &App, goal: &Goal) -> String {
     let words = tr(app);
-    let mut parts = vec![t(app, title, &[])];
+    let mut parts = Vec::new();
     if let Some(used) = goal.tokens_used.filter(|n| *n > 0) {
         let used = words.context_tokens(used);
         parts.push(match goal.token_budget {
@@ -44,6 +50,7 @@ fn summary(app: &App, goal: &Goal, working: bool) -> String {
             count = count
         ));
     }
+    parts.push(goal.objective.split_whitespace().collect::<Vec<_>>().join(" "));
     parts.join(" · ")
 }
 
@@ -53,7 +60,12 @@ fn can_resume(driver: &str, status: &str, working: bool) -> bool {
         && !matches!(status, "active" | "complete")
 }
 
-pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
+/// Claude refuses it, and the others would read it as a new goal.
+fn can_pause(driver: &str, status: &str) -> bool {
+    driver == "codex" && status == "active"
+}
+
+pub(crate) fn item(app: &App, thread: &ThreadRef) -> Option<Item> {
     let store = app.get::<Store>();
     let it = store.thread(thread)?;
     let goal = it.goal.as_ref()?;
@@ -61,64 +73,33 @@ pub(crate) fn banner(app: &App, thread: &ThreadRef) -> Option<El> {
     let driver = server::provider(app, &thread.environment, instance)
         .map_or(instance.as_ref(), |provider| provider.driver.as_str());
     let working = it.is_working();
-    let c = &app.colors;
-    let words = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(text(summary(app, goal, working)).font(font::SMALL).color(c.text).wrap())
-        .child(
-            text(goal.objective.split_whitespace().collect::<Vec<_>>().join(" "))
-                .font(font::SMALL)
-                .color(c.text_muted)
-                .truncate(),
-        )
-        .help(goal.objective.clone());
-    let mut line = row()
-        .w_full()
-        .pl(16.0)
-        .pr(8.0)
-        .py(6.0)
-        .gap(6.0)
-        .items_center()
-        .child(icon(Icon::Target, 16.0).color(c.text_muted))
-        .child(words);
-    if driver != "antigravity" {
-        let blocked = send::blocked(app, thread).or_else(|| {
-            store
-                .sending(thread)
-                .next()
-                .is_some()
-                .then(|| t(app, "Wait for the message to send.", &[]))
-        });
-        let action = |key, label, command, failure| {
-            let thread = thread.clone();
-            let button = Button::new(label)
-                .key(key)
-                .kind(ButtonKind::GhostMuted)
-                .size(ButtonSize::Xs)
-                .on_press(move |app, tx| dispatch(app, tx, &thread, command, failure));
-            match &blocked {
-                Some(why) => button.disabled(true).tooltip(why).build(app),
-                None => button.build(app),
-            }
-        };
-        if can_resume(driver, &goal.status, working) {
-            line = line.child(action(
-                "goal-resume",
-                t_in(app, "verb, resumes the goal", "Resume", &[]),
-                "/goal resume",
-                "Failed to resume goal.",
-            ));
-        }
-        line = line.child(action(
-            "goal-clear",
-            t_in(app, "verb, clears the goal", "Clear", &[]),
-            "/goal clear",
-            "Failed to clear goal.",
-        ));
+    let item = Item::new("goal", Order::Runs, Icon::Target, title(app, goal, working))
+        .short(t(app, "a goal", &[]))
+        .detail(detail(app, goal));
+    if driver == "antigravity" {
+        return Some(item);
     }
-    Some(line)
+    let blocked = send::blocked(app, thread).or_else(|| {
+        let is_sending = store.sending(thread).next().is_some();
+        is_sending.then(|| t(app, "Wait for the message to send.", &[]))
+    });
+    let action = |label, command, failure| {
+        let thread = thread.clone();
+        Action::new(label, move |app, tx| dispatch(app, tx, &thread, command, failure))
+            .disabled_because(blocked.clone())
+    };
+    let clear = t_in(app, "verb, clears the goal", "Clear", &[]);
+    let item = item.action(action(clear, "/goal clear", "Failed to clear goal.").no_number());
+    Some(if can_resume(driver, &goal.status, working) {
+        let resume = t_in(app, "verb, resumes the goal", "Resume", &[]);
+        item.action(action(resume, "/goal resume", "Failed to resume goal.").main())
+    } else if can_pause(driver, &goal.status) {
+        // It stops the agent, so no stray key does it.
+        let pause = t_in(app, "verb, pauses the goal", "Pause", &[]);
+        item.action(action(pause, "/goal pause", "Failed to pause goal.").no_number())
+    } else {
+        item
+    })
 }
 
 fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, command: &str, failure: &'static str) {
@@ -138,8 +119,12 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, command: &str, failu
         ..NewMessage::text(command)
     };
     let place = thread.clone();
+    let moving = t3_machines::waiting_move(app, thread);
     t3_store::send_message(app, tx, thread, message, move |app, tx, result| match result {
-        Ok(()) => t3_model_picker::sent(app, &place, &choice),
+        Ok(()) => {
+            send::stays(app, &place, moving);
+            t3_model_picker::sent(app, &place, &choice);
+        }
         Err(error) => {
             let title = t(app, failure, &[]);
             toast(app, tx, Toast::error(title).description(error.to_string()));
@@ -158,13 +143,24 @@ mod tests {
             status: "active".into(),
             time_used_seconds: Some(59),
             checks: Some(0),
+            objective: "Ship\n it".into(),
             ..Goal::default()
         };
-        assert_eq!(summary(&app, &goal, false), "Goal set");
+        assert_eq!(title(&app, &goal, false), "Goal set");
+        assert_eq!(detail(&app, &goal), "Ship it");
         goal.tokens_used = Some(12_000);
         goal.token_budget = Some(20_000);
         goal.checks = Some(1);
-        assert_eq!(summary(&app, &goal, true), "Pursuing goal · 12k / 20k tokens · 1 check");
+        assert_eq!(title(&app, &goal, true), "Pursuing goal");
+        assert_eq!(detail(&app, &goal), "12k / 20k tokens · 1 check · Ship it");
+    }
+
+    #[test]
+    fn only_a_running_codex_goal_can_pause() {
+        assert!(can_pause("codex", "active"));
+        assert!(!can_pause("codex", "paused"));
+        assert!(!can_pause("claudeAgent", "active"));
+        assert!(!can_pause("opencode", "active"));
     }
 
     #[test]
