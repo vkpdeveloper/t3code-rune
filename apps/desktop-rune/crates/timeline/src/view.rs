@@ -54,7 +54,7 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
             _ => loading(app, sync),
         };
     };
-    if laid.rows.is_empty() && laid.lead.is_none() && !t3_guest_share::is_waiting(app, thread) {
+    if laid.rows.is_empty() && laid.lead.is_none() {
         if sync.is_some() {
             return loading(app, sync);
         }
@@ -227,12 +227,13 @@ fn list(
     let stopping = t3_composer::is_stopping(app, thread);
     let now = t3_timeline_cards::now(app, thread, stopping, t3_composer::stop_background);
     let lane = content(lane);
-    let page = col().w_full().items_center().px(SIDE).pt(16.0).pb(28.0).child(
-        lane.child(rows)
-            .children(now)
-            .children(t3_guest_share::waiting(app, thread))
-            .children(sync),
-    );
+    let page = col()
+        .w_full()
+        .items_center()
+        .px(SIDE)
+        .pt(16.0)
+        .pb(28.0)
+        .child(lane.child(rows).children(now).children(sync));
     // A split's other half already has a focusable background. A second one
     // here would intercept clicks on messages before the half can activate.
     let viewport = col().key(viewport_key(thread));

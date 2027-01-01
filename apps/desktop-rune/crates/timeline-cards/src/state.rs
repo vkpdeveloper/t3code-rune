@@ -16,6 +16,8 @@ pub(crate) struct Cards {
     pub failed: HashMap<String, String>,
     pub save: Option<Save>,
     pub moves: HashMap<String, Move>,
+    /// Sign-ins that were looked up once.
+    pub asked: HashSet<String>,
     /// When the next clock redraw is due, zero when none is.
     pub redraw_at: Cell<i64>,
 }

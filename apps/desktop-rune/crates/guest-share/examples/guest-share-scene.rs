@@ -1,6 +1,6 @@
 //! The "Share with guest" dialog on a stand-in server that makes a link:
 //! `cargo run -p t3-guest-share --example guest-share-scene`. `SCENE=shared` shows a shared thread's
-//! line in the header, with and without room, and the messages that wait.
+//! line in the header, with and without room, and the row for the messages that wait.
 
 use std::net::TcpListener;
 
@@ -21,7 +21,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let compact = t3_guest_share::indicator(app, cx, thread, true);
     page.child(col().key("wide").children(wide))
         .child(col().key("compact").children(compact))
-        .children(t3_guest_share::waiting(app, thread))
+        .children(
+            t3_composer_layer::view(app, cx, thread, false).map(|it| t3_ui::card(app).child(it)),
+        )
 }
 
 fn setup(app: &mut App) {

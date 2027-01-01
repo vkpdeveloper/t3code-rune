@@ -4,6 +4,7 @@ mod answer;
 mod approval;
 mod approval_text;
 mod children;
+mod helpers;
 mod link;
 mod machines;
 pub mod pasted;
@@ -14,11 +15,10 @@ mod source;
 mod state;
 mod words;
 
-use std::sync::Arc;
-
 use rune::{Cx, El, ScrollSpec, Transition, Tx, col};
+use t3_composer_layer::Item as Row;
 use t3_core::{App, ThreadRef};
-use t3_store::{DetailChanged, Item, ItemBody, ShellChanged, Store};
+use t3_store::{DetailChanged, ItemBody, ShellChanged, Store};
 use t3_ui::{motion, separator};
 
 use state::Requests;
@@ -30,8 +30,9 @@ pub use words::{Voice, answer_text, answering, focus_answer, lend_voice, write_a
 
 pub fn register(app: &mut App) {
     app.insert(Requests::default());
+    t3_composer_layer::provide(app, other_rows);
     app.on(words::accepted);
-    app.on::<ShellChanged>(|app, _, changed| state::shell_changed(app, &changed.0));
+    app.on::<ShellChanged>(|app, _, _| state::shell_changed(app));
     app.on::<DetailChanged>(|app, tx, changed| {
         state::animate_news(app, tx, &changed.0);
         state::tidy(app, tx, &changed.0);
@@ -48,20 +49,26 @@ pub fn waiting(app: &App, thread: &ThreadRef) -> bool {
     })
 }
 
-/// Draws a secret or link request, and nothing for any other item.
-pub fn item_card(app: &App, thread: &ThreadRef, item: &Arc<Item>) -> Option<El> {
-    let content = match &item.body {
-        ItemBody::SecretRequest(request) => secret::view(app, thread, item, request),
-        ItemBody::LinkRequest(request) => link::view(app, thread, item, request),
-        _ => return None,
-    };
-    Some(content.key(format!("item-{}", item.id)))
+/// The rows on the message box for what the thread waits for while it can still be written to:
+/// secrets, machines to link, and its helpers.
+fn other_rows(app: &App, _: &mut Cx<App>, thread: &ThreadRef) -> Vec<Row> {
+    let detail = app.get::<Store>().detail(thread);
+    let items = detail.map(state::waiting_items).unwrap_or_default();
+    let rows = items.iter().filter_map(|item| match &item.body {
+        ItemBody::SecretRequest(request) => Some(secret::row_of(app, thread, item, request)),
+        ItemBody::LinkRequest(request) => Some(link::row_of(app, thread, item, request)),
+        _ => None,
+    });
+    rows.chain(helpers::row_of(app, thread)).collect()
 }
 
-/// What waits for an answer, on a card of its own. Empty when nothing does.
+/// What waits for an answer, on a card of its own for a page without a message box. Empty when
+/// nothing does.
 pub fn card(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     let room = room(cx);
-    let content = content(app, thread, room).map(|content| {
+    let children = state::asking_children(app, thread);
+    let children = children.iter().filter_map(|child| approval::child(app, child)).collect();
+    let content = content(app, thread, room, children).map(|content| {
         let c = &app.colors;
         let edge = if content.failed { c.error.alpha(0.5) } else { c.composer_border };
         content.list.radius(16.0).fill(c.composer).border(1.0, edge).transition(
@@ -74,7 +81,7 @@ pub fn card(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
 /// [`card`] as the top of the composer's box, which it opens by its own height. A line parts it
 /// from the editor while there is one. Where it replaces something, it starts `least` tall.
 pub fn docked(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, least: f32) -> El {
-    let content = content(app, thread, room(cx));
+    let content = content(app, thread, room(cx), Vec::new());
     let open = content.is_some();
     let content = content.map(|content| {
         let line = (!waiting(app, thread)).then(|| separator(app));
@@ -122,7 +129,8 @@ struct Content {
     failed: bool,
 }
 
-fn content(app: &App, thread: &ThreadRef, room: f32) -> Option<Content> {
+/// `more` goes under what the thread itself asks.
+fn content(app: &App, thread: &ThreadRef, room: f32, more: Vec<El>) -> Option<Content> {
     let store = app.get::<Store>();
     let mut sections = Vec::new();
     let mut failed = false;
@@ -137,14 +145,8 @@ fn content(app: &App, thread: &ThreadRef, room: f32) -> Option<Content> {
             failed |= state.errors.contains_key(&(thread.clone(), pending.id.clone()));
             sections.push(question::view(app, thread, pending, room));
         }
-        for item in state::waiting_items(detail) {
-            failed |= state.errors.contains_key(&(thread.clone(), item.id.clone()));
-            sections.extend(item_card(app, thread, &item));
-        }
     }
-    for child in state::asking_children(app, thread) {
-        sections.extend(approval::child(app, &child));
-    }
+    sections.extend(more);
     (!sections.is_empty()).then(|| Content { list: list(app, thread, sections, room), failed })
 }
 

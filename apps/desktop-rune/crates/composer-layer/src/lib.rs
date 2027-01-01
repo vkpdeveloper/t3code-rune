@@ -36,6 +36,7 @@ pub struct Action {
     main: bool,
     disabled: Option<String>,
     number: bool,
+    when_open: bool,
 }
 
 impl Action {
@@ -46,6 +47,7 @@ impl Action {
             main: false,
             disabled: None,
             number: true,
+            when_open: false,
         }
     }
 
@@ -63,6 +65,13 @@ impl Action {
 
     pub fn disabled_because(mut self, why: Option<String>) -> Self {
         self.disabled = why;
+        self
+    }
+
+    /// Hidden while the row is folded, for an answer nobody should give before they can read what it
+    /// is about.
+    pub fn when_open(mut self) -> Self {
+        self.when_open = true;
         self
     }
 }
@@ -158,6 +167,9 @@ pub fn register(app: &mut App) {
 
 /// Adds a source of rows. It runs on every frame the message box is drawn, so it must be cheap.
 pub fn provide(app: &mut App, provide: Provide) {
+    if app.try_get::<Layer>().is_none() {
+        register(app);
+    }
     app.get_mut::<Layer>().providers.push(provide);
 }
 
@@ -288,8 +300,9 @@ fn more(app: &App, thread: &ThreadRef, items: &[Item]) -> El {
         .child(icon(Icon::ChevronUp, 14.0).color(c.text_faint))
 }
 
-fn line(app: &App, thread: &ThreadRef, item: Item, is_open: bool) -> El {
+fn line(app: &App, thread: &ThreadRef, mut item: Item, is_open: bool) -> El {
     let c = &app.colors;
+    item.actions.retain(|action| is_open || !action.when_open);
     let shown = if is_open { 3 } else { 1 };
     let skip = item.actions.len().saturating_sub(shown);
     let mut number = item.actions.iter().filter(|it| it.number && it.disabled.is_none()).count();

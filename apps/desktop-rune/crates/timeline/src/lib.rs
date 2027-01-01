@@ -28,6 +28,10 @@ pub fn register(app: &mut App) {
     app.insert_per_window::<SideThread>();
     app.insert(agent_notice::Notices::default());
     app.fill(Slot::Timeline, view::timeline);
+    t3_composer_layer::provide(app, |app, _, thread| {
+        let is_stopping = t3_composer::is_stopping(app, thread);
+        t3_timeline_cards::asks(app, thread, is_stopping, t3_composer::stop_background)
+    });
     app.on_per_window::<Navigate>(|app, tx, Navigate(route)| place::go_to(app, tx, route));
     app.on::<MessageSending>(|app, tx, MessageSending(thread)| {
         if let Some(pane) = showing(app, thread) {

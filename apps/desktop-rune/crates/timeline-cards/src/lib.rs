@@ -6,6 +6,7 @@
 
 mod answered;
 mod app_card;
+mod asks;
 mod clock;
 mod feedback;
 mod lifecycle;
@@ -31,6 +32,7 @@ use rune::{Cx, El, el};
 use t3_core::{App, Slot, ThreadRef};
 use t3_store::{Item, ItemBody, Store};
 
+pub use asks::asks;
 pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, model_switch_note};
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
@@ -146,8 +148,8 @@ pub fn item_row(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, item: &Item) ->
         ItemBody::Handoff(handoff) => lifecycle::handoff(app, thread, item, handoff),
         ItemBody::Fork(fork) => lifecycle::fork(app, thread, item, fork),
         ItemBody::ThreadCreated(created) => lifecycle::created(app, thread, item, created),
-        ItemBody::FeedbackRequest(request) => feedback::card(app, thread, item, request),
-        ItemBody::HandoffRequest(request) => move_request::card(app, thread, item, request),
+        ItemBody::FeedbackRequest(request) => feedback::line(app, thread, item, request),
+        ItemBody::HandoffRequest(request) => move_request::line(app, thread, item, request),
         ItemBody::DynamicTool(tool) => {
             if let Some(said) = answered::sent(item, tool) {
                 answered::message(app, cx, thread, item, said)

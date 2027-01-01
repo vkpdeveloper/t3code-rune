@@ -71,13 +71,7 @@ fn is_line(app: &App, thread: &ThreadRef, row: &Row) -> bool {
         | RowKind::Subagents { .. }
         | RowKind::AttemptFold { .. } => true,
         RowKind::Card { item: id } => item(app, thread, id).is_some_and(|item| {
-            !matches!(
-                item.body,
-                ItemBody::ProposedPlan(_)
-                    | ItemBody::FeedbackRequest(_)
-                    | ItemBody::HandoffRequest(_)
-                    | ItemBody::DynamicTool(_)
-            )
+            !matches!(item.body, ItemBody::ProposedPlan(_) | ItemBody::DynamicTool(_))
         }),
         _ => false,
     }
