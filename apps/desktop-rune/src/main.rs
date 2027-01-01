@@ -48,6 +48,7 @@ fn register(app: &mut App) {
     // The sidebar opens the last thread during registration, including offline.
     t3_store::keep_on_disk(app, t3_prefs::state_dir().join("rune-threads"));
     t3_ui::register(app);
+    t3_composer_layer::register(app);
     t3_backend::register(app);
     t3_server_updates::register(app);
     t3_port_forward::register(app);

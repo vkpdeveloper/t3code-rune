@@ -152,6 +152,8 @@ const CONDITIONS: &[(&str, &str, &str)] = &[
     ("editableFocus", "in a text field", "not in a text field"),
     ("modelPickerOpen", "while the model list is open", "while the model list is closed"),
     ("rightPanelOpen", "while the right panel is open", "while the right panel is closed"),
+    ("rightPanelFocus", "in the right panel", "not in the right panel"),
+    ("threadTabs", "in the main window", "not in the main window"),
     ("draftThreadRoute", "in a new thread", "not in a new thread"),
     ("turnRunning", "while the agent is working", "while the agent is not working"),
     ("isMac", "on a Mac", "not on a Mac"),
@@ -302,7 +304,7 @@ pub fn knows_condition(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::defaults::DEFAULTS;
+    use crate::keys::defaults::{DEFAULTS, RUNE, TABS};
 
     #[test]
     fn conditions_read_as_words() {
@@ -340,7 +342,7 @@ mod tests {
                 }
             }
         }
-        for (_, command, when) in DEFAULTS {
+        for (_, command, when) in DEFAULTS.iter().chain(RUNE).chain(TABS) {
             assert!(plain_command(command).is_some(), "{command}");
             if !when.is_empty() {
                 check(&When::parse(when).unwrap());
