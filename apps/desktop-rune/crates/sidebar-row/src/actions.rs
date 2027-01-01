@@ -194,6 +194,10 @@ pub fn wake(app: &mut App, tx: &mut Tx, threads: &[ThreadRef]) {
     }
 }
 
+pub fn unarchive(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    t3_store::unarchive(app, tx, thread, or_toast("Failed to unarchive thread"));
+}
+
 pub fn snooze(app: &mut App, tx: &mut Tx, threads: &[ThreadRef], until: Option<Timestamp>) {
     let Some(until) = until.filter(|until| *until > Timestamp::now()) else {
         let title = t(app, "Could not snooze thread", &[]);

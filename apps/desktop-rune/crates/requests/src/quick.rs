@@ -7,7 +7,7 @@ use t3_prefs::t_in;
 use t3_store::{Decision, Id, ItemBody, PendingRequestItem, Question, QuestionOption, Store};
 
 use crate::state::Requests;
-use crate::{approval, question};
+use crate::{approval, question, risk};
 
 /// More options do not fit on a row.
 const OPTIONS: usize = 3;
@@ -73,17 +73,17 @@ pub fn asked(app: &App, thread: &ThreadRef) -> Option<Asked> {
     let ask = question::first(app, thread)?;
     let ItemBody::UserInputRequest(request) = &ask.item.body else { return None };
     let words = request.questions.first()?.question.clone();
-    let can = question::is_answerable(app, &ask);
+    let can = question::is_answerable(app, &ask.key);
     let answers = if can { options(&ask.key.1, &request.questions) } else { Vec::new() };
     Some(finish(&ask.key.1, words, None, answers))
 }
 
 /// Decline and Approve, where the provider offers both plainly. A decision with a warning, or about
-/// a long command or a repository's push hooks, needs the card that shows it all.
+/// a long command or something risky, needs the message box, which shows it all.
 fn decisions(app: &App, pending: &PendingRequestItem) -> Vec<Quick> {
     let Some(request) = approval::body(pending) else { return Vec::new() };
     let readable = request.prompt.as_deref().is_none_or(is_readable);
-    if !approval::is_live(pending) || request.push_hooks.is_some() || !readable {
+    if !approval::is_live(pending) || risk::is_risky(request) || !readable {
         return Vec::new();
     }
     let choices = approval::choices(app, request);
@@ -132,16 +132,17 @@ pub fn press(app: &mut App, tx: &mut Tx, thread: &ThreadRef, quick: &Quick) {
     if !open.is_some_and(|asked| asked.answers.contains(quick)) {
         return;
     }
+    let key = (thread.clone(), quick.request.clone());
     match quick.answer {
         Answer::Approve => {
-            approval::press(app, tx, thread, &quick.request, Decision::Accept, true);
+            approval::decide(app, tx, &key, Decision::Accept);
         }
         Answer::Decline => {
-            approval::press(app, tx, thread, &quick.request, Decision::Decline, true);
+            approval::decide(app, tx, &key, Decision::Decline);
         }
         Answer::Option(index) => {
             if let Some(ask) = question::first(app, thread) {
-                question::pick(app, tx, &ask, index);
+                question::pick(app, tx, &ask.elsewhere(), index);
             }
         }
     }
@@ -183,11 +184,13 @@ mod tests {
         t3_store::register(&mut app);
         t3_prefs::register(&mut app);
         app.insert(Requests::default());
+        let mut tx = Tx::default();
         let thread = t3_store::fixtures::fill(&mut app).asking;
+        assert!(asked(&app, &thread).unwrap().answers.is_empty(), "it touches production");
+        t3_store::fixtures::ask_to_run(&mut app, &mut tx, &thread, "bun test sessions");
         let first = asked(&app, &thread).unwrap();
         let approve = first.answers.iter().find(|it| it.is_main()).expect("a plain approval");
         let stale = Quick { request: "another".into(), ..approve.clone() };
-        let mut tx = Tx::default();
         press(&mut app, &mut tx, &thread, &stale);
         assert!(!app.get::<Requests>().outbox.contains(&(thread.clone(), stale.request)));
 

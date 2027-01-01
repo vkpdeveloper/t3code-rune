@@ -8,7 +8,6 @@ use t3_composer_menus::{Accepted, Context, Kind, Pill};
 use t3_core::{App, ThreadRef};
 use t3_store::{Question, Store};
 
-use crate::answer::takes_text;
 use crate::state::{Answered, Key, Requests};
 
 /// Speaking an answer. The composer has the microphone and lends it out.
@@ -45,25 +44,11 @@ pub(crate) fn unready(app: &App, key: &Key, questions: &[Question]) -> Option<St
     })
 }
 
-/// The place of the answer that takes words in a thread now. None while nothing is asked, only
-/// options can answer, or the answer is out.
+/// The place of the answer the message box writes now. None while no question is open, only options
+/// can answer, or the answer is out.
 pub fn answering(app: &App, thread: &ThreadRef) -> Option<ThreadRef> {
-    let pending = app.get::<Store>().detail(thread)?.pending_questions().into_iter().next()?;
-    let key = (thread.clone(), pending.id.clone());
-    let state = app.get::<Requests>();
-    if state.outbox.contains(&key) {
-        return None;
-    }
-    let fresh;
-    let answered = match state.answered.get(&key) {
-        Some(answered) => answered,
-        None => {
-            fresh = Answered::new(&pending.item);
-            &fresh
-        }
-    };
-    let question = answered.asking.current(answered.questions())?;
-    (takes_text(question) && !answered.asking.collapsed).then(|| place(&key, question))
+    let (ask, question) = crate::question::writable(app, thread)?;
+    Some(place(&ask.key, &question))
 }
 
 /// The question an answer's place belongs to, while it is open.
@@ -108,7 +93,7 @@ pub fn write_answer(
 
 pub fn focus_answer(app: &App, tx: &mut Tx, place: &ThreadRef) {
     if let Some((_, question)) = find(app, place) {
-        tx.focus_when_shown(crate::question::answer_key(&question), false);
+        tx.focus_when_shown(crate::reply::answer_key(&question), false);
     }
 }
 

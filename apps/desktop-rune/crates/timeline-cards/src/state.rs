@@ -1,10 +1,16 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::Tx;
 use t3_core::App;
+use t3_store::Item;
 
 use crate::{move_request::Move, plan::Save};
+
+/// A plan and its steps.
+type Steps = (Arc<Item>, Rc<[String]>);
 
 /// What the cards remember between frames, under keys made from item ids.
 #[derive(Default)]
@@ -20,6 +26,8 @@ pub(crate) struct Cards {
     pub moves: HashMap<String, Move>,
     /// Sign-ins that were looked up once.
     pub asked: HashSet<String>,
+    /// The steps of the plan last asked about, as its row is drawn on every frame.
+    pub steps: RefCell<Option<Steps>>,
     /// When the next clock redraw is due, zero when none is.
     pub redraw_at: Cell<i64>,
 }

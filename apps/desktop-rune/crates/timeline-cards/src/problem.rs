@@ -292,13 +292,13 @@ fn stopped(
     detail: &ThreadDetail,
     ways: &Ways,
 ) -> Option<Offer> {
-    let run = failed_run(shell)?;
+    // A worktree that could not be set up has a row of its own.
+    let run = failed_run(shell).filter(|_| lifecycle::failed_preparation(detail).is_none())?;
     let key = format!("error-{run}");
     if state::is_closed(app, &key) || app.get::<Store>().sending(thread).next().is_some() {
         return None;
     }
-    let found = newest_error(detail, run);
-    let failure = found.map(|(_, error)| &error.failure);
+    let failure = newest_error(detail, run).map(|(_, error)| &error.failure);
     let message = failure.map(|it| it.message.trim()).filter(|it| !it.is_empty());
     let message = message.or(shell.last_error.as_deref()).unwrap_or_default();
     let agent = names::agent(app, &thread.environment, &shell.provider_instance_id);
@@ -318,11 +318,8 @@ fn stopped(
     let row = row.close(move |app, tx| state::close(app, tx, &close));
     let mut offer = with_error(app, row, &key, message);
 
-    let prepares = found.and_then(|(item, _)| lifecycle::prepares_again(app, thread, item));
-    let again = prepares.unwrap_or_else(|| {
-        let (again, to) = (ways.try_again, thread.clone());
-        Action::new(t(app, "Try again", &[]), move |app, tx| again(app, tx, &to))
-    });
+    let (again, to) = (ways.try_again, thread.clone());
+    let again = Action::new(t(app, "Try again", &[]), move |app, tx| again(app, tx, &to));
     if let Some(url) = verify {
         let label = t(app, "Verify Google account", &[]);
         let open = Action::new(label, move |app, tx| t3_ui::open_link(app, tx, &url));

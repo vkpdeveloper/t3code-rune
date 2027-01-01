@@ -14,6 +14,7 @@ use t3_settings_system::read_aloud;
 use t3_store::{DetailState, Store};
 use t3_ui::{Button, ButtonKind, ButtonSize, Empty, Icon, motion};
 
+use crate::catch_up;
 use crate::derive::RowKind;
 use crate::minimap;
 use crate::place;
@@ -60,13 +61,7 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
             .icon(Icon::MessageSquare)
             .build(app);
         let empty = col().w_full().grow(1.0).center().child(empty);
-        let status = t3_timeline_cards::thread_status(app, thread).map(|line| {
-            let width = lane(app);
-            let content = col().w_full();
-            let content = if width.is_finite() { content.max_w(width) } else { content };
-            col().w_full().items_center().px(SIDE).pb(28.0).child(content.child(line))
-        });
-        return col().w_full().h_full().child(empty).children(status);
+        return col().w_full().h_full().child(empty);
     }
     let lane = lane(app);
     let size = cx.layout_size(frame(app, thread));
@@ -84,6 +79,7 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
         .h_full()
         .child(col().w_full().h_full().child(find_room).child(list))
         .children(minimap)
+        .children(back_button(app, thread))
         .children(jump_button(app, thread));
     if app.get::<Store>().has_preview(thread) {
         conversation.inert().instant_changes()
@@ -156,6 +152,7 @@ fn list(
     let pane = ChatPane::of(app, thread);
     tick(app, cx, laid, pane);
     let timeline = pane.get::<Timeline>(app);
+    timeline.height.set(size[1]);
     // The rows on screen are drawn here, and the list takes them, for two reasons. A row that opens
     // a popup hands it to the window while the window is put together, which is before the list
     // draws its rows. And a row that reads its own size, such as a page or a diagram, is drawn again
@@ -205,7 +202,8 @@ fn list(
             let timeline = pane.get_mut::<Timeline>(app);
             timeline.visible = seen.overlapping;
             timeline.whole = seen.fully_visible;
-            before != rail(app)
+            let read = catch_up::follow(app, pane, &thread, &laid);
+            read || before != rail(app)
         }
     };
     let rows = col()
@@ -283,8 +281,15 @@ fn jump_button(app: &App, thread: &ThreadRef) -> Option<El> {
     let pane = ChatPane::of(app, thread);
     let finding = t3_thread_find::query(app, thread).is_some();
     let shown = pane.get::<Timeline>(app).far && !finding;
+    let new = pane.get::<Timeline>(app).below;
     let button = shown.then(|| {
-        let button = Button::icon(Icon::ArrowDown, t(app, "Scroll to end", &[]))
+        let button = match new {
+            0 => Button::icon(Icon::ArrowDown, t(app, "Scroll to end", &[])),
+            _ => Button::new(t(app, "{count} new", &[("count", new.into())]))
+                .lead(Icon::ArrowDown)
+                .tooltip(t(app, "Scroll to end", &[])),
+        };
+        let button = button
             .key("scroll-to-end")
             .kind(ButtonKind::Secondary)
             .size(ButtonSize::Md)
@@ -295,5 +300,25 @@ fn jump_button(app: &App, thread: &ThreadRef) -> Option<El> {
         row().key("jump").transition(motion::popup(0.5, 1.0)).child(button)
     });
     let line = row().pin(Some(0.0), None, Some(0.0), Some(12.0)).justify_center();
+    Some(line.children(button))
+}
+
+/// The way back to the line, once a link in its message led elsewhere.
+fn back_button(app: &App, thread: &ThreadRef) -> Option<El> {
+    let pane = ChatPane::of(app, thread);
+    let finding = t3_thread_find::query(app, thread).is_some();
+    let button = (catch_up::is_away(app, pane, thread) && !finding).then(|| {
+        let thread = thread.clone();
+        let button = Button::new(t(app, "Back to where you stopped", &[]))
+            .key("back-to-stop")
+            .lead(Icon::ArrowUp)
+            .kind(ButtonKind::Secondary)
+            .size(ButtonSize::Md)
+            .pill()
+            .on_press(move |app, tx| catch_up::back(app, tx, pane, &thread))
+            .build(app);
+        row().key("back").transition(motion::popup(0.5, 0.0)).child(button)
+    });
+    let line = row().pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center();
     Some(line.children(button))
 }

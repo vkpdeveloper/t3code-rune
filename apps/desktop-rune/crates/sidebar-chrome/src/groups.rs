@@ -2,7 +2,7 @@
 //! `packages/client-runtime/src/state/projectGrouping.ts`.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use t3_core::EnvironmentId;
@@ -36,6 +36,11 @@ impl ProjectGroup {
 
     pub fn contains(&self, environment: &str, project: &str) -> bool {
         self.members.iter().any(|m| &*m.environment == environment && &*m.project.id == project)
+    }
+
+    /// Whether one of its checkouts is among these, by [`Member::key`].
+    pub fn has_any(&self, checkouts: &HashSet<String>) -> bool {
+        self.members.iter().any(|member| checkouts.contains(&member.key))
     }
 }
 

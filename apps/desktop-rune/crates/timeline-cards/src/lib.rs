@@ -38,18 +38,21 @@ pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, mode
 pub use names::agent as agent_name;
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
-pub use plan::{can_implement as can_implement_plan, message as implement_message};
+pub use plan::{can_implement as can_implement_plan, message as implement_message, plan_waits};
 pub use problem::{TakeOver, Ways, trouble};
 pub use setup::{
     SetupChanged, SetupPhase, SetupSnapshot, follow_setup, setup, setup_card, setup_chip,
 };
-pub use thread_status::thread_status;
+pub use thread_status::is_snoozed;
 
 pub fn register(app: &mut App) {
     app.insert(state::Cards::default());
     app.insert(t3_timeline_user::MessageCard(message_card));
     setup::register(app);
     panel::register(app);
+    t3_composer_layer::provide(app, plan::rows);
+    t3_composer_layer::provide(app, setup::rows);
+    t3_composer_layer::provide(app, thread_status::rows);
     app.fill(Slot::Overlay("timeline-cards"), plan::save_dialog);
 }
 

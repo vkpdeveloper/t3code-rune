@@ -8,11 +8,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Tone, font, icon};
+use t3_ui::{Button, ButtonKind, ButtonSize, Icon, MenuItem, Tone, font, icon, menu};
 
 /// What stands on top, and what opens first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,14 +32,39 @@ pub enum Order {
 
 type Press = Rc<dyn Fn(&mut App, &mut Tx)>;
 
+/// A row that just came takes no number yet: the key may belong to what was being typed.
+const LOOK: Duration = Duration::from_millis(500);
+/// The same key twice this fast is one press, and must not reach what took the first one's place.
+const ECHO: Duration = Duration::from_millis(500);
+
+/// What the person does with the message box, which decides what a new row may do to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hands {
+    /// Something is written in it.
+    pub has_words: bool,
+    /// They typed in their message a moment ago, and may go on with it or with the next one.
+    pub typing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Number {
+    /// Counted from the best button.
+    Next,
+    Fixed(usize),
+    None,
+}
+
 #[derive(Clone)]
 pub struct Action {
     label: String,
     press: Press,
     main: bool,
     disabled: Option<String>,
-    number: bool,
+    off: bool,
     when_open: bool,
+    number: Number,
+    warning: Option<String>,
+    in_menu: bool,
 }
 
 impl Action {
@@ -48,8 +74,11 @@ impl Action {
             press: Rc::new(press),
             main: false,
             disabled: None,
-            number: true,
+            off: false,
             when_open: false,
+            number: Number::Next,
+            warning: None,
+            in_menu: false,
         }
     }
 
@@ -61,8 +90,36 @@ impl Action {
 
     /// Pressed with the pointer only, for what must not happen by a stray key.
     pub fn no_number(mut self) -> Self {
-        self.number = false;
+        self.number = Number::None;
         self
+    }
+
+    /// Always this number, whatever other buttons there are.
+    pub fn number(mut self, number: usize) -> Self {
+        self.number = Number::Fixed(number);
+        self
+    }
+
+    /// What to know before pressing it.
+    pub fn warning(mut self, words: Option<String>) -> Self {
+        self.warning = words;
+        self
+    }
+
+    /// Behind the three dots, however few buttons there are.
+    pub fn in_menu(mut self) -> Self {
+        self.in_menu = true;
+        self.number = Number::None;
+        self
+    }
+
+    pub fn disabled(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
+    fn is_off(&self) -> bool {
+        self.off || self.disabled.is_some()
     }
 
     pub fn disabled_because(mut self, why: Option<String>) -> Self {
@@ -90,6 +147,22 @@ pub struct Item {
     actions: Vec<Action>,
     body: Option<El>,
     close: Option<Press>,
+    /// While another row is open, instead of `detail`.
+    closed: Option<String>,
+    folded: Option<String>,
+    folds: bool,
+    writes: bool,
+    steps: Option<Steps>,
+    keys: Vec<(usize, Press)>,
+    edge_to_edge: bool,
+}
+
+/// Several things in one row, looked at one by one.
+struct Steps {
+    at: usize,
+    count: usize,
+    back: Option<Press>,
+    next: Option<Press>,
 }
 
 impl Item {
@@ -107,6 +180,13 @@ impl Item {
             actions: Vec::new(),
             body: None,
             close: None,
+            closed: None,
+            folded: None,
+            folds: false,
+            writes: false,
+            steps: None,
+            keys: Vec::new(),
+            edge_to_edge: false,
         }
     }
 
@@ -127,7 +207,54 @@ impl Item {
         self
     }
 
-    /// At most three are shown, the best one last.
+    /// A few quiet words after the title while the row is closed.
+    pub fn closed(mut self, words: impl Into<String>) -> Self {
+        self.closed = Some(words.into());
+        self
+    }
+
+    /// The row can be put away with a button or Escape, and says `words` then. Its buttons show
+    /// only while it is open, for what nobody should press without having read it.
+    pub fn folds(mut self, words: impl Into<String>) -> Self {
+        self.folds = true;
+        self.folded = Some(words.into());
+        self
+    }
+
+    /// While it is open, the message box writes to this row and not to the agent. So it does not
+    /// open by itself over a message someone is writing.
+    pub fn writes(mut self, writes: bool) -> Self {
+        self.writes = writes;
+        self
+    }
+
+    /// The row shows one of several things, `at` counted from zero.
+    pub fn steps(mut self, at: usize, count: usize) -> Self {
+        self.steps = Some(Steps { at, count, back: None, next: None });
+        self
+    }
+
+    pub fn step_back(mut self, press: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
+        if let Some(steps) = &mut self.steps {
+            steps.back = Some(Rc::new(press));
+        }
+        self
+    }
+
+    pub fn step_on(mut self, press: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
+        if let Some(steps) = &mut self.steps {
+            steps.next = Some(Rc::new(press));
+        }
+        self
+    }
+
+    /// What a number key does that no button shows, such as picking a row of the body.
+    pub fn key(mut self, number: usize, press: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
+        self.keys.push((number, Rc::new(press)));
+        self
+    }
+
+    /// At most three are shown, the best one last. More of them go into a menu.
     pub fn action(mut self, action: Action) -> Self {
         self.actions.push(action);
         self
@@ -137,6 +264,12 @@ impl Item {
     pub fn body(mut self, body: El) -> Self {
         self.body = Some(body);
         self
+    }
+
+    /// A body of rows that reach the edges of the box and scroll by themselves.
+    pub fn rows(mut self, rows: El) -> Self {
+        self.edge_to_edge = true;
+        self.body(rows)
     }
 
     pub fn close(mut self, press: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
@@ -153,10 +286,15 @@ struct Place {
     open: Option<String>,
     /// The person opened it just now.
     chosen: bool,
-    /// What stood first when they did. Only something newer takes their row's place.
-    passed: Option<String>,
     shows_all: bool,
     folded: bool,
+    /// Folded by itself, as someone was typing. It opens once their message is gone and they pause.
+    held: bool,
+    /// The top row as it was last let in. What is chosen over it stays open.
+    top: Option<String>,
+    /// When the open row came. None for what was there when the thread was opened.
+    came: Option<Instant>,
+    drawn: bool,
 }
 
 #[derive(Default)]
@@ -164,19 +302,19 @@ struct Layer {
     providers: Vec<Provide>,
     places: RefCell<HashMap<ThreadRef, Place>>,
     /// What the number keys press, as last drawn.
-    numbers: RefCell<HashMap<ThreadRef, Vec<Press>>>,
+    numbers: RefCell<HashMap<ThreadRef, Vec<(usize, Press)>>>,
+    pressed: Option<(ThreadRef, usize, Instant)>,
 }
 
 pub fn register(app: &mut App) {
-    app.insert(Layer::default());
+    if app.try_get::<Layer>().is_none() {
+        app.insert(Layer::default());
+    }
 }
 
 /// Adds a source of rows. It runs on every frame the message box is drawn, so it must be cheap.
 pub fn provide(app: &mut App, provide: Provide) {
-    // Tests and scenes register only the features they look at.
-    if app.try_get::<Layer>().is_none() {
-        register(app);
-    }
+    register(app);
     app.get_mut::<Layer>().providers.push(provide);
 }
 
@@ -184,14 +322,14 @@ pub fn provide(app: &mut App, provide: Provide) {
 pub fn open(app: &mut App, thread: &ThreadRef, key: &str) {
     let layer = app.get_mut::<Layer>();
     let place = layer.places.get_mut().entry(thread.clone()).or_default();
-    *place = Place { open: Some(key.to_owned()), chosen: true, ..Place::default() };
+    *place = Place { open: Some(key.to_owned()), chosen: true, drawn: true, ..Place::default() };
 }
 
 /// Ends [`open`]: what is most pressing opens again.
 pub fn let_go(app: &mut App, thread: &ThreadRef, key: &str) {
     let places = app.get_mut::<Layer>().places.get_mut();
     if let Some(place) = places.get_mut(thread).filter(|it| it.open.as_deref() == Some(key)) {
-        *place = Place::default();
+        *place = Place { drawn: true, ..Place::default() };
     }
 }
 
@@ -201,15 +339,36 @@ pub fn opened(app: &App, thread: &ThreadRef) -> Option<String> {
     places.get(thread).filter(|place| !place.folded)?.open.clone()
 }
 
-/// Presses the open row's button with this number, counted from the best one. Only for an empty
-/// message box.
+/// Presses what the open row has for this number. Only for an empty message box. True when the key
+/// is dealt with.
 pub fn press(app: &mut App, tx: &mut Tx, thread: &ThreadRef, number: usize) -> bool {
+    if echoes(app, thread, number) {
+        return true;
+    }
     let Some(layer) = app.try_get::<Layer>() else { return false };
-    let press = layer.numbers.borrow().get(thread).and_then(|it| it.get(number - 1).cloned());
-    let Some(press) = press else { return false };
+    let numbers = layer.numbers.borrow();
+    let found = numbers.get(thread).and_then(|it| it.iter().find(|(own, _)| *own == number));
+    let Some(press) = found.map(|(_, press)| press.clone()) else { return false };
+    drop(numbers);
+    if tx.key_repeat() {
+        return true;
+    }
+    let came = layer.places.borrow().get(thread).and_then(|place| place.came);
+    if came.is_some_and(|came| came.elapsed() < LOOK) {
+        // Someone who goes through several rows with the keys is not typing.
+        let last = layer.pressed.as_ref();
+        return last.is_some_and(|(at, _, when)| at == thread && when.elapsed() < 4 * LOOK);
+    }
+    app.get_mut::<Layer>().pressed = Some((thread.clone(), number, Instant::now()));
     press(app, tx);
     tx.animated();
     true
+}
+
+/// Whether this number was pressed a moment ago, so that a second one means nothing.
+pub fn echoes(app: &App, thread: &ThreadRef, number: usize) -> bool {
+    let last = app.try_get::<Layer>().and_then(|layer| layer.pressed.as_ref());
+    last.is_some_and(|(at, own, when)| at == thread && *own == number && when.elapsed() < ECHO)
 }
 
 /// Escape: puts the list away first, then folds the open row. False when there is nothing to fold.
@@ -228,8 +387,8 @@ pub fn fold(app: &mut App, tx: &mut Tx, thread: &ThreadRef) -> bool {
     true
 }
 
-/// The rows of a thread, for the top of its message box. `typing` keeps the open row where it is.
-pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, typing: bool) -> Option<El> {
+/// The rows of a thread, for the top of its message box.
+pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, hands: Hands) -> Option<El> {
     let layer = app.try_get::<Layer>()?;
     let mut items: Vec<Item> = Vec::new();
     for provide in &layer.providers {
@@ -237,30 +396,33 @@ pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, typing: bool) -> Op
     }
     items.sort_by_key(|item| item.order);
     let mut places = layer.places.borrow_mut();
+    let place = places.entry(thread.clone()).or_default();
     if items.is_empty() {
-        places.remove(thread);
+        *place = Place { drawn: true, ..Place::default() };
         layer.numbers.borrow_mut().remove(thread);
         return None;
     }
-    let place = places.entry(thread.clone()).or_default();
-    let chosen = choose(&items, place, typing);
+    let chosen = choose(&items, place, hands);
     let open = items.remove(chosen);
     place.open = Some(open.key.clone());
+    place.drawn = true;
     let (folded, shows_all) = (place.folded, place.shows_all);
     drop(places);
 
-    let numbered = open.actions.iter().rev().filter(|it| it.number && it.disabled.is_none());
-    let presses = if folded { Vec::new() } else { numbered.map(|it| it.press.clone()).collect() };
+    let presses = if folded { Vec::new() } else { presses(&open) };
     layer.numbers.borrow_mut().insert(thread.clone(), presses);
 
     let mut rows: Vec<El> = Vec::new();
     match items.len() {
         0 => {}
-        1 => rows.push(line(app, thread, items.remove(0), false)),
-        _ if shows_all => rows.extend(items.into_iter().map(|it| line(app, thread, it, false))),
+        1 => rows.push(line(app, thread, items.remove(0), State::Closed)),
+        _ if shows_all => {
+            rows.extend(items.into_iter().map(|it| line(app, thread, it, State::Closed)));
+        }
         _ => rows.push(more(app, thread, &items)),
     }
-    rows.push(line(app, thread, open, !folded));
+    let state = if folded { State::Folded } else { State::Open { caps: !hands.has_words } };
+    rows.push(line(app, thread, open, state));
     let mut list = col().w_full();
     for (at, row) in rows.into_iter().enumerate() {
         list = list.children((at > 0).then(|| rule(app))).child(row);
@@ -269,25 +431,63 @@ pub fn view(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, typing: bool) -> Op
 }
 
 /// Which row is open: the one in use while it is there, unless something that waits for the person
-/// or stops their next message came and they are not in the middle of typing.
-fn choose(items: &[Item], place: &mut Place, typing: bool) -> usize {
+/// or stops their next message came. That stays closed while they write, or folded where it would
+/// take the box from them.
+fn choose(items: &[Item], place: &mut Place, hands: Hands) -> usize {
+    let top = &items[0];
     let kept = place.open.as_ref().and_then(|open| items.iter().position(|it| it.key == *open));
-    let Some(kept) = kept else {
-        place.folded = false;
-        return 0;
-    };
-    let first = &items[0];
     if std::mem::take(&mut place.chosen) {
-        place.passed = Some(first.key.clone());
+        // Only something newer takes the place of what they opened.
+        place.top = Some(top.key.clone());
     }
-    let pressing = first.order < items[kept].order
-        && first.order <= Order::Stops
-        && place.passed.as_ref() != Some(&first.key);
-    if pressing && !typing && !place.shows_all {
-        place.folded = false;
-        return 0;
+    let presses_in = kept.is_some_and(|kept| {
+        top.order <= Order::Stops
+            && top.order < items[kept].order
+            && place.top.as_ref() != Some(&top.key)
+            && (top.writes || !hands.has_words)
+            && !place.shows_all
+    });
+    if let Some(kept) = kept.filter(|_| !presses_in) {
+        if place.held && !hands.has_words && !hands.typing {
+            (place.held, place.folded) = (false, false);
+            place.came = Some(Instant::now());
+        }
+        return kept;
     }
-    kept
+    place.held = top.writes && hands.typing;
+    place.folded = place.held;
+    place.came = place.drawn.then(Instant::now);
+    place.top = Some(top.key.clone());
+    0
+}
+
+/// What each number presses in the open row.
+fn presses(item: &Item) -> Vec<(usize, Press)> {
+    let mut presses = item.keys.clone();
+    for (action, number) in item.actions.iter().zip(numbers(&item.actions)) {
+        presses.extend(number.map(|number| (number, action.press.clone())));
+    }
+    presses
+}
+
+/// The number of each button, where it has one now.
+fn numbers(actions: &[Action]) -> Vec<Option<usize>> {
+    let mut next = 0;
+    let mut numbers: Vec<_> = actions
+        .iter()
+        .rev()
+        .map(|action| match action.number {
+            _ if action.is_off() => None,
+            Number::None => None,
+            Number::Fixed(number) => Some(number),
+            Number::Next => {
+                next += 1;
+                Some(next)
+            }
+        })
+        .collect();
+    numbers.reverse();
+    numbers
 }
 
 fn rule(app: &App) -> El {
@@ -321,22 +521,42 @@ fn more(app: &App, thread: &ThreadRef, items: &[Item]) -> El {
         .child(icon(Icon::ChevronUp, 14.0).color(c.text_faint))
 }
 
-fn line(app: &App, thread: &ThreadRef, mut item: Item, is_open: bool) -> El {
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// `caps` shows the numbers, which work only while the message box is empty.
+    Open {
+        caps: bool,
+    },
+    Folded,
+    Closed,
+}
+
+fn line(app: &App, thread: &ThreadRef, mut item: Item, state: State) -> El {
+    /// Less than this for the words, and the buttons go under them.
+    const WORDS: f32 = 200.0;
     let c = &app.colors;
+    let is_open = matches!(state, State::Open { .. });
+    let caps = state == State::Open { caps: true };
     item.actions.retain(|action| is_open || !action.when_open);
-    let shown = if is_open { 3 } else { 1 };
-    let skip = item.actions.len().saturating_sub(shown);
-    let mut number = item.actions.iter().filter(|it| it.number && it.disabled.is_none()).count();
-    let mut buttons = Vec::new();
-    for (at, action) in item.actions.iter().enumerate() {
-        let own = (action.number && action.disabled.is_none()).then(|| {
-            number -= 1;
-            number + 1
-        });
-        if at >= skip {
-            buttons.push(button(app, &item.key, at, action, is_open, own));
-        }
-    }
+    let numbers = numbers(&item.actions);
+    let shown = match is_open {
+        true => 3,
+        false if item.folds => 0,
+        false => 1,
+    };
+    let plain: Vec<usize> =
+        (0..item.actions.len()).filter(|at| !item.actions[*at].in_menu).collect();
+    let (rest, last) = plain.split_at(plain.len().saturating_sub(shown));
+    let buttons = last.iter().map(|at| {
+        let number = numbers[*at].filter(|_| caps);
+        button(app, &item.key, *at, &item.actions[*at], is_open, number)
+    });
+    let buttons: Vec<El> = buttons.collect();
+    let hidden = (0..item.actions.len())
+        .filter(|at| item.actions[*at].in_menu || rest.contains(at))
+        .map(|at| &item.actions[at]);
+    let hidden: Vec<&Action> = hidden.filter(|_| is_open).collect();
+    let others = (!hidden.is_empty()).then(|| rest_menu(app, &item.key, &hidden));
     let close = item.close.map(|press| {
         Button::icon(Icon::X, t(app, "Dismiss", &[]))
             .key(format!("layer-close-{}", item.key))
@@ -344,20 +564,48 @@ fn line(app: &App, thread: &ThreadRef, mut item: Item, is_open: bool) -> El {
             .on_press(move |app, tx| press(app, tx))
             .build(app)
     });
+    let fold = (item.folds && is_open).then(|| {
+        let of = thread.clone();
+        Button::icon(Icon::ChevronDown, t(app, "Put away for now", &[]))
+            .key(format!("layer-fold-{}", item.key))
+            .kind(ButtonKind::GhostMuted)
+            .size(ButtonSize::Sm)
+            .on_press(move |app, tx| put_away(app, tx, &of))
+            .build(app)
+    });
+    let unfold = (item.folds && !is_open).then(|| {
+        row().w(28.0).justify_center().child(icon(Icon::ChevronUp, 14.0).color(c.text_faint))
+    });
+    let detail = match state {
+        State::Folded => item.folded.or(item.detail),
+        State::Closed => item.closed.or(item.detail),
+        State::Open { .. } => item.detail,
+    };
     let ink = if is_open { c.text } else { c.text_muted };
-    let title = text(item.title).font(font::ROW_MEDIUM).color(ink).max_lines(1).shrink();
-    let detail = item.detail.unwrap_or_default();
+    let title = text(item.title).font(font::ROW_MEDIUM).color(ink);
+    let title = if is_open { title.wrap() } else { title.max_lines(1) };
+    let detail = detail.unwrap_or_default();
     let detail = text(detail.clone()).help_when_truncated(detail);
     let detail = detail.font(font::ROW).color(c.text_muted);
+    let steps = item.steps.filter(|steps| steps.count > 1).map(|it| steps(app, &item.key, it));
     let words = row()
         .grow(1.0)
         .w(0.0)
+        .min_w(if is_open { WORDS } else { 0.0 })
         .gap(8.0)
         .items_center()
         .child(icon(item.icon, 16.0).color(item.tone.color(app)))
-        .child(title)
+        .child(title.shrink())
+        .children(steps)
         .child(detail.max_lines(1).grow(1.0).w(0.0));
-    let ends = row().gap(4.0).items_center().children(buttons).children(close);
+    let ends = row()
+        .gap(4.0)
+        .items_center()
+        .children(others)
+        .children(buttons)
+        .children(fold)
+        .children(unfold)
+        .children(close);
     let head = row()
         .key(format!("layer-row-{}", item.key))
         .w_full()
@@ -381,15 +629,79 @@ fn line(app: &App, thread: &ThreadRef, mut item: Item, is_open: bool) -> El {
                 tx.animated();
             });
     }
+    let edge_to_edge = item.edge_to_edge;
     let body = item.body.map(|body| {
-        col()
-            .key(format!("layer-body-{}", item.key))
-            .w_full()
+        let holder = col().key(format!("layer-body-{}", item.key)).w_full();
+        if edge_to_edge {
+            return holder.child(body);
+        }
+        holder
             .max_h(240.0)
             .scroll(ScrollSpec::default())
             .child(col().w_full().pl(40.0).pr(16.0).pb(12.0).child(body))
     });
-    col().w_full().role("alert").child(head).children(body)
+    col().w_full().role("alert").child(head.flex_wrap().justify_end()).children(body)
+}
+
+/// Folds the open row at once, as its button does. The list of the others stays as it is.
+pub fn put_away(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    if let Some(place) = app.get_mut::<Layer>().places.get_mut().get_mut(thread) {
+        place.folded = true;
+        tx.animated();
+    }
+}
+
+fn steps(app: &App, item: &str, steps: Steps) -> El {
+    let c = &app.colors;
+    let arrow = |name: &str, glyph: Icon, label: &str, press: Option<Press>| {
+        let off = press.is_none();
+        let button = Button::icon(glyph, t(app, label, &[]))
+            .key(format!("layer-{name}-{item}"))
+            .kind(ButtonKind::GhostMuted)
+            .size(ButtonSize::Xs)
+            .disabled(off)
+            .on_press(move |app, tx| {
+                if let Some(press) = &press {
+                    press(app, tx);
+                    tx.animated();
+                }
+            });
+        button.build(app)
+    };
+    let args = [("at", (steps.at + 1).into()), ("count", steps.count.into())];
+    let count = text(t(app, "{at} of {count}", &args)).font(font::SMALL).color(c.text_muted);
+    row()
+        .shrink_by(0.0)
+        .gap(2.0)
+        .items_center()
+        .child(arrow("back", Icon::ChevronLeft, "Previous", steps.back))
+        .child(count)
+        .child(arrow("next", Icon::ChevronRight, "Next", steps.next))
+}
+
+/// The buttons there is no room for.
+fn rest_menu(app: &App, item: &str, actions: &[&Action]) -> El {
+    let off = actions.iter().all(|action| action.is_off());
+    let trigger = Button::icon(Icon::Ellipsis, t(app, "More options", &[]))
+        .key(format!("layer-more-{item}"))
+        .size(ButtonSize::Sm)
+        .disabled(off);
+    let items = actions.iter().map(|action| {
+        let press = action.press.clone();
+        let row = MenuItem::new(action.label.clone())
+            .key(action.label.clone())
+            .disabled(action.is_off())
+            .on_select(move |app, tx| {
+                press(app, tx);
+                tx.animated();
+            });
+        match &action.warning {
+            Some(words) => row.icon(Icon::TriangleAlert).detail(words.clone()),
+            None => row,
+        }
+    });
+    let items: Vec<MenuItem> = items.collect();
+    menu(app, &format!("layer-menu-{item}"), trigger.build(app), |menu| menu.items(items))
 }
 
 fn button(
@@ -402,16 +714,21 @@ fn button(
 ) -> El {
     let press = action.press.clone();
     let kind = if action.main && is_open { ButtonKind::Primary } else { ButtonKind::Ghost };
-    let button = Button::new(action.label.clone())
+    let mut button = Button::new(action.label.clone())
         .key(format!("layer-{item}-{at}"))
         .kind(kind)
         .size(ButtonSize::Sm)
-        .disabled_because(action.disabled.clone())
+        .disabled(action.off)
         .on_press(move |app, tx| {
             press(app, tx);
             tx.animated();
         });
-    let number = number.filter(|_| is_open);
+    if action.disabled.is_some() {
+        button = button.disabled_because(action.disabled.clone());
+    }
+    if let Some(words) = &action.warning {
+        button = button.lead(Icon::TriangleAlert).tooltip(words.clone());
+    }
     match number {
         Some(number) => button.trail_el(cap(app, number, action.main)).build(app),
         None => button.build(app),
@@ -420,7 +737,8 @@ fn button(
     .preserve_focus_on_press(true)
 }
 
-fn cap(app: &App, number: usize, on_accent: bool) -> El {
+/// The number key that presses something.
+pub fn cap(app: &App, number: usize, on_accent: bool) -> El {
     let c = &app.colors;
     let (ink, fill) = if on_accent {
         (rune::Color::WHITE.alpha(0.85), rune::Color::WHITE.alpha(0.16))
@@ -442,41 +760,119 @@ fn cap(app: &App, number: usize, on_accent: bool) -> El {
 mod tests {
     use super::*;
 
+    const IDLE: Hands = Hands { has_words: false, typing: false };
+    const WRITTEN: Hands = Hands { has_words: true, typing: false };
+    const TYPING: Hands = Hands { has_words: true, typing: true };
+
     fn item(key: &str, order: Order) -> Item {
         Item::new(key, order, Icon::Layers, key)
     }
 
+    fn action(label: &str) -> Action {
+        Action::new(label, |_, _| {})
+    }
+
     #[test]
     fn what_waits_for_the_person_opens_unless_they_type() {
-        let items = [item("question", Order::Asks), item("goal", Order::Notes)];
+        let items = [item("sign in", Order::Asks), item("goal", Order::Notes)];
         let mut place = Place { open: Some("goal".into()), ..Place::default() };
-        assert_eq!(choose(&items, &mut place, true), 1);
-        assert_eq!(choose(&items, &mut place, false), 0);
+        assert_eq!(choose(&items, &mut place, WRITTEN), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 0);
     }
 
     #[test]
     fn a_row_the_person_opened_gives_way_only_to_something_newer() {
         let mut place = Place { open: Some("goal".into()), chosen: true, ..Place::default() };
         let items = [item("move", Order::Stops), item("goal", Order::Runs)];
-        assert_eq!(choose(&items, &mut place, false), 1);
-        assert_eq!(choose(&items, &mut place, false), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
         let items = [item("offline", Order::Stops), item("goal", Order::Runs)];
-        assert_eq!(choose(&items, &mut place, true), 1);
-        assert_eq!(choose(&items, &mut place, false), 0);
+        assert_eq!(choose(&items, &mut place, WRITTEN), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 0);
     }
 
     #[test]
     fn a_row_in_use_stays_open_beside_its_equals() {
         let items = [item("first", Order::Asks), item("second", Order::Asks)];
         let mut place = Place { open: Some("second".into()), ..Place::default() };
-        assert_eq!(choose(&items, &mut place, false), 1);
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
     }
 
     #[test]
     fn a_folded_row_that_goes_away_does_not_fold_the_next() {
         let items = [item("next", Order::Stops)];
         let mut place = Place { open: Some("gone".into()), folded: true, ..Place::default() };
-        assert_eq!(choose(&items, &mut place, false), 0);
+        assert_eq!(choose(&items, &mut place, IDLE), 0);
         assert!(!place.folded);
+    }
+
+    #[test]
+    fn a_row_that_takes_the_box_waits_until_the_message_is_gone() {
+        for before in [None, Some("goal".to_owned())] {
+            let items = [item("question", Order::Asks).writes(true), item("goal", Order::Notes)];
+            let mut place = Place { open: before, ..Place::default() };
+            assert_eq!(choose(&items, &mut place, TYPING), 0);
+            assert!(place.folded, "the box stays theirs");
+            place.open = Some("question".into());
+            choose(&items, &mut place, WRITTEN);
+            assert!(place.folded, "a pause is not the end of the message");
+            choose(&items, &mut place, Hands { has_words: false, typing: true });
+            assert!(place.folded, "the next message may follow the one just sent");
+            choose(&items, &mut place, IDLE);
+            assert!(!place.folded);
+        }
+        // A draft from before is kept apart, so the row can open over it.
+        let items = [item("question", Order::Asks).writes(true)];
+        let mut place = Place::default();
+        choose(&items, &mut place, WRITTEN);
+        assert!(!place.folded);
+    }
+
+    #[test]
+    fn a_row_opened_by_hand_stays_open_over_what_was_there() {
+        let items = [item("question", Order::Asks).writes(true), item("goal", Order::Notes)];
+        let mut place = Place::default();
+        assert_eq!(choose(&items, &mut place, IDLE), 0);
+        place.open = Some("goal".into());
+        assert_eq!(choose(&items, &mut place, IDLE), 1);
+        let items = [item("another", Order::Asks).writes(true), item("goal", Order::Notes)];
+        assert_eq!(choose(&items, &mut place, IDLE), 0, "but not over the next one");
+    }
+
+    #[test]
+    fn numbers_count_from_the_best_and_can_be_fixed() {
+        let count = |actions: &[Action]| numbers(actions);
+        let off = action("off").disabled(true);
+        assert_eq!(count(&[action("b"), off, action("a")]), [Some(2), None, Some(1)]);
+        let risky = [action("allow").no_number(), action("decline").number(3)];
+        assert_eq!(count(&risky), [None, Some(3)]);
+        assert_eq!(count(&[action("cancel").in_menu(), action("a")]), [None, Some(1)]);
+    }
+
+    #[test]
+    fn a_second_press_does_not_reach_the_next_row() {
+        #[derive(Default)]
+        struct Pressed(usize);
+        let mut app = App::default();
+        app.insert(Pressed::default());
+        register(&mut app);
+        let thread = ThreadRef { environment: "e".into(), thread: "t".into() };
+        let count: Press = Rc::new(|app: &mut App, _: &mut Tx| app.get_mut::<Pressed>().0 += 1);
+        let numbers = vec![(1, count.clone()), (2, count)];
+        app.get_mut::<Layer>().numbers.get_mut().insert(thread.clone(), numbers);
+        let tx = &mut Tx::default();
+        assert!(press(&mut app, tx, &thread, 1));
+        assert!(press(&mut app, tx, &thread, 1), "swallowed, so it is not typed either");
+        assert_eq!(app.get::<Pressed>().0, 1);
+        assert!(press(&mut app, tx, &thread, 2), "another number is another wish");
+        assert_eq!(app.get::<Pressed>().0, 2);
+        assert!(!press(&mut app, tx, &thread, 3));
+
+        // One that came a moment ago: the key is part of what was being typed.
+        app.get_mut::<Layer>().pressed = None;
+        let place = Place { came: Some(Instant::now()), ..Place::default() };
+        app.get_mut::<Layer>().places.get_mut().insert(thread.clone(), place);
+        assert!(!press(&mut app, tx, &thread, 1));
+        assert_eq!(app.get::<Pressed>().0, 2);
     }
 }

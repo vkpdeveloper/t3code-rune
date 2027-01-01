@@ -3,13 +3,12 @@
 use std::rc::Rc;
 
 use rune::{Cx, El, Tx, row, text};
-use t3_composer_layer::Action;
 use t3_core::intent::Navigate;
 use t3_core::{App, Route, ThreadRef};
 use t3_prefs::{t, tr};
 use t3_store::{
-    Compaction, ForkItem, HandoffItem, Id, InterruptResult, Item, ItemBody, ModelSwitch, Run,
-    Status, Store, ThreadCreated, ThreadDetail, ThreadReference,
+    Compaction, ForkItem, HandoffItem, InterruptResult, Item, ItemBody, ModelSwitch, Run, Status,
+    Store, ThreadCreated, ThreadDetail, ThreadReference,
 };
 use t3_ui::{Button, ButtonSize, Icon, Toast, font, icon, text_button, toast};
 
@@ -98,42 +97,38 @@ fn stopped_by<'a>(detail: &'a ThreadDetail, item: &Item) -> Option<&'a ThreadRef
     })
 }
 
-/// The button that sets up a run's worktree again, when that was stopped.
-fn retry(app: &App, thread: &ThreadRef, item: &Item) -> Option<El> {
-    let run = preparing(app, thread, item)?;
-    let key = format!("prepare-{run}");
+/// The button that sets up a run's worktree again, when that is what failed or was stopped. The
+/// message box has it for the failure that is in the way now.
+pub(crate) fn retry(app: &App, thread: &ThreadRef, item: &Item) -> Option<El> {
+    let detail = app.get::<Store>().detail(thread)?;
+    let run = detail.run(item.run_id.as_deref()?)?;
+    let in_the_way = failed_preparation(detail).is_some_and(|failed| failed.id == run.id);
+    if in_the_way || !can_prepare_again(detail, run) {
+        return None;
+    }
+    let key = format!("prepare-{}", item.id);
     let busy = state::is_busy(app, &key);
-    let thread = thread.clone();
+    let (thread, run, busy_key) = (thread.clone(), run.id.clone(), key.clone());
     let button = Button::new(t(app, "Retry", &[]))
         .key(key)
         .size(ButtonSize::Xs)
         .lead(Icon::RotateCcw)
         .busy(busy)
-        .on_press(move |app, tx| prepare_again(app, tx, &thread, &run));
+        .on_press(move |app, tx| prepare_again(app, tx, &thread, &run, &busy_key));
     Some(button.build(app))
 }
 
-/// The same for the message box, when setting it up failed.
-pub(crate) fn prepares_again(app: &App, thread: &ThreadRef, item: &Item) -> Option<Action> {
-    let run = preparing(app, thread, item)?;
-    let busy = state::is_busy(app, &format!("prepare-{run}"));
-    let busy = busy.then(|| t(app, "Trying again", &[]));
-    let thread = thread.clone();
-    let press = move |app: &mut App, tx: &mut Tx| prepare_again(app, tx, &thread, &run);
-    Some(Action::new(t(app, "Try again", &[]), press).disabled_because(busy))
-}
-
-fn preparing(app: &App, thread: &ThreadRef, item: &Item) -> Option<Id> {
-    let detail = app.get::<Store>().detail(thread)?;
-    let run = detail.run(item.run_id.as_deref()?)?;
-    can_prepare_again(detail, run).then(|| run.id.clone())
-}
-
-fn prepare_again(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: &Id) {
-    let key = format!("prepare-{run}");
-    if !state::begin(app, tx, &key) {
+pub(crate) fn prepare_again(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    run: &str,
+    busy_key: &str,
+) {
+    if !state::begin(app, tx, busy_key) {
         return;
     }
+    let key = busy_key.to_owned();
     t3_store::retry_preparation(app, tx, thread, run, move |app, tx, result| {
         state::end(app, tx, &key);
         if let Err(error) = result {
@@ -141,6 +136,12 @@ fn prepare_again(app: &mut App, tx: &mut Tx, thread: &ThreadRef, run: &Id) {
             toast(app, tx, Toast::error(title).description(error.to_string()));
         }
     });
+}
+
+/// The latest run, when its worktree could not be set up.
+pub(crate) fn failed_preparation(detail: &ThreadDetail) -> Option<&Run> {
+    let run = detail.latest_run().filter(|run| run.status == Status::Failed)?;
+    can_prepare_again(detail, run).then_some(run)
 }
 
 fn can_prepare_again(detail: &ThreadDetail, run: &Run) -> bool {

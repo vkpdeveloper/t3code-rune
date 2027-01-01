@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
-use t3_core::{App, EnvironmentId, ThreadRef, intent};
+use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_store::{
     DetailState, Id, Item, ItemBody, Question, Store, ThreadDetail, Visibility, close_thread,
     open_thread,
@@ -143,7 +143,16 @@ pub struct Requests {
     pub outbox: Outbox,
     pub errors: HashMap<Key, String>,
     pub answered: HashMap<Key, Answered>,
-    pub feedback: HashMap<ThreadRef, TextEdit>,
+    /// What to do instead, typed for an approval.
+    pub feedback: HashMap<Key, TextEdit>,
+    /// The approval each thread was stepped to.
+    pub on_show: HashMap<ThreadRef, Id>,
+    /// A risky approval someone pressed a number on.
+    pub nudged: Option<Id>,
+    /// When the last approval was decided.
+    pub decided: Option<Instant>,
+    /// When the last reply went out, and in which thread.
+    pub replied: Option<(ThreadRef, Instant)>,
     pub secrets: HashMap<Key, SecretDraft>,
     pub link: Option<LinkDraft>,
     /// The environments each environment has a link to.
@@ -199,7 +208,8 @@ impl Requests {
             || self.errors.keys().any(|(at, _)| at == thread)
             || self.answered.keys().any(|(at, _)| at == thread)
             || self.secrets.keys().any(|(at, _)| at == thread)
-            || self.feedback.contains_key(thread)
+            || self.feedback.keys().any(|(at, _)| at == thread)
+            || self.on_show.contains_key(thread)
             || self.link.as_ref().is_some_and(|link| link.key.0 == *thread)
     }
 }
@@ -239,8 +249,14 @@ pub fn tidy(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         .filter_map(|key| state.answered.remove(&key).map(|answered| (key, answered)))
         .collect();
     let link_gone = state.link.take_if(|link| !stays(&link.key)).is_some();
-    let words = open.is_empty().then(|| state.feedback.remove(thread)).flatten();
-    let words = words.map(|edit| edit.text.trim().to_owned()).filter(|text| !text.is_empty());
+    let late: Vec<Key> = state.feedback.keys().filter(|key| !stays(key)).cloned().collect();
+    let late: Vec<TextEdit> =
+        late.into_iter().filter_map(|key| state.feedback.remove(&key)).collect();
+    let words = late.into_iter().map(|edit| edit.text.trim().to_owned());
+    let words: Vec<String> = words.filter(|text| !text.is_empty()).collect();
+    if state.on_show.get(thread).is_some_and(|id| !open.contains(id)) {
+        state.on_show.remove(thread);
+    }
     if link_gone {
         t3_ui::close(app, tx, crate::link::DIALOG);
     }
@@ -249,7 +265,7 @@ pub fn tidy(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     }
     let gone = gone.into_iter().map(|(_, answered)| answered);
     for text in gone.filter_map(Answered::left_over).chain(words) {
-        app.emit(tx, intent::InsertText { thread: thread.clone(), text });
+        app.emit(tx, crate::LeftOver { thread: thread.clone(), text });
     }
 }
 

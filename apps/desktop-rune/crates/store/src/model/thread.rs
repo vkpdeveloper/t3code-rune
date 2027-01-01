@@ -157,6 +157,9 @@ records! {
         pub group: Option<ThreadGroup>,
         pub tool_overrides: Option<Box<Value>>,
         pub last_visited_at: Option<Timestamp>,
+        /// The visit before this device's latest one.
+        #[serde(skip)]
+        pub visited_before: Option<Timestamp>,
         /// How often it was opened, for ranking search results.
         pub opens: Option<Opens>,
         pub title_regeneration: Option<Box<TitleRegeneration>>,
