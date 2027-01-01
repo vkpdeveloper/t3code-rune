@@ -44,6 +44,19 @@ pub fn answer(method: &str, payload: &Value) -> Option<Value> {
                 update(child("bench", "Benchmark the tokenizer", "running")),
                 update(child("notes", "Write the release notes", "completed")),
                 update(asking),
+                update(with(
+                    child("picks", "Pick the index format", "running"),
+                    json!({
+                        "lineage": { "parentThreadId": "bench", "relationshipToParent": "subagent", "rootThreadId": "crew" },
+                        "pendingRuntimeRequest": { "id": "q", "kind": "user_input", "createdAt": now.plus(-2 * MINUTE), "blocking": true },
+                    }),
+                )),
+                update(with(
+                    child("stopped", "Measure the cold start", "failed"),
+                    json!({
+                        "latestRunId": "run-1", "lastErrorClass": "usage_limit", "usageLimitResetAt": now.plus(3 * HOUR),
+                    }),
+                )),
                 update(shell(
                     now,
                     "limit",
@@ -80,6 +93,15 @@ pub fn answer(method: &str, payload: &Value) -> Option<Value> {
                     vec![],
                 ),
                 "crew" => projection(now, "crew", crew(now), agents(now)),
+                "asks" => with(
+                    projection(now, "asks", asks(now), vec![]),
+                    json!({ "runtimeRequests": [request(now, "r", "command")] }),
+                ),
+                "picks" => with(
+                    projection(now, "picks", picks(now), vec![]),
+                    json!({ "runtimeRequests": [request(now, "q", "user_input")] }),
+                ),
+                "bench" => projection(now, "bench", bench(now), vec![]),
                 "limit" => projection(
                     now,
                     "limit",
@@ -448,6 +470,86 @@ fn crew(now: Timestamp) -> Vec<Value> {
     ]
 }
 
+fn request(now: Timestamp, id: &str, kind: &str) -> Value {
+    json!({
+        "id": id, "nodeId": "node", "kind": kind, "status": "pending", "createdAt": now.plus(-MINUTE),
+        "responseCapability": { "type": "live" },
+    })
+}
+
+fn told(now: Timestamp, text: &str) -> Value {
+    let more = json!({
+        "messageId": "m", "createdBy": "agent", "creationSource": "mcp", "inputIntent": "turn_start", "text": text,
+    });
+    item(now, "told", "user_message", "completed", more)
+}
+
+fn said(now: Timestamp, id: &str, text: &str) -> Value {
+    item(now, id, "assistant_message", "completed", json!({ "messageId": id, "text": text }))
+}
+
+fn edited(now: Timestamp, id: &str, path: &str, added: u32, removed: u32) -> Value {
+    let more = json!({ "fileName": path, "additions": added, "deletions": removed });
+    item(now, id, "file_change", "completed", more)
+}
+
+fn asks(now: Timestamp) -> Vec<Value> {
+    vec![
+        told(now, "Check the migration on a copy of production."),
+        edited(now, "edit", "scripts/check-migration.ts", 41, 3),
+        said(
+            now,
+            "plan",
+            "The script is ready. Next it runs on the **copy**, never on production.",
+        ),
+        item(
+            now,
+            "approve",
+            "approval_request",
+            "waiting",
+            json!({
+                "requestId": "r", "requestKind": "command",
+                "prompt": "bun scripts/check-migration.ts --database production-copy --limit 5000",
+                "reason": "Reads 5,000 rows of the copy.",
+            }),
+        ),
+    ]
+}
+
+fn picks(now: Timestamp) -> Vec<Value> {
+    let options = json!([
+        { "label": "Trigrams", "description": "" }, { "label": "Suffix array", "description": "" },
+    ]);
+    vec![
+        told(now, "Pick the index format."),
+        said(now, "found", "Both fit in memory."),
+        item(
+            now,
+            "ask",
+            "user_input_request",
+            "waiting",
+            json!({ "requestId": "q", "questions": [{
+                "id": "format", "header": "Format", "question": "Which format should the index use?",
+                "options": options,
+            }] }),
+        ),
+    ]
+}
+
+fn bench(now: Timestamp) -> Vec<Value> {
+    let ran = |id: &str, command: &str| {
+        item(now, id, "command_execution", "completed", json!({ "input": command, "exitCode": 0 }))
+    };
+    vec![
+        told(now, "Benchmark the tokenizer on its own and report the slowest inputs."),
+        said(now, "first", "I will time five inputs, the longest lines last."),
+        ran("one", "cargo bench --bench tokenizer -- short"),
+        ran("two", "cargo bench --bench tokenizer -- long"),
+        said(now, "second", "Long lines are **six times** slower. I am looking at why."),
+        edited(now, "fix", "src/tokenizer.rs", 18, 7),
+    ]
+}
+
 fn agents(now: Timestamp) -> Vec<Value> {
     let agent = |id: &str, status: &str, more: Value| {
         with(
@@ -483,6 +585,19 @@ fn agents(now: Timestamp) -> Vec<Value> {
             "notes",
             "completed",
             json!({ "childThreadId": "notes", "title": "Write the release notes", "prompt": "Write them.", "result": "Added **three** entries to `CHANGELOG.md`." }),
+        ),
+        agent(
+            "stopped",
+            "failed",
+            json!({ "childThreadId": "stopped", "prompt": "Measure the cold start." }),
+        ),
+        agent(
+            "phone",
+            "running",
+            json!({
+                "title": "Try it on a phone", "prompt": "Try the search on a phone.", "progress": "Taking screenshots",
+                "remoteChild": { "environmentId": "mini", "threadId": "phone", "label": "mac-mini", "title": "Try it on a phone" },
+            }),
         ),
         agent(
             "broken",

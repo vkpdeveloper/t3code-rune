@@ -112,7 +112,6 @@ pub struct Asking {
     page: usize,
     /// The last move went to an earlier page.
     pub backwards: bool,
-    pub collapsed: bool,
     /// Counts what the person did, so a move that was planned earlier can tell it is outdated.
     pub turn: u64,
     drafts: HashMap<Id, Draft>,
@@ -158,6 +157,12 @@ impl Asking {
 
     pub fn is_selected(&self, question: &Question, option: &QuestionOption) -> bool {
         is_selected(question, &self.draft(question), value(option))
+    }
+
+    /// Whether anything was picked or written. Nothing can be an answer too, where several fit.
+    pub fn has_answer(&self, question: &Question) -> bool {
+        let draft = self.draft(question);
+        draft.has_text() || !draft.selected.is_empty()
     }
 
     /// Picks an option, or lets go of it where several may be picked.
