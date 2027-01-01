@@ -22,7 +22,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     page.child(col().key("wide").children(wide))
         .child(col().key("compact").children(compact))
         .children(
-            t3_composer_layer::view(app, cx, thread, false).map(|it| t3_ui::card(app).child(it)),
+            t3_composer_layer::view(app, cx, thread, t3_composer_layer::Hands::default())
+                .map(|it| t3_ui::card(app).child(it)),
         )
 }
 

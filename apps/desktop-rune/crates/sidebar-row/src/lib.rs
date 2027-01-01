@@ -13,6 +13,7 @@ mod card;
 mod group;
 mod group_dialog;
 mod guard;
+mod hold;
 mod items;
 mod layout;
 mod menu;
@@ -28,11 +29,12 @@ use rune::{Cx, El, Tx, el};
 use t3_core::{App, Slot, ThreadRef};
 
 pub use actions::{
-    delete, set_auto_settle, settle, snooze, toggle_pinned, toggle_settled, unpin, unpin_confirmed,
-    unsettle, wake,
+    delete, open_snooze_menu, set_auto_settle, settle, snooze, toggle_pinned, toggle_settled,
+    unarchive, unpin, unpin_confirmed, unsettle, wake,
 };
 pub use group::{GroupHeading, NewThread, Section, group_row, shown_group, shows_groups};
 pub use group_dialog::{add as add_to_group, set as set_group};
+pub use hold::holdable;
 pub use menu::{can_mark_unread, wait_for_turn};
 pub use pull_requests::current_pull_request;
 pub use snooze::dismiss_woke;
@@ -123,6 +125,11 @@ pub enum ThreadChange {
 pub fn register(app: &mut App) {
     app.insert(state::Rows::default());
     app.fill(Slot::Overlay("sidebar-row"), overlay);
+    app.on::<t3_store::ShellChanged>(|app, tx, t3_store::ShellChanged(environment)| {
+        if status::has_news(app, environment) {
+            tx.animated();
+        }
+    });
 }
 
 /// One thread row, in the place the person's sidebar setting says.

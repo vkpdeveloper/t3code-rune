@@ -1,10 +1,16 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::Tx;
 use t3_core::App;
+use t3_store::Item;
 
 use crate::{move_request::Move, plan::Save};
+
+/// A plan and its steps.
+type Steps = (Arc<Item>, Rc<[String]>);
 
 /// What the cards remember between frames, under keys made from item ids.
 #[derive(Default)]
@@ -14,10 +20,14 @@ pub(crate) struct Cards {
     /// Buttons whose command is on its way.
     pub busy: HashSet<String>,
     pub failed: HashMap<String, String>,
+    /// Rows on the message box that were put away.
+    pub closed: HashSet<String>,
     pub save: Option<Save>,
     pub moves: HashMap<String, Move>,
     /// Sign-ins that were looked up once.
     pub asked: HashSet<String>,
+    /// The steps of the plan last asked about, as its row is drawn on every frame.
+    pub steps: RefCell<Option<Steps>>,
     /// When the next clock redraw is due, zero when none is.
     pub redraw_at: Cell<i64>,
 }
@@ -54,5 +64,14 @@ pub(crate) fn begin(app: &mut App, tx: &mut Tx, key: &str) -> bool {
 
 pub(crate) fn end(app: &mut App, tx: &mut Tx, key: &str) {
     cards(app).busy.remove(key);
+    tx.animated();
+}
+
+pub(crate) fn is_closed(app: &App, key: &str) -> bool {
+    app.get::<Cards>().closed.contains(key)
+}
+
+pub(crate) fn close(app: &mut App, tx: &mut Tx, key: &str) {
+    cards(app).closed.insert(key.to_owned());
     tx.animated();
 }

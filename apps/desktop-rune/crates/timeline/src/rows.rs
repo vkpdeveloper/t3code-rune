@@ -85,6 +85,7 @@ fn gap(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
         // The message keeps a line of its own below for its actions.
         RowKind::User { .. } | RowKind::Sending { .. } => 4.0,
         RowKind::Assistant { footer: true, .. } => 16.0,
+        RowKind::CatchUp(_) => 20.0,
         _ if next.is_some_and(asks) => 24.0,
         RowKind::Working { .. } | RowKind::TurnFold { .. } => 8.0,
         _ if is_line(app, thread, row) => match next {
@@ -129,12 +130,13 @@ pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) ->
         RowKind::Footer { .. } => 24.0,
         RowKind::Subagents { items, .. } => items.len() as f32 * WORK,
         RowKind::Card { item } => t3_timeline_cards::estimate(app, thread, item),
-        RowKind::Setup { embedded: false } => 6.0 * WORK,
+        RowKind::Setup => 2.0 * WORK,
         RowKind::BotNote(note) => lines(&note.text, 80) * LINE + 46.0,
         RowKind::TurnFold { open: true, .. } => {
             let map = finished(row).map(|it| t3_time_map::estimate(app, thread, &it));
             WORK + map.unwrap_or_default()
         }
+        RowKind::CatchUp(news) => news.height(),
         _ => WORK,
     };
     content + gap(app, thread, row, next)
@@ -172,6 +174,7 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
             if is_wide { crate::view::widened(app, cx, thread, card) } else { card }
         }
         RowKind::BotNote(note) => t3_bots::note_row(app, cx, thread, note),
+        RowKind::CatchUp(news) => crate::catch_up::draw(app, thread, news),
         RowKind::Thinking { waiting_on } => thinking(app, *waiting_on),
         RowKind::TurnFold { toggle, label, elapsed, agents, open, .. } => {
             let pane = ChatPane::of(app, thread);
@@ -195,8 +198,8 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
             let label = working_label(app, *since, *waiting, *compacting, *preparing);
             working(app, ChatPane::of(app, thread), row, label, agents.as_ref(), chip)
         }
-        RowKind::Setup { embedded } => match t3_timeline_cards::setup(app, thread) {
-            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup, *embedded),
+        RowKind::Setup => match t3_timeline_cards::setup(app, thread) {
+            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup),
             None => el(),
         },
         RowKind::Compaction { item: id, active, .. } => match item(app, thread, id) {
@@ -390,7 +393,7 @@ fn working_label(
 ) -> String {
     match since {
         _ if waiting => t(app, "Waiting for you", &[]),
-        _ if preparing => t(app, "Setting up worktree…", &[]),
+        _ if preparing => t(app, "Waiting for the worktree", &[]),
         Some(since) => {
             let words = if compacting { "Compacting for {timer}" } else { "Working for {timer}" };
             t(app, words, &[("timer", tr(app).working(now_since(since)).into())])

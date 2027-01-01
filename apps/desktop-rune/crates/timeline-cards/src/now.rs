@@ -60,7 +60,7 @@ fn unwatched(app: &mut App, tx: &mut Tx, result: Result<(), t3_core::RpcError>) 
     }
 }
 
-/// Background work and the thread status at the end of the chat.
+/// Background work at the end of the chat.
 pub fn now(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Vec<El> {
     let Some(own) = app.get::<Store>().thread(thread) else { return Vec::new() };
     let (_, works) = works(app, thread, own);
@@ -69,7 +69,7 @@ pub fn now(app: &App, thread: &ThreadRef, is_stopping: bool, stop: Stop) -> Vec<
         let lines = Lines { app, thread, own, children: &children };
         lines.work(&works, can_stop_background(app, thread).then_some((is_stopping, stop)))
     });
-    work.into_iter().chain(crate::thread_status(app, thread)).collect()
+    work.into_iter().collect()
 }
 
 /// The row on the message box for work that only the person can finish, such as a sign-in link a

@@ -113,7 +113,7 @@ fn is_answer(thread: &ThreadRef) -> bool {
 fn blocked(app: &App, thread: &ThreadRef) -> Option<&'static str> {
     if !app.environments.contains_key(&thread.environment) {
         Some("Reconnect to this machine to use voice input.")
-    } else if t3_requests::waiting(app, thread) {
+    } else if t3_requests::replying(app, thread).is_some() {
         Some("Respond to the pending request first.")
     } else if t3_queue::is_saving_edit(app, thread) {
         Some("Wait for the queued edit to finish saving.")
