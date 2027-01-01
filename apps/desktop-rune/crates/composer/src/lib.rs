@@ -22,6 +22,7 @@ mod home;
 mod input;
 mod limits;
 mod markdown;
+mod nearly;
 pub mod notes;
 mod offline;
 mod queued;
@@ -48,13 +49,15 @@ use t3_prefs::client;
 
 pub use anywhere::{paste_anywhere, type_anywhere};
 use draft::Draft;
+pub use limits::fallback;
+pub use nearly::nearly;
 pub use offline::Away;
 pub use reply::{lead, reply_to};
 pub use saved::save_all as save_drafts;
-pub use send::{send_apart, side_chat_blocked, start_side_chat};
-pub use stop::{is_stopping, stop_background};
+pub use send::{resume, send_apart, side_chat_blocked, start_side_chat, try_again};
+pub use stop::{is_stopping, stop, stop_background};
 pub use unsent::{Unsent, discard_if_blank, discard_unsent, first_line, is_blank, unsent};
-pub use view::{drop_target, embedded};
+pub use view::{drop_target, embedded, width};
 pub use workspace::MissingWorkspace;
 
 #[derive(Default)]
@@ -85,6 +88,10 @@ pub(crate) struct Composer {
     pub limits: Option<ThreadRef>,
     /// The used up allowance whose fallback notice was closed.
     pub quiet_fallback: Option<(String, Option<i64>)>,
+    /// What was said about a full account or conversation, and read.
+    pub read: nearly::Read,
+    /// What the message box says about it now, by thread.
+    pub told: RefCell<HashMap<ThreadRef, nearly::Signal>>,
     /// Only the composer that requested a plain paste may bypass key detection.
     pub paste_as_text: Option<ThreadRef>,
     pub rich: bool,
@@ -166,6 +173,7 @@ pub fn register(app: &mut App) {
     app.on(folders::added);
     home::register(app);
     input::register(app);
+    nearly::register(app);
     workspace::register(app);
     offline::register(app);
     stop::register(app);

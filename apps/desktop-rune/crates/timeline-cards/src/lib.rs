@@ -32,9 +32,10 @@ use t3_core::{App, Slot, ThreadRef};
 use t3_store::{Item, ItemBody, Store};
 
 pub use lifecycle::{created_thread_card, fresh_session_row, merge_back_row, model_switch_note};
+pub use names::agent as agent_name;
 pub use now::now;
 pub use panel::{agent_header, provider_info, subagent_activity, subagents_panel};
-pub use problem::limit_recovery;
+pub use problem::{TakeOver, Ways, trouble};
 pub use setup::{
     SetupChanged, SetupPhase, SetupSnapshot, follow_setup, setup, setup_card, setup_chip,
 };

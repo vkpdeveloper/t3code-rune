@@ -10,7 +10,7 @@ use rune::{
 };
 use t3_core::{App, Route, ThreadRef, intent};
 use t3_prefs::client::{self, ChatWidth};
-use t3_prefs::{keys, now_ms, t, tr};
+use t3_prefs::{keys, t, tr};
 use t3_settings_system::read_aloud;
 use t3_store::Store;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, font, icon, motion, separator};
@@ -106,6 +106,12 @@ fn base_frame(thread: &ThreadRef) -> El {
             motion.rooms.get_mut().remove(&left);
             tx.live_only();
         })
+}
+
+/// How wide the place of a thread's message box is, once it was drawn.
+pub fn width(cx: &Cx<App>, thread: &ThreadRef) -> Option<f32> {
+    let key = format!("composer-{}-{}", thread.environment, thread.thread);
+    cx.layout_size(&key).map(|[width, _]| width)
 }
 
 fn frame(thread: &ThreadRef) -> El {
@@ -443,12 +449,9 @@ fn actions(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> Vec<El> {
     let mut compact_tokens = None;
     if primary == Primary::Send
         && !draft.is_some_and(|draft| draft.fresh || compact::manual(&draft.edit.text))
-        && let Some(tokens) = compact::tokens(app, thread, Some(cx))
+        && let Some(tokens) = compact::offered(app, thread, Some(cx))
     {
-        let keep = draft.is_some_and(|draft| draft.keep_history);
-        let tokens = tr(app).context_tokens(tokens);
-        actions.push(compact::toggle(app, thread, &tokens, keep));
-        compact_tokens = (!keep).then_some(tokens);
+        compact_tokens = Some(tr(app).context_tokens(tokens));
     }
     // One place for both, so one turns into the other.
     let main = match primary {
@@ -589,45 +592,7 @@ fn notice(app: &App, thread: &ThreadRef) -> Option<El> {
         return Some(line("held", Icon::Paperclip, title, detail, cancel));
     }
     if composer.drafts.get(thread).is_none_or(|draft| !draft.fresh) {
-        let it = t3_model_picker::fallback(app, thread)?;
-        let allowance = (it.default.instance_id.clone(), it.resets_at);
-        if composer.quiet_fallback.as_ref() == Some(&allowance) {
-            return None;
-        }
-        let title = t!(app, "Using {model}", model = it.model);
-        let detail = match it.resets_at {
-            Some(at) => t!(
-                app,
-                "{provider} is out of usage · resets {time}",
-                provider = it.provider,
-                time = tr(app).upcoming(at, now_ms())
-            ),
-            None => t!(app, "{provider} is out of usage", provider = it.provider),
-        };
-        let default = it.default;
-        let shown = thread.clone();
-        let back = Button::new(t!(app, "Use {model}", model = it.default_model))
-            .key("default")
-            .kind(ButtonKind::Ghost)
-            .size(ButtonSize::Sm)
-            .on_press(move |app, tx| {
-                let (instance, model) = (&default.instance_id, &default.model);
-                t3_model_picker::pick_model(app, tx, &of, instance, model, false);
-                crate::focus(app, tx, &of);
-                tx.animated();
-            })
-            .build(app);
-        let close = Button::icon(Icon::X, t(app, "Dismiss fallback model notice", &[]))
-            .key("close")
-            .size(ButtonSize::Sm)
-            .on_press(move |app, tx| {
-                app.get_mut::<Composer>().quiet_fallback = Some(allowance.clone());
-                crate::focus(app, tx, &shown);
-                tx.animated();
-            })
-            .build(app);
-        let end = row().gap(4.0).items_center().child(back).child(close);
-        return Some(line("fallback", Icon::Gauge, title, detail, end));
+        return None;
     }
     let keep = Button::icon(Icon::X, t(app, "Keep the current session", &[]))
         .key("keep")

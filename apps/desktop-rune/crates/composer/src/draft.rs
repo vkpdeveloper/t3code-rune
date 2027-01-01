@@ -21,7 +21,6 @@ pub(crate) struct Draft {
     pub background_refusal: bool,
     /// The next message starts a fresh session.
     pub fresh: bool,
-    pub keep_history: bool,
     /// The message shown from the history: its id, and the text as the editor holds it.
     pub recalled: Option<(t3_store::Id, String)>,
     pub unsaved: bool,
@@ -41,7 +40,6 @@ impl Draft {
             error: None,
             background_refusal: false,
             fresh: false,
-            keep_history: false,
             recalled: None,
             unsaved: false,
             keys: Keys::default(),

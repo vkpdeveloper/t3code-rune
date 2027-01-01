@@ -14,7 +14,6 @@ use t3_settings_system::read_aloud;
 use t3_store::{DetailState, Store};
 use t3_ui::{Button, ButtonKind, ButtonSize, Empty, Icon, motion};
 
-use crate::agent_notice;
 use crate::derive::RowKind;
 use crate::minimap;
 use crate::place;
@@ -36,10 +35,6 @@ const FIND_BAR: f32 = 52.0;
 pub fn timeline(app: &App, cx: &mut Cx<App>) -> El {
     match &app.route {
         Route::Home if t3_onboarding::shows_home(app) => t3_onboarding::home(app, cx),
-        Route::Home => match t3_composer::current(app) {
-            Some(thread) => agent_notice::notice(app, cx, &thread),
-            None => el(),
-        },
         Route::Thread(thread) => themed(app, cx, |cx| conversation(app, cx, thread)),
         _ => el(),
     }
@@ -62,7 +57,6 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
             .description(t(app, "Send a message to start the conversation.", &[]))
             .icon(Icon::MessageSquare)
             .build(app);
-        let notice = agent_notice::notice(app, cx, thread);
         let empty = col().w_full().grow(1.0).center().child(empty);
         let status = t3_timeline_cards::thread_status(app, thread).map(|line| {
             let width = lane(app);
@@ -70,7 +64,7 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
             let content = if width.is_finite() { content.max_w(width) } else { content };
             col().w_full().items_center().px(SIDE).pb(28.0).child(content.child(line))
         });
-        return col().w_full().h_full().child(notice).child(empty).children(status);
+        return col().w_full().h_full().child(empty).children(status);
     }
     let lane = lane(app);
     let size = cx.layout_size(frame(app, thread));
@@ -81,13 +75,12 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
         .w_full()
         .animated_height_auto(t3_thread_find::is_open(app, thread), motion::LAYOUT)
         .child(el().w_full().h(FIND_BAR));
-    let notice = agent_notice::notice(app, cx, thread);
     let list = list(app, cx, thread, &laid, lane, size.unwrap_or_default(), sync);
     let conversation = el()
         .key(frame(app, thread))
         .w_full()
         .h_full()
-        .child(col().w_full().h_full().child(find_room).child(notice).child(list))
+        .child(col().w_full().h_full().child(find_room).child(list))
         .children(minimap)
         .children(jump_button(app, thread));
     if app.get::<Store>().has_preview(thread) {

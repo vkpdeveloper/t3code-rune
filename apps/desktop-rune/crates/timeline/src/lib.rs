@@ -12,6 +12,7 @@ mod reader;
 mod rows;
 mod state;
 mod sync;
+mod trouble;
 mod view;
 
 use rune::{Cx, El, Tx};
@@ -22,6 +23,7 @@ use t3_timeline_cards::SetupChanged;
 use t3_timeline_user::select;
 
 pub use state::viewport_key;
+pub use trouble::rows;
 
 pub fn register(app: &mut App) {
     app.insert_per_window::<Panes<state::Timeline>>();

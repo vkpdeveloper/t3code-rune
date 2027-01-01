@@ -18,6 +18,7 @@ t3-thread-find = { path = "../thread-find" }
 t3-ui = { path = "../ui" }
 t3-prefs = { path = "../prefs" }
 t3-markdown = { path = "../markdown" }
+t3-model-picker = { path = "../model-picker" }
 t3-requests = { path = "../requests" }
 t3-settings-connections = { path = "../settings-connections" }
 t3-settings-tools = { path = "../settings-tools" }

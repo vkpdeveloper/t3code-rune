@@ -134,7 +134,7 @@ fn can_resume(app: &App, thread: &ThreadRef) -> bool {
         && (cut_off_run(app, thread).is_some() || t3_queue::is_held(app, thread))
 }
 
-pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+pub fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     let composer = app.get::<Composer>();
     // The second half of a double click on Stop is not a wish to go on.
     if composer.stops.contains_key(thread)
@@ -176,6 +176,47 @@ pub(crate) fn resume(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
         }
     });
     tx.animated();
+}
+
+/// Asks again after an error. The server picks up only what was stopped or hit a limit, so this is
+/// a message: the same one while the agent had not begun, else a request to go on. What is typed
+/// stays.
+pub fn try_again(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    let store = app.get::<Store>();
+    if stop::can_stop(app, thread)
+        || store.sending(thread).next().is_some()
+        || blocked(app, thread).is_some()
+    {
+        return;
+    }
+    let text = store.detail(thread).and_then(unanswered);
+    let text = text.unwrap_or_else(|| "Continue where you left off.".to_owned());
+    let choice = t3_model_picker::prepare_send(app, tx, thread);
+    let message =
+        NewMessage { model_selection: Some(choice.model.clone()), ..NewMessage::text(text) };
+    let place = thread.clone();
+    t3_store::send_message(app, tx, thread, message, move |app, tx, result| match result {
+        Ok(()) => t3_model_picker::sent(app, &place, &choice),
+        Err(error) => {
+            let title = t(app, "Could not try again", &[]);
+            toast(app, tx, Toast::error(title).description(error.to_string()));
+        }
+    });
+    tx.animated();
+}
+
+/// The words of the latest message, when the agent did nothing with it. Not with files or context,
+/// which belong to the message that is there already.
+fn unanswered(detail: &t3_store::ThreadDetail) -> Option<String> {
+    let run = detail.latest_run()?;
+    let began = detail
+        .items()
+        .rev()
+        .take_while(|it| it.run_id.as_ref() == Some(&run.id))
+        .any(|item| !matches!(item.body, ItemBody::UserMessage(_) | ItemBody::Error(_)));
+    let message = detail.run_message(run).filter(|_| !began)?;
+    let plain = message.attachments.is_empty() && message.context.is_none();
+    (plain && !message.text.trim().is_empty()).then(|| message.text.to_string())
 }
 
 /// Sends what is written, or says why it cannot. The composer is empty at once; a failure brings
@@ -329,7 +370,6 @@ struct Sent {
     reply: Option<Value>,
     attachments: Vec<Attachment>,
     fresh: bool,
-    keep_history: bool,
 }
 
 impl Sent {
@@ -351,7 +391,7 @@ impl Sent {
             sending.push(Arc::downgrade(context));
         }
         let (reply, fresh, keys) = (draft.reply, draft.fresh, draft.keys);
-        Self { prompt, context, reply, attachments, fresh, keys, keep_history: draft.keep_history }
+        Self { prompt, context, reply, attachments, fresh, keys }
     }
 
     fn message(&self) -> NewMessage {
@@ -403,7 +443,6 @@ impl Sent {
         }
         let draft = app.get_mut::<Composer>().draft_mut(thread);
         draft.fresh |= self.fresh;
-        draft.keep_history |= self.keep_history;
         draft.reply = draft.reply.take().or(self.reply);
         fail(app, tx, thread, reason);
     }
@@ -429,9 +468,8 @@ fn words(error: &RpcError) -> String {
 fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How) {
     let choice = t3_model_picker::prepare_send(app, tx, thread);
     let compact = !sent.fresh
-        && !sent.keep_history
         && !compact::manual(&sent.prompt)
-        && compact::tokens(app, thread, None).is_some();
+        && compact::offered(app, thread, None).is_some();
     let message = NewMessage {
         mode: mode(app, thread, how == How::Alternate),
         model_selection: Some(choice.model.clone()),

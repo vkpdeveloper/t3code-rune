@@ -14,6 +14,8 @@ pub(crate) struct Cards {
     /// Buttons whose command is on its way.
     pub busy: HashSet<String>,
     pub failed: HashMap<String, String>,
+    /// Rows on the message box that were put away.
+    pub closed: HashSet<String>,
     pub save: Option<Save>,
     pub moves: HashMap<String, Move>,
     /// When the next clock redraw is due, zero when none is.
@@ -52,5 +54,14 @@ pub(crate) fn begin(app: &mut App, tx: &mut Tx, key: &str) -> bool {
 
 pub(crate) fn end(app: &mut App, tx: &mut Tx, key: &str) {
     cards(app).busy.remove(key);
+    tx.animated();
+}
+
+pub(crate) fn is_closed(app: &App, key: &str) -> bool {
+    app.get::<Cards>().closed.contains(key)
+}
+
+pub(crate) fn close(app: &mut App, tx: &mut Tx, key: &str) {
+    cards(app).closed.insert(key.to_owned());
     tx.animated();
 }

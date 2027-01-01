@@ -6048,6 +6048,7 @@ dependencies = [
  "t3-composer-layer",
  "t3-core",
  "t3-markdown",
+ "t3-model-picker",
  "t3-prefs",
  "t3-requests",
  "t3-rpc",

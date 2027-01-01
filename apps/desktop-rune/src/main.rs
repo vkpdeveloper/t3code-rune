@@ -119,6 +119,7 @@ fn connect(app: &mut App) {
     if t3_native::MAC {
         web_links::register(app);
     }
+    t3_composer_layer::provide(app, t3_timeline::rows);
     app.on::<t3_desktop::Quitting>(|app, _, _| t3_store::flush(app));
     app.on::<t3_backend::Removed>(|app, tx, removed| {
         t3_store::forget_environment(app, tx, &removed.0);
