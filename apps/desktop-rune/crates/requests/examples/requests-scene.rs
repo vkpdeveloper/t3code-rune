@@ -1,4 +1,4 @@
-//! The card in its states: `SCENE=secret cargo run -p t3-requests --example requests-scene -- --snap a.png`.
+//! Requests in their states: `SCENE=secret cargo run -p t3-requests --example requests-scene -- --snap a.png`.
 //! Scenes are `asking`, plus `secret`, `login`, `link`, `hooks`, `file`, `preview`, `key` and
 //! `child`, which run against a stand-in server in this process. It prints non-secret requests, and
 //! refuses them when `FAIL` is set. `LATE` holds the request back for 1.5 s. Those need `--realtime`.
@@ -33,22 +33,29 @@ fn setup(app: &mut App) {
     app.insert(Scene { thread, message: TextEdit::default() });
 }
 
-/// Stands where the composer would be until something waits.
-fn composer(app: &App) -> El {
-    t3_ui::text_area(&app.get::<Scene>().message, "Message", 1, 5)
-        .on_edit(|app: &mut App| &mut app.get_mut::<Scene>().message)
-        .build(&app.kit)
-        .key("composer")
+/// Stands where the composer would be. An open request writes in it.
+fn composer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
+    let layer = t3_composer_layer::view(app, cx, thread, t3_composer_layer::Hands::default());
+    let reply = t3_requests::replying(app, thread);
+    let reply = reply.and_then(|reply| {
+        let field = t3_requests::reply_field(app, thread, &reply, t3_ui::font::BODY)?;
+        let send = t3_requests::reply_button(app, thread, &reply);
+        Some(col().w_full().padding(12.0).gap(8.0).child(field).children(send))
+    });
+    let message = || {
+        t3_ui::text_area(&app.get::<Scene>().message, "Message", 1, 5)
+            .on_edit(|app: &mut App| &mut app.get_mut::<Scene>().message)
+            .build(&app.kit)
+            .key("composer")
+    };
+    let requests = t3_requests::follow(cx, thread);
+    t3_ui::card(app).children(layer).child(requests).child(reply.unwrap_or_else(message))
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
     let scene = app.get::<Scene>();
     let column = col().w_full().max_w(720.0).gap(16.0);
-    let waiting = t3_requests::waiting(app, &scene.thread);
-    let card = t3_requests::card(app, cx, &scene.thread);
-    let layer = t3_composer_layer::view(app, cx, &scene.thread, false);
-    let layer = layer.map(|layer| t3_ui::card(app).child(layer));
-    let content = column.child(card).children(layer).children((!waiting).then(|| composer(app)));
+    let content = column.child(composer(app, cx, &scene.thread));
     col().w_full().h_full().padding(16.0).items_center().child(el().grow(1.0)).child(content)
 }
 

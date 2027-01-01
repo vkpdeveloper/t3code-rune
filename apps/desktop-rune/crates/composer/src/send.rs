@@ -144,6 +144,13 @@ pub(crate) fn mode(app: &App, thread: &ThreadRef, alternate: bool) -> SendMode {
     if !app.get::<Store>().thread(thread).is_some_and(|row| row.is_working()) {
         return SendMode::Auto;
     }
+    // A message that joined the run now could settle what waits for the person. It goes after it.
+    // The thread's row knows of a request before the conversation is loaded.
+    let row = app.get::<Store>().thread(thread);
+    let asks = row.is_some_and(|row| row.pending_runtime_request.is_some());
+    if asks || t3_requests::waiting(app, thread) {
+        return SendMode::Queue;
+    }
     let detail = app.get::<Store>().detail(thread);
     let compacting = detail.is_some_and(|detail| {
         let latest = detail.items().rev().take(8);
@@ -307,7 +314,7 @@ pub(crate) fn send(app: &mut App, tx: &mut Tx, thread: &ThreadRef, how: How) {
     let waits = composer.held.contains_key(thread)
         || composer.finding.contains_key(thread)
         || t3_branch::pending_machine(app, thread).is_some();
-    if waits || t3_requests::waiting(app, thread) {
+    if waits {
         return;
     }
     if composer.drafts.get(thread).is_some_and(|draft| !draft.pending_threads.is_empty()) {
