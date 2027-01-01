@@ -133,6 +133,7 @@ fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) ->
     let has_content = !crate::is_empty(app, thread) || t3_attachments::count(app, thread) > 0;
     let branch = t3_branch::branch_notice(app, thread, has_content);
     let edge = if failed { c.error.alpha(0.5) } else { c.composer_border };
+    let layer = t3_composer_layer::view(app, cx, thread, has_content);
     col()
         .key("composer-surface")
         .w_full()
@@ -156,6 +157,7 @@ fn surface(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, grows_down: bool) ->
         .child(part(app, cx, thread, "queued", queued))
         .child(part(app, cx, thread, "branch", branch))
         .child(part(app, cx, thread, "notice", notice(app, thread)))
+        .child(part(app, cx, thread, "layer", layer))
         .child(part(app, cx, thread, "reply", reply::banner(app, thread)))
         .child(part(app, cx, thread, "chip", crate::chips::banner(app, thread)))
         .children(answer_or_editor(app, cx, thread, grows_down))
