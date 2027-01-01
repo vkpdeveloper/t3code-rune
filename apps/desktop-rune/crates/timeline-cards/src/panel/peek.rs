@@ -139,7 +139,8 @@ fn head(view: &View, helper: &Helper, at: usize, count: usize) -> El {
     } else {
         short_status(app, helper.status)
     };
-    let facts = [model, on, Some(state), helper.spent(app, true)];
+    // The model is cut before the state is.
+    let facts = [Some(state), helper.spent(app, true), on, model];
     let facts: Vec<String> = facts.into_iter().flatten().collect();
     let words = col()
         .grow(1.0)
