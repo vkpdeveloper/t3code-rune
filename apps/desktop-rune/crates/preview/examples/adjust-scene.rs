@@ -60,7 +60,7 @@ mod scene {
     }
 
     struct Chromium {
-        line: Mutex<Line>,
+        line: Arc<Mutex<Line>>,
         pixels: Pixels,
         size: Arc<Mutex<[f32; 2]>>,
     }
@@ -128,11 +128,13 @@ mod scene {
             let page = pages.expect("JSON")[0]["webSocketDebuggerUrl"].take();
             let url = page.as_str().expect("a page").to_owned();
             let (pixels, size) = (Pixels::new(), Arc::new(Mutex::new([0.0_f32; 2])));
-            let (line, to, wanted) = (Line::new(&url), pixels.clone(), Arc::clone(&size));
-            std::thread::spawn(move || watch(Line::new(&url), &to, &wanted));
+            // One connection for everything: with two, a picture can wait for good.
+            let line = Arc::new(Mutex::new(Line::new(&url)));
+            let (shared, to, wanted) = (Arc::clone(&line), pixels.clone(), Arc::clone(&size));
+            std::thread::spawn(move || watch(&shared, &to, &wanted));
             // It ends with the scene, as its parent holds the pipe.
             std::mem::forget(child);
-            Self { line: Mutex::new(line), pixels, size }
+            Self { line, pixels, size }
         }
 
         fn call(&self, method: &str, params: &Value) -> Value {
@@ -141,7 +143,7 @@ mod scene {
     }
 
     /// Keeps the picture of the page new, in the size the panel gives it.
-    fn watch(mut line: Line, pixels: &Pixels, wanted: &Mutex<[f32; 2]>) {
+    fn watch(line: &Mutex<Line>, pixels: &Pixels, wanted: &Mutex<[f32; 2]>) {
         let mut set = [0.0; 2];
         loop {
             let [width, height] = *wanted.lock().expect("a size");
@@ -151,10 +153,12 @@ mod scene {
                     "width": width as u32, "height": height as u32, "deviceScaleFactor": 1,
                     "mobile": false,
                 });
+                let mut line = line.lock().expect("one call at a time");
                 line.call("Emulation.setDeviceMetricsOverride", &size);
             }
+            let picture = line.lock().expect("one call at a time").picture("jpeg");
             if let Some(Ok((width, height, rgba))) =
-                line.picture("jpeg").map(|it| t3_preview::scene::decode(it.into()))
+                picture.map(|it| t3_preview::scene::decode(it.into()))
             {
                 pixels.set(width, height, rgba);
             }
