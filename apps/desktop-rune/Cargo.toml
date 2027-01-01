@@ -22,6 +22,7 @@ t3-backend = { path = "crates/backend" }
 t3-server-updates = { path = "crates/server-updates" }
 t3-markdown = { path = "crates/markdown" }
 t3-sidebar-row = { path = "crates/sidebar-row" }
+t3-profiles = { path = "crates/profiles" }
 t3-sidebar-chrome = { path = "crates/sidebar-chrome" }
 t3-sidebar = { path = "crates/sidebar" }
 t3-thread-tabs = { path = "crates/thread-tabs" }
@@ -51,6 +52,12 @@ t3-terminal = { path = "crates/terminal" }
 t3-right-panel = { path = "crates/right-panel" }
 t3-palette = { path = "crates/palette" }
 t3-popout = { path = "crates/popout" }
+t3-composer-layer = { path = "crates/composer-layer" }
+t3-activity = { path = "crates/activity" }
+t3-answer-all = { path = "crates/answer-all" }
+t3-overview = { path = "crates/overview" }
+t3-handoff = { path = "crates/handoff" }
+t3-time-map = { path = "crates/time-map" }
 t3-port-forward = { path = "crates/port-forward" }
 t3-pr-list = { path = "crates/pr-list" }
 t3-pr-code = { path = "crates/pr-code" }

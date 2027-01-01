@@ -5,18 +5,21 @@ use std::collections::{HashMap, HashSet};
 use rune::{Cx, El, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::intent::{AddToMachine, Navigate};
 use t3_core::{App, EnvironmentId, Route, ThreadRef};
 use t3_prefs::{server, t};
-use t3_store::{Handoff, Id, Store, Thread};
+use t3_store::{Handoff, Id, Store, Thread, Timestamp};
 use t3_ui::{
-    Button, ButtonKind, ButtonSize, Dialog, Icon, Select, SelectOption, Toast, busy, close, font,
-    icon, machine_icon, motion, open, toast,
+    Button, ButtonKind, ButtonSize, Dialog, Icon, Select, SelectOption, Toast, Tone, busy, close,
+    font, machine_icon, motion, open, toast,
 };
 
 use crate::{clone, workspace};
 
 const DIALOG: &str = "thread-handoff";
+/// The layer's name for what the message box says about a move.
+pub const MOVE_ROW: &str = "move";
 
 #[derive(Default)]
 pub struct Moves {
@@ -79,6 +82,7 @@ pub fn register(app: &mut App) {
     app.insert(Moves::default());
     app.insert(clone::Clones::default());
     app.insert(workspace::Moving::default());
+    t3_composer_layer::provide(app, rows);
     app.on::<AddToMachine>(|app, tx, AddToMachine(thread)| clone::choose(app, tx, thread));
 }
 
@@ -371,17 +375,39 @@ pub fn continues_at(handoff: &Handoff) -> Option<ThreadRef> {
     (&*handoff.state == "departed").then(|| ThreadRef { environment, thread: thread.into() })
 }
 
-/// What a thread's composer says about its move: waiting, under way, moved, or failed.
-pub fn notice(app: &App, at: &ThreadRef) -> Option<El> {
+/// A move that waits for the turn to end. A message written since then has called it off, which the
+/// server only looks at when the turn ends.
+fn waits(thread: &Thread) -> Option<&Handoff> {
+    let handoff = thread.handoff.as_ref().filter(|it| &*it.state == "pending")?;
+    let accepted = handoff.rest.get("acceptedAt").and_then(Value::as_str);
+    let accepted = accepted.and_then(Timestamp::parse);
+    let is_off = accepted.is_some_and(|at| thread.latest_user_message_at > Some(at));
+    (!is_off).then_some(handoff)
+}
+
+/// The move that the next message calls off.
+pub fn waiting_move(app: &App, at: &ThreadRef) -> Option<Id> {
+    waits(app.get::<Store>().thread(at)?).map(|handoff| handoff.handoff_id.clone())
+}
+
+/// Ends that move after the message went out, so that nothing goes on saying it will happen.
+pub fn call_off_move(app: &App, at: &ThreadRef, handoff: &Id) {
+    let payload = json!({ "threadId": at.thread, "handoffId": handoff });
+    // Refused when the turn ended meanwhile, and then it is gone already.
+    app.call(&at.environment, "threadHandoff.cancel", payload, |_, _, _| {});
+}
+
+/// What the message box says about a thread's move: waiting, under way, moved, or failed.
+fn rows(app: &App, _: &mut Cx<App>, at: &ThreadRef) -> Vec<Item> {
+    move_row(app, at).into_iter().collect()
+}
+
+fn move_row(app: &App, at: &ThreadRef) -> Option<Item> {
     let thread = app.get::<Store>().thread(at)?;
-    let waiting = app.get::<Moves>().waiting.contains(at);
-    let button = |label: String| {
-        Button::new(label)
-            .key("handoff-act")
-            .kind(ButtonKind::Ghost)
-            .size(ButtonSize::Sm)
-            .disabled(waiting)
-    };
+    let is_asked = app.get::<Moves>().waiting.contains(at);
+    let wait = || is_asked.then(|| t!(app, "Waiting for the server"));
+    let item = |order, title: String| Item::new(MOVE_ROW, order, Icon::MonitorUp, title);
+    let short = t!(app, "a move");
     let on = at.clone();
     let id = json!({ "threadId": at.thread });
     let Some(handoff) = &thread.handoff else {
@@ -393,102 +419,83 @@ pub fn notice(app: &App, at: &ThreadRef) -> Option<El> {
         }
         let words = "Its agent can change only what {origin} started here and cannot use this machine's links, until you make it a normal thread.";
         let words = t(app, words, &[("origin", origin.label.as_str().into())]);
-        let adopt = button(t!(app, "Make it a normal thread")).on_press(move |app, tx| {
+        let adopt = Action::new(t!(app, "Make it a normal thread"), move |app, tx| {
             let failed = t!(app, "Could not make it a normal thread");
             call(app, tx, &on, "threadHandoff.adopt", id.clone(), failed);
         });
-        let title = t!(app, "This thread was moved here over a limited link");
-        return Some(line(app, "adopt", false, title, Some(words), Some(adopt), None));
+        let item = item(Order::Stops, t!(app, "This thread was moved here over a limited link"));
+        // It gives the agent more rights, so no stray key does it.
+        let adopt = adopt.main().no_number().disabled_because(wait());
+        return Some(
+            item.short(t!(app, "a limited link")).body(words_below(app, words)).action(adopt),
+        );
     };
     let machine = handoff.label.as_str();
-    let state = &*handoff.state;
-    Some(match state {
+    Some(match &*handoff.state {
         "pending" => {
-            let keep = button(t!(app, "Keep it here")).on_press(move |app, tx| {
+            waits(thread)?;
+            let keep = Action::new(t!(app, "Keep it here"), move |app, tx| {
                 let failed = t!(app, "Could not cancel the move");
                 call(app, tx, &on, "threadHandoff.cancel", id.clone(), failed);
             });
             let title = t!(app, "Moving to {machine} when this turn ends", machine = machine);
-            let words = t!(app, "Sending a message keeps it here instead.");
-            line(app, state, false, title, Some(words), Some(keep), None)
+            item(Order::Stops, title)
+                .tone(Tone::Warning)
+                .short(short)
+                .detail(t!(app, "Sending a message keeps it here instead."))
+                .action(keep.main().disabled_because(wait()))
         }
         "departing" => {
             let title = t!(app, "Moving to {machine}…", machine = machine);
-            line(app, state, false, title, None, None, None)
+            item(Order::Stops, title).tone(Tone::Warning).short(short)
         }
         "departed" => {
+            let title = t!(app, "This thread continues on {machine}", machine = machine);
+            let item = item(Order::Stops, title)
+                .tone(Tone::Warning)
+                .short(t!(app, "read-only here"))
+                .detail(t!(app, "This copy is read-only."));
             let there = continues_at(handoff)
                 .filter(|there| app.environments.contains_key(&there.environment));
-            let open = there.map(|there| {
-                button(t!(app, "Open on {machine}", machine = machine))
-                    .trail(Icon::ArrowUpRight)
-                    .on_press(move |app, tx| app.emit(tx, Navigate(Route::Thread(there.clone()))))
-            });
-            let title = t!(app, "This thread continues on {machine}", machine = machine);
-            let words = t!(app, "This copy is read-only.");
-            line(app, state, false, title, Some(words), open, None)
+            let Some(there) = there else { return Some(item) };
+            let label = t!(app, "Open on {machine}", machine = machine);
+            let open = move |app: &mut App, tx: &mut Tx| {
+                app.emit(tx, Navigate(Route::Thread(there.clone())));
+            };
+            item.action(Action::new(label, open).main())
         }
         "failed" if !app.get::<Moves>().dismissed.contains(&handoff.handoff_id) => {
             let title = t!(app, "Could not move to {machine}", machine = machine);
-            let why = handoff.rest.get("lastError").and_then(Value::as_str).map(str::to_owned);
+            let gone = handoff.handoff_id.clone();
             let again = can_move(app, at, thread).then(|| {
                 let on = on.clone();
-                button(t!(app, "Try again")).on_press(move |app, tx| open_move(app, tx, &on))
+                let again = move |app: &mut App, tx: &mut Tx| open_move(app, tx, &on);
+                Action::new(t!(app, "Try again"), again).main().disabled_because(wait())
             });
-            let gone = handoff.handoff_id.clone();
-            let dismiss = Button::icon(Icon::X, t!(app, "Dismiss"))
-                .key("handoff-dismiss")
-                .size(ButtonSize::Sm)
-                .on_press(move |app, tx| {
-                    moves_mut(app).dismissed.insert(gone.clone());
-                    // Clearing it on the server closes it in every other window too.
-                    let payload = json!({ "threadId": on.thread, "handoffId": gone });
-                    if app.environments.contains_key(&on.environment) {
-                        app.call(&on.environment, "threadHandoff.cancel", payload, |_, _, _| {});
-                    }
-                    tx.animated();
-                });
-            line(app, state, true, title, why, again, Some(dismiss))
+            let item = item(Order::Notes, title).tone(Tone::Error).short(short);
+            let item = item.close(move |app, tx| {
+                moves_mut(app).dismissed.insert(gone.clone());
+                // Clearing it on the server closes it in every other window too.
+                if app.environments.contains_key(&on.environment) {
+                    call_off_move(app, &on, &gone);
+                }
+                tx.animated();
+            });
+            let item = match handoff.rest.get("lastError").and_then(Value::as_str) {
+                Some(why) => item.body(words_below(app, why.to_owned())),
+                None => item,
+            };
+            match again {
+                Some(again) => item.action(again),
+                None => item,
+            }
         }
         _ => return None,
     })
 }
 
-fn line(
-    app: &App,
-    state: &str,
-    failed: bool,
-    title: String,
-    words: Option<String>,
-    act: Option<Button>,
-    dismiss: Option<Button>,
-) -> El {
-    let c = &app.colors;
-    let (glyph, ink) =
-        if failed { (Icon::TriangleAlert, c.error) } else { (Icon::MonitorUp, c.text_muted) };
-    let words = words.map(|it| text(it).font(font::SMALL).color(c.text_muted).wrap());
-    row()
-        .key(format!("handoff-{state}"))
-        .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
-        .items_center()
-        .radius(12.0)
-        .fill(c.surface)
-        .border(1.0, c.hairline)
-        .role("status")
-        .transition(motion::rise())
-        .child(icon(glyph, 16.0).color(ink))
-        .child(
-            col()
-                .grow(1.0)
-                .w(0.0)
-                .child(text(title).font(font::ROW).color(c.text).wrap())
-                .children(words),
-        )
-        .children(act.map(|it| it.build(app)))
-        .children(dismiss.map(|it| it.build(app)))
+fn words_below(app: &App, words: String) -> El {
+    text(words).font(font::SMALL).color(app.colors.text_muted).wrap()
 }
 
 pub fn overlay(app: &App, _: &mut Cx<App>) -> El {
@@ -510,6 +517,26 @@ mod tests {
             project_selection_required: asks,
             project_choices: None,
         }
+    }
+
+    #[test]
+    fn a_message_written_since_calls_a_waiting_move_off() {
+        let moving = |sent: Option<&str>, state: &str| {
+            let handoff = json!({
+                "state": state, "handoffId": "h", "environmentId": "mini", "label": "Mac mini",
+                "acceptedAt": "2027-01-01T10:00:00.500Z",
+            });
+            let thread = Thread {
+                handoff: serde_json::from_value(handoff).unwrap(),
+                latest_user_message_at: sent.and_then(Timestamp::parse),
+                ..Thread::default()
+            };
+            waits(&thread).is_some()
+        };
+        assert!(moving(None, "pending"));
+        assert!(moving(Some("2027-01-01T10:00:00.400Z"), "pending"));
+        assert!(!moving(Some("2027-01-01T10:00:00.600Z"), "pending"));
+        assert!(!moving(None, "departing"));
     }
 
     #[test]

@@ -3,14 +3,13 @@
 
 use std::sync::Arc;
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::Placement;
+use rune::{El, TextEdit, Tx, col, row, text};
 use serde_json::{Map, Value, json};
+use t3_composer_layer::{Action, Item as Row, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
 use t3_store::{Item, ItemBody, SecretRequest};
-use t3_ui::{Button, ButtonKind, ButtonSize, FieldSize, Popover, font};
-use t3_ui::{Icon, icon};
+use t3_ui::{Button, ButtonKind, ButtonSize, FieldSize, Icon, font};
 
 use crate::approval::problem;
 use crate::machines::origin;
@@ -115,7 +114,8 @@ fn is_variable(label: &str) -> bool {
     first && label.len() <= 48 && label.chars().all(rest)
 }
 
-pub fn view(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &SecretRequest) -> El {
+/// The row on the message box: the fields, who gets to see the value, and where to find it.
+pub fn row_of(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &SecretRequest) -> Row {
     let c = &app.colors;
     let key: Key = (thread.clone(), item.id.clone());
     let state = app.get::<Requests>();
@@ -126,23 +126,7 @@ pub fn view(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &SecretReq
     let sources = sources(app, thread, "secretRequestReferences");
     let ready = answer(request, draft, &sources).is_some();
 
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(icon(Icon::KeyRound, 16.0).color(c.attention))
-        .child(
-            text(&request.label).font(font::BODY_MEDIUM).color(c.text_strong).truncate().shrink(),
-        )
-        .child(el().grow(1.0))
-        .child(privacy(app, item, request));
-    let several = fields.len() > 1 || !request.fields.is_empty();
-    let site = request.url.as_deref().and_then(|url| Some((url, origin(url)?)));
-    let site = site.map(|(url, origin)| {
-        let host = origin.split_once("://").map_or(origin.as_str(), |(_, host)| host);
-        row().child(t3_ui::link(app, host, url))
-    });
-    let reason = request.reason.trim();
+    let several = !request.fields.is_empty();
     let inputs = fields.iter().map(|field| {
         let input = input(app, thread, item, field, draft, sent, sources.is_empty());
         if several {
@@ -164,51 +148,46 @@ pub fn view(app: &App, thread: &ThreadRef, item: &Arc<Item>, request: &SecretReq
         }
     });
     let inputs: Vec<El> = inputs.collect();
-    let (saved, declined) = ((thread.clone(), item.clone()), (thread.clone(), item.clone()));
-    let buttons = row()
+    let site = request.url.as_deref().and_then(|url| Some((url, origin(url)?)));
+    let site = site.map(|(url, origin)| {
+        let host = origin.split_once("://").map_or(origin.as_str(), |(_, host)| host);
+        row().child(t3_ui::link(app, host, url))
+    });
+    let (short, privacy) = privacy(app, request);
+    let privacy = text(privacy).font(font::SMALL).color(c.text_muted).wrap();
+    let under =
+        row().w_full().gap(12.0).items_center().child(privacy.grow(1.0).w(0.0)).children(site);
+    let reason = request.reason.trim();
+    let reason = (!reason.is_empty())
+        .then(|| text(reason).font(font::ROW).color(c.text_muted).wrap().selectable(true));
+    let body = col()
         .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(el().grow(1.0))
-        .child(
-            Button::new(t(app, "Decline", &[]))
-                .key("decline")
-                .kind(ButtonKind::Secondary)
-                .size(ButtonSize::Sm)
-                .disabled(sent)
-                .on_press(move |app, tx| decline(app, tx, &declined.0, &declined.1))
-                .build(app),
-        )
-        .child(
-            Button::new(t(app, "Save securely", &[]))
-                .key("save")
-                .primary()
-                .size(ButtonSize::Sm)
-                .disabled(sent || !ready)
-                .on_press(move |app, tx| save(app, tx, &saved.0, &saved.1))
-                .build(app),
-        );
-    col()
-        .w_full()
-        .px(16.0)
-        .pt(14.0)
-        .pb(12.0)
         .gap(10.0)
-        .child(head)
-        .children(
-            (!reason.is_empty())
-                .then(|| text(reason).font(font::ROW).color(c.text_muted).wrap().selectable(true)),
-        )
-        .children(site)
+        .children(reason)
         .children(inputs)
-        .children(problem(app, &key))
-        .child(buttons)
+        .child(under)
+        .children(problem(app, &key));
+
+    let waits = sent.then(|| t(app, "Sending...", &[]));
+    let missing = (!ready).then(|| t(app, "Nothing to save yet", &[]));
+    let (saved, declined) = ((thread.clone(), item.clone()), (thread.clone(), item.clone()));
+    let decline = Action::new(t(app, "Decline", &[]), move |app, tx| {
+        decline(app, tx, &declined.0, &declined.1);
+    });
+    let save = Action::new(t(app, "Save securely", &[]), move |app, tx| {
+        save(app, tx, &saved.0, &saved.1);
+    });
+    Row::new(format!("secret-{}", item.id), Order::Asks, Icon::KeyRound, &*request.label)
+        .detail(short)
+        .body(body)
+        .action(decline.no_number().when_open().disabled_because(waits.clone()))
+        .action(save.main().no_number().when_open().disabled_because(waits.or(missing)))
 }
 
-fn privacy(app: &App, item: &Item, request: &SecretRequest) -> El {
-    let c = &app.colors;
+/// Who can read the value, in short and in full.
+fn privacy(app: &App, request: &SecretRequest) -> (String, String) {
     let file = request.delivery.as_deref() == Some("file");
-    let label = if file { "Agent access for 24h" } else { "Hidden from agent" };
+    let short = if file { "Agent access for 24h" } else { "Hidden from agent" };
     let words = match (file, request.fields.is_empty()) {
         (false, _) => "Stored securely, never shown to the agent",
         (true, true) => {
@@ -218,17 +197,7 @@ fn privacy(app: &App, item: &Item, request: &SecretRequest) -> El {
             "Kept out of chat, in private files this agent's commands can read for 24 hours"
         }
     };
-    let (label, words) = (t(app, label, &[]), t(app, words, &[]));
-    let trigger = Button::new(label.clone())
-        .key("privacy")
-        .kind(ButtonKind::GhostMuted)
-        .size(ButtonSize::Xs)
-        .lead(if file { Icon::Clock } else { Icon::EyeOff });
-    Popover::new(format!("privacy-{}", item.id))
-        .label(label)
-        .placement(Placement::TopEnd)
-        .width(260.0)
-        .build(app, trigger.build(app), move || text(words).font(font::ROW).color(c.text).wrap())
+    (t(app, short, &[]), t(app, words, &[]))
 }
 
 fn input(

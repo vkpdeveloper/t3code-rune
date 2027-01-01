@@ -46,6 +46,7 @@ pub use detail::{
 pub use live::{
     LinkedThread, close_linked, close_thread, forget_environment, linked_thread, load_archived,
     load_item, load_older, older_linked, open_linked, open_thread, read_via, transcript,
+    unwatch_thread, watch_thread,
 };
 pub use model::*;
 pub use saved::{file_name, flush, keep_on_disk, replace as replace_file};
@@ -215,6 +216,11 @@ impl Store {
             return true;
         }
         false
+    }
+
+    /// Whether a view has the thread open, and not only a [`watch_thread`].
+    pub fn is_shown(&self, thread: &ThreadRef) -> bool {
+        self.details.get(thread).is_some_and(live::Open::is_shown)
     }
 
     /// Whether opening a thread shows its conversation at once, from memory.

@@ -107,6 +107,31 @@ pub fn resolve(app: &mut App, tx: &mut Tx, thread: &ThreadRef, request: &str) {
     app.emit(tx, DetailChanged(thread.clone()));
 }
 
+/// Changes the command that waits for approval in the asking thread, which touches production.
+pub fn ask_to_run(app: &mut App, tx: &mut Tx, thread: &ThreadRef, command: &str) {
+    let Some(open) = app.get_mut::<Store>().details.get_mut(thread) else { return };
+    let Some(asked) = open.detail.pending_requests().into_iter().next() else { return };
+    let now = Timestamp::now();
+    let item = json!({
+        "id": asked.item.id, "threadId": thread.thread, "runId": asked.item.run_id,
+        "ordinal": asked.item.ordinal, "type": "approval_request", "status": "waiting",
+        "startedAt": asked.item.started_at, "updatedAt": now,
+        "requestId": asked.id, "requestKind": "command", "prompt": command,
+    });
+    let event = json!({
+        "kind": "event",
+        "sequence": open.detail.sequence() + 1,
+        "event": {
+            "id": "asked", "threadId": thread.thread, "type": "turn-item.updated",
+            "occurredAt": now, "payload": item,
+        },
+    });
+    if let Some(event) = DetailEvent::read(event) {
+        open.detail.apply(event);
+        app.emit(tx, DetailChanged(thread.clone()));
+    }
+}
+
 /// Adds text to the reply the long thread is writing, as the server's stream would.
 pub fn stream_text(app: &mut App, tx: &mut Tx, thread: &ThreadRef, chunk: &str) {
     let Some(open) = app.get_mut::<Store>().details.get_mut(thread) else { return };

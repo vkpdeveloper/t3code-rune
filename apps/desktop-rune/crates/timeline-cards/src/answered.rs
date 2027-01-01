@@ -178,8 +178,8 @@ pub(crate) fn approval(app: &App, item: &Item, request: &ApprovalRequest) -> El 
 }
 
 pub(crate) fn notice(app: &App, thread: &ThreadRef, item: &Item, notice: &SystemNotice) -> El {
-    if let Some(card) = tool_sign_in::card(app, thread, item, notice) {
-        return card;
+    if let Some(line) = tool_sign_in::line(app, thread, item, notice) {
+        return line;
     }
     let c = &app.colors;
     let quiet = notice.level.as_deref().is_none_or(|level| level == "info");

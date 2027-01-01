@@ -126,8 +126,7 @@ fn short(row: &Row) -> String {
         RowKind::Working { preparing: true, .. } => "preparing".into(),
         RowKind::Working { carries_setup: true, .. } => "working+setup".into(),
         RowKind::Working { .. } => "working".into(),
-        RowKind::Setup { embedded: true } => "setup-note".into(),
-        RowKind::Setup { .. } => "setup".into(),
+        RowKind::Setup => "setup-note".into(),
         RowKind::Compaction { item, active, .. } => {
             format!("compaction:{item}{}", if *active { "..." } else { "" })
         }
@@ -137,6 +136,7 @@ fn short(row: &Row) -> String {
         },
         RowKind::Card { item } => format!("card:{item}"),
         RowKind::BotNote(note) => format!("note:{}", note.id),
+        RowKind::CatchUp(_) => "stopped".into(),
     }
 }
 
@@ -445,7 +445,7 @@ fn a_worktree_setup_follows_the_message_and_makes_way_for_the_agent() {
     let mut it = Script::default();
     it.run("a", Status::Preparing).ask("q");
     it.setup = setup("running", "pending", "running", None);
-    assert_eq!(it.shown(), ["user:q", "preparing", "setup"]);
+    assert_eq!(it.shown(), ["user:q", "preparing"]);
 
     it.runs[0].status = Status::Running;
     it.runs[0].started_at = Some(Timestamp(1500));
