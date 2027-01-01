@@ -370,7 +370,7 @@ fn elsewhere(app: &App, _: &mut Cx<App>) -> El {
     let phase = voice::phase(app, &of);
     if phase == Phase::Idle
         || current(app).as_ref() == Some(thread)
-        || t3_core::ChatPane::Side.thread(app) == Some(thread)
+        || t3_core::ChatPane::is_side(app, thread)
     {
         return place;
     }

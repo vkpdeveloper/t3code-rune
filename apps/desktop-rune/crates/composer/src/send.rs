@@ -447,7 +447,7 @@ fn dispatch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, how: How
                 t3_store::is_background_work_refusal(&error);
         }
     });
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         return;
     }
     match how {
@@ -541,7 +541,7 @@ fn launch(app: &mut App, tx: &mut Tx, thread: &ThreadRef, sent: Sent, place: Pla
     if is_new {
         home::finish(app, tx, thread);
     }
-    if t3_core::ChatPane::Side.thread(app) == Some(thread) {
+    if t3_core::ChatPane::is_side(app, thread) {
         // The conversation takes the place of the empty page, and the cursor stays in it.
         return crate::focus(app, tx, thread);
     }
@@ -635,7 +635,7 @@ fn run_command(app: &mut App, tx: &mut Tx, thread: &ThreadRef, prompt: &str) -> 
 
 /// The last finished run, which is where a fork starts.
 pub(crate) fn fork_point(app: &App, thread: &ThreadRef) -> Option<Id> {
-    if t3_core::ChatPane::Side.thread(app) == Some(thread)
+    if t3_core::ChatPane::is_side(app, thread)
         && app.get::<Store>().thread(thread).is_some_and(|it| !it.lineage.side_chat)
     {
         return None;

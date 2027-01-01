@@ -14,6 +14,8 @@ use t3_prefs::{client, keys, t};
 use t3_store::Store;
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Menu, MenuItem, Placement, font, icon};
 
+use crate::panes::{self, Landing};
+use crate::tree::Rect;
 use crate::{
     ThreadTabs, close, drop_on, focus_pane, is_on, new_tab, project_of, separate, show, split,
     split_with_new, swap, tabs, toggle_pinned, toggle_split, update,
@@ -56,7 +58,7 @@ const CLOSES: f32 = 84.0;
 /// Narrower tabs would show a letter of their title at most, so they show only the icon.
 const TITLED: f32 = 72.0;
 /// Shorter travel is a click with an unsteady hand.
-const DRAG_START: f32 = 6.0;
+pub(crate) const DRAG_START: f32 = 6.0;
 /// A bot's pet has more to show than a project's icon.
 const PET: f32 = 22.0;
 
@@ -70,6 +72,12 @@ pub struct Strip {
     pub(super) beside: Option<bool>,
     /// Where the halves are, or would be. None while the page has no room for two.
     halves: Cell<Option<split::Halves>>,
+    /// With panes on: where they are in the window, where the thread in hand would go, the same once
+    /// it was let go, and the pane that is moved by its title with the pointer.
+    pub(super) stage: Cell<Option<Rect>>,
+    pub(super) landing: Option<Landing>,
+    landed: Option<Landing>,
+    pub(super) moving: Option<(ThreadRef, [f32; 2])>,
     scrolled: f32,
     /// The tabs in the menu at the end of the row.
     pub folded: RefCell<Vec<ThreadRef>>,
@@ -107,7 +115,9 @@ impl Place {
         Self {
             pinned: tabs(app).is_pinned(thread),
             half: partner.is_some(),
-            shown: here.is_some_and(|here| here == thread || partner == Some(here)),
+            shown: here.is_some_and(|here| {
+                here == thread || partner == Some(here) || tabs(app).together(thread).contains(here)
+            }),
         }
     }
 
@@ -233,6 +243,7 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
     let strip = &app.get::<ThreadTabs>().strip;
     if !visible(app) {
         strip.halves.set(None);
+        strip.stage.set(None);
         return None;
     }
     let open = &tabs(app).open;
@@ -241,18 +252,25 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
     let shown = t3_composer::current(app);
     let places: Vec<Place> =
         open.iter().map(|thread| Place::of(app, thread, shown.as_ref())).collect();
-    let stays = if client::settings(app).readable_tabs_enabled {
-        readable(room, &places, rank(app, &places))
+    // Threads that share a tab have one between them.
+    let own: Vec<usize> = (0..open.len()).filter(|at| !tabs(app).is_behind(&open[*at])).collect();
+    let mut stays = vec![false; open.len()];
+    if client::settings(app).readable_tabs_enabled {
+        let alone: Vec<Place> = own.iter().map(|at| places[*at]).collect();
+        let rank = rank(app, &places).filter_map(|at| own.iter().position(|own| *own == at));
+        for (at, in_row) in own.iter().zip(readable(room, &alone, rank)) {
+            stays[*at] = in_row;
+        }
     } else {
-        vec![true; open.len()]
-    };
+        own.iter().for_each(|at| stays[*at] = true);
+    }
     let in_row: Vec<Place> =
         places.iter().zip(&stays).filter(|(_, stays)| **stays).map(|(place, _)| *place).collect();
-    let is_folded = in_row.len() < open.len();
+    let is_folded = in_row.len() < own.len();
     let taken = if is_folded { MORE } else { 0.0 };
     let share = strip.held.unwrap_or_else(|| fit(room - taken, &in_row));
-    let folded = open.iter().zip(&stays).filter(|(_, stays)| !**stays);
-    *strip.folded.borrow_mut() = folded.map(|(thread, _)| thread.clone()).collect();
+    let folded = own.iter().filter(|at| !stays[**at]).map(|at| open[*at].clone());
+    *strip.folded.borrow_mut() = folded.collect();
     let widths: Rc<[f32]> = open
         .iter()
         .zip(&places)
@@ -265,7 +283,8 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
             place.width(share).max(least)
         })
         .collect();
-    strip.halves.set(shown.as_ref().and_then(|_| split::Halves::of(app, cx)));
+    let halves = shown.as_ref().filter(|_| !tabs(app).in_panes);
+    strip.halves.set(halves.and_then(|_| split::Halves::of(app, cx)));
     let all = open.iter().enumerate().filter(|(index, _)| stays[*index]).map(|(index, thread)| {
         if let Some(field) = t3_header::tab_rename(app, thread) {
             let line = row().key(tab_key(thread)).size(widths[index], TAB).px(6.0).items_center();
@@ -329,7 +348,7 @@ pub fn strip(app: &App, cx: &mut Cx<App>) -> Option<El> {
         with_keys(app, button, "rightPanel.toggle").build(app).no_window_drag().shrink_by(0.0)
     });
     let halves = threads.map(|_| {
-        let is_split = Split::thread(app).is_some();
+        let is_split = Split::thread(app).is_some() && !tabs(app).in_panes;
         let label = if is_split { "Close split view" } else { "Split view" };
         let button = Button::icon(Icon::Columns2, t(app, label, &[]))
             .key("thread-tab-split")
@@ -514,7 +533,8 @@ fn tab(
     let target = thread.clone();
     let close_here = move |app: &mut App, tx: &mut Tx| {
         app.get_mut::<ThreadTabs>().strip.held = Some(share);
-        close(app, tx, std::slice::from_ref(&target));
+        let all = tabs(app).together(&target);
+        close(app, tx, &all);
     };
 
     let keyboard = focused && !t3_right_panel::has_focus(app);
@@ -522,7 +542,9 @@ fn tab(
     let chip = (place.half && focused).then(|| fill(0.0, width).key("chip").fill(chip_color));
     let hover =
         (!focused).then(|| fill(0.0, width).key("hover").fill(c.hover()).group_opacity(0.0, 1.0));
-    let next_shown = places.get(index + 1).is_some_and(|next| next.shown);
+    let open = &tabs(app).open;
+    let next = (index + 1..places.len()).find(|at| !tabs(app).is_behind(&open[*at]));
+    let next_shown = next.is_some_and(|next| places[next].shown);
     let line = (!place.shown && !next_shown && (last || !place.half)).then(|| {
         let line = el().key("line").absolute(width - 0.5, 9.0).size(1.0, 16.0);
         line.fill(c.text.alpha(0.16)).group_opacity(1.0, 0.0).a11y_hidden()
@@ -532,10 +554,14 @@ fn tab(
     let is_bot = t3_bots::tab::of(app, thread).is_some();
     let lead = match place.half && !is_bot {
         true => t3_sidebar_row::split_mark(app, last),
-        false => lead(app, thread),
+        false => panes::map(app, thread).unwrap_or_else(|| lead(app, thread)),
     };
+    // A tab with several threads says what the one that needs the person says.
+    let all = tabs(app).together(thread);
+    let waits = all.iter().find(|it| app.get::<Store>().status(it).needs_user());
+    let signed = waits.unwrap_or(thread);
     let small = place.pinned || width < CLOSES;
-    let lead = match news(app, thread).filter(|_| small) {
+    let lead = match news(app, signed).filter(|_| small) {
         Some((color, _)) => {
             let ground = match (place.half && focused, place.shown) {
                 (true, _) => chip_color,
@@ -553,7 +579,7 @@ fn tab(
         None => lead,
     };
     let end = (!small).then(|| {
-        let mark = mark(app, thread);
+        let mark = mark(app, signed);
         let rest = if keyboard && mark.is_none() { 1.0 } else { 0.0 };
         let button = row()
             .key(format!("{}-close", card_key(thread)))
@@ -624,7 +650,23 @@ fn tab(
 }
 
 /// Marks the half of the page a thread dragged from the sidebar is over. False where it is over none.
-pub fn hold_thread(app: &mut App, at: Option<[f32; 2]>) -> bool {
+pub fn hold_thread(app: &mut App, held: Option<(&ThreadRef, [f32; 2])>) -> bool {
+    let at = held.map(|(_, at)| at);
+    if tabs(app).in_panes {
+        let landing = held.and_then(|(it, at)| panes::landing(app, it, panes::Grip::Sidebar, at));
+        let was = app.get::<ThreadTabs>().strip.landing.is_some();
+        // While the page makes room its message boxes are not where they were, so they wait.
+        let wanted = (!was || landing.is_none()) && t3_composer::hold_thread(app, at);
+        if !wanted {
+            t3_composer::hold_thread(app, None);
+        }
+        let landing = landing.filter(|_| !wanted);
+        let is_over = wanted || landing.is_some();
+        let strip = &mut app.get_mut::<ThreadTabs>().strip;
+        let before = std::mem::replace(&mut strip.landing, landing);
+        strip.landed = before.filter(|_| held.is_none());
+        return is_over;
+    }
     if t3_composer::hold_thread(app, at) {
         app.get_mut::<ThreadTabs>().strip.beside = None;
         return true;
@@ -635,6 +677,9 @@ pub fn hold_thread(app: &mut App, at: Option<[f32; 2]>) -> bool {
 }
 
 pub fn drop_thread(app: &mut App, tx: &mut Tx, thread: &ThreadRef, at: [f32; 2]) {
+    if let Some(landing) = app.get_mut::<ThreadTabs>().strip.landed.take() {
+        return panes::land_on(app, tx, landing);
+    }
     if t3_composer::drop_thread(app, tx, thread, at) {
         return;
     }
@@ -645,8 +690,14 @@ pub fn drop_thread(app: &mut App, tx: &mut Tx, thread: &ThreadRef, at: [f32; 2])
 
 /// The tab under the pointer while it is away from the others.
 fn carried(app: &App) {
-    let Some(held) = &app.get::<ThreadTabs>().strip.dragging else { return };
-    let Some(thread) = tabs(app).open.get(held.from).filter(|_| held.over.is_some()) else {
+    let strip = &app.get::<ThreadTabs>().strip;
+    if let Some((thread, pointer)) = &strip.moving {
+        let tab = panes::carried(app, thread, *pointer, WIDE);
+        return app.popups(|layer| layer.push(tab));
+    }
+    let Some(held) = &strip.dragging else { return };
+    let is_over = held.over.is_some() || strip.landing.is_some();
+    let Some(thread) = tabs(app).open.get(held.from).filter(|_| is_over) else {
         return;
     };
     let c = &app.colors;
@@ -688,7 +739,7 @@ fn press(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
 }
 
 /// The sign at the end of a tab, 16 high. None when there is nothing new.
-fn mark(app: &App, thread: &ThreadRef) -> Option<El> {
+pub fn mark(app: &App, thread: &ThreadRef) -> Option<El> {
     use t3_bots::tab::Sign;
 
     let Some(bot) = t3_bots::tab::of(app, thread) else { return t3_sidebar_row::mark(app, thread) };
@@ -776,7 +827,9 @@ fn tab_menu(app: &App, thread: &ThreadRef, menu: Menu) -> Menu {
     } else {
         MenuItem::new(say("Pin tab")).icon(Icon::Pin)
     };
+    let all = tabs(app).together(thread);
     let halves = match partner {
+        None if all.len() > 1 => MenuItem::new(say("Separate into tabs")).on_select(on(separate)),
         Some(_) => MenuItem::new(say("Separate into two tabs")).on_select(on(separate)),
         None if is_shown => {
             MenuItem::new(say("Split with a new tab")).on_select(on(split_with_new))
@@ -799,16 +852,24 @@ fn tab_menu(app: &App, thread: &ThreadRef, menu: Menu) -> Menu {
         })
     };
     let close_this = MenuItem::new(say("Close tab")).icon(Icon::X);
-    let close_this =
-        close_this.on_select(on(|app, tx, thread| close(app, tx, std::slice::from_ref(thread))));
+    let close_this = close_this.on_select(on(|app, tx, thread| {
+        let all = tabs(app).together(thread);
+        close(app, tx, &all);
+    }));
     let menu = menu
         .label(say("Tab"))
         .item(keyed(pin.on_select(on(toggle_pinned)), "tabs.pin"))
-        .item(keyed(halves.icon(Icon::Columns2), "tabs.split"))
+        .item(match all.len() {
+            1 => keyed(halves.icon(Icon::Columns2), "tabs.split"),
+            _ => halves.icon(Icon::Columns2),
+        })
         .maybe(trade)
         .item(keyed(close_this, "tabs.close"))
-        .maybe(several("Close others", &mut open.iter().filter(|tab| *tab != thread)))
-        .maybe(several("Close to the right", &mut open.iter().skip(at + 1)));
+        .maybe(several("Close others", &mut open.iter().filter(|tab| !all.contains(tab))))
+        .maybe(several(
+            "Close to the right",
+            &mut open.iter().skip(at + 1).filter(|tab| !all.contains(tab)),
+        ));
     if t3_bots::is_bot_thread(app, thread) {
         return menu;
     }
@@ -825,7 +886,7 @@ fn draggable(app: &App, tab: El, thread: &ThreadRef, index: usize, widths: &Rc<[
         .transition(Transition::opacity().springs(SpringPair::new(motion::CONTROL, Spring::NONE)));
     let tab = match &strip.dragging {
         // Its place in the row waits while it is over the page, which shows where it would go.
-        Some(held) if held.from == index && held.over.is_some() => {
+        Some(held) if held.from == index && (held.over.is_some() || strip.landing.is_some()) => {
             tab.opacity(0.5).offset(0.0, 0.0).offset_motion(motion::CONTROL)
         }
         Some(held) if held.from == index => {
@@ -849,6 +910,10 @@ fn draggable(app: &App, tab: El, thread: &ThreadRef, index: usize, widths: &Rc<[
     };
     let (thread, widths) = (thread.clone(), widths.clone());
     tab.on_drag(move |app: &mut App, pointer: &mut Drag, tx: &mut Tx| {
+        let lifted = app.get::<ThreadTabs>().strip.dragging.is_some();
+        let landing = (tabs(app).in_panes && lifted && pointer.phase == Phase::Move)
+            .then(|| panes::landing(app, &thread, panes::Grip::Tab, pointer.window))
+            .flatten();
         let strip = &mut app.get_mut::<ThreadTabs>().strip;
         match pointer.phase {
             Phase::Down => tx.live_only(),
@@ -870,16 +935,21 @@ fn draggable(app: &App, tab: El, thread: &ThreadRef, index: usize, widths: &Rc<[
                 held.dx = pointer.dx + scroll - held.scroll;
                 held.to = destination(held.from, held.dx, &widths, among.clone());
                 held.over = over;
-                if held.over.is_some() {
+                if held.over.is_some() || landing.is_some() {
                     held.to = held.from;
                 }
+                strip.landing = landing;
                 tx.animated();
             }
             Phase::Up => {
                 let Some(held) = strip.dragging.take() else { return tx.live_only() };
+                let landing = strip.landing.take();
                 tx.animated();
                 if pointer.cancelled() {
                     return;
+                }
+                if let Some(landing) = landing {
+                    return panes::land_on(app, tx, landing);
                 }
                 if let Some(right) = held.over {
                     return drop_on(app, tx, &thread, right);

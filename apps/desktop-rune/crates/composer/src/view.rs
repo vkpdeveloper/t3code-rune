@@ -112,7 +112,7 @@ fn frame(thread: &ThreadRef) -> El {
     let shown = thread.clone();
     base_frame(thread).on_mount(move |app: &mut App, tx: &mut Tx| {
         // A PR opened with the thread may have already taken focus.
-        if t3_core::Split::thread(app) != Some(&shown)
+        if !t3_core::Split::holds(app, &shown)
             && !(tx.focus_within(keys::RIGHT_PANEL) && current(app).as_ref() == Some(&shown))
         {
             crate::focus(app, tx, &shown);
@@ -401,7 +401,7 @@ fn code_ranges(edit: &TextEdit) -> Vec<Range<usize>> {
 }
 
 fn footer(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
-    let embedded = t3_core::ChatPane::Side.thread(app) == Some(thread);
+    let embedded = t3_core::ChatPane::is_side(app, thread);
     let key = format!("composer-footer-{}-{}", thread.environment, thread.thread);
     let narrow = cx.layout_size(&key).map_or(embedded, |[w, _]| w < 500.0);
     // A bot has its place, so there is none to choose on its page.
@@ -665,9 +665,8 @@ fn read_only(app: &App, cx: &Cx<App>, thread: &ThreadRef, it: &t3_store::Thread)
             .build(app)
     });
     let key = format!("readonly-{}-{}", thread.environment, thread.thread);
-    let narrow = cx
-        .layout_size(&key)
-        .map_or(t3_core::ChatPane::Side.thread(app) == Some(thread), |[w, _]| w < 600.0);
+    let narrow =
+        cx.layout_size(&key).map_or(t3_core::ChatPane::is_side(app, thread), |[w, _]| w < 600.0);
     let lead = t3_timeline_cards::provider_info(app, thread, it);
     let actions = row()
         .gap(8.0)

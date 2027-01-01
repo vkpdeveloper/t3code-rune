@@ -360,8 +360,8 @@ fn asks(app: &App, thread: &ThreadRef) -> bool {
 
 fn focused(app: &App, tx: &Tx) -> Option<ThreadRef> {
     let thread = match t3_core::ChatPane::focused(tx) {
-        t3_core::ChatPane::Side => t3_core::ChatPane::Side.thread(app).cloned(),
         t3_core::ChatPane::Main => current(app),
+        side => side.thread(app).cloned(),
     }?;
     (!read_only(app, &thread)).then_some(thread)
 }

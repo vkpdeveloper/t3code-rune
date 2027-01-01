@@ -16,8 +16,8 @@ const START: f32 = 6.0;
 
 /// Supplied by the tabs, which show a thread dropped on the page beside the open one.
 pub struct PageDrop {
-    /// Hears where a dragged thread is, or None once it is let go. True while the page would take it.
-    pub hold: fn(&mut App, Option<[f32; 2]>) -> bool,
+    /// Hears where a dragged thread is, or None once it is let go. True while it is over the page.
+    pub hold: fn(&mut App, Option<(&ThreadRef, [f32; 2])>) -> bool,
     pub drop: fn(&mut App, &mut Tx, &ThreadRef, [f32; 2]),
 }
 
@@ -139,8 +139,9 @@ fn on_move(app: &mut App, tx: &mut Tx, drag: &Drag) {
     let Some(dragging) = &mut app.get_mut::<Sidebar>().drag else { return };
     let [x, y] = drag.window;
     dragging.at = [x - dragging.grab[0], y - dragging.grab[1]];
-    let is_thread = dragging.lift.as_ref().is_some_and(|lift| lift.group.is_none());
-    let on_page = is_thread && hold(app, Some(drag.window));
+    let lone = dragging.lift.as_ref().filter(|lift| lift.group.is_none());
+    let thread = lone.map(|lift| lift.threads[0].clone());
+    let on_page = thread.is_some_and(|thread| hold(app, Some((&thread, drag.window))));
     let sidebar = app.get_mut::<Sidebar>();
     let Some(dragging) = &mut sidebar.drag else { return };
     if on_page && !dragging.on_page {
@@ -155,7 +156,7 @@ fn on_move(app: &mut App, tx: &mut Tx, drag: &Drag) {
     }
 }
 
-fn hold(app: &mut App, at: Option<[f32; 2]>) -> bool {
+fn hold(app: &mut App, at: Option<(&ThreadRef, [f32; 2])>) -> bool {
     let hold = app.try_get::<PageDrop>().map(|page| page.hold);
     hold.is_some_and(|hold| hold(app, at))
 }
