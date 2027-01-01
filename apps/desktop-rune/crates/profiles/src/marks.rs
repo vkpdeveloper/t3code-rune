@@ -12,6 +12,9 @@ use t3_ui::{Icon, font, icon, motion};
 use crate::faces::{self, face};
 use crate::{At, Profile, Profiles, edit_list, exists, go, make, on_sidebar, sheet, state, title};
 
+/// The line of a person without profiles, and the plus after the marks.
+pub(crate) const FIRST: &str = "profile-first";
+pub(crate) const PLUS: &str = "profile-mark-new";
 const HEIGHT: f32 = 28.0;
 const GAP: f32 = 2.0;
 const WIDEST: f32 = 38.0;
@@ -106,7 +109,7 @@ pub fn marks(app: &App, width: f32, side: f32, waiting: &HashSet<At>) -> Option<
         let glyph = glyph.group_color(app.colors.text);
         let look = Look { width, on: None, waits: false };
         let label = t(app, "New profile", &[]);
-        mark(app, "profile-mark-new", label, "profile.new", look, glyph).on_press(make)
+        mark(app, PLUS, label, "profile.new", look, glyph).on_press(make)
     };
     let line = row()
         .key("sidebar-profiles")
@@ -194,7 +197,8 @@ fn one(app: &App, profile: &Profile, at: usize, width: f32, on: bool, waits: boo
     let command = format!("profile.jump.{}", at + 1);
     let look = Look { width, on: on.then(|| ink.alpha(0.17)), waits };
     let (to, menu) = (profile.id.clone(), profile.id.clone());
-    mark(app, &format!("profile-mark-{}", profile.id), name, &command, look, glyph)
+    let key = format!("profile-mark-{}", profile.id);
+    mark(app, &key, name, &command, look, glyph)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if sheet::is_open(app) && on_sidebar(app).as_ref() == Some(&to) {
                 return;
@@ -202,7 +206,7 @@ fn one(app: &App, profile: &Profile, at: usize, width: f32, on: bool, waits: boo
             go(app, tx, Some(to.clone()));
         })
         .on_secondary_press(move |app: &mut App, press: PointerPress, tx: &mut Tx| {
-            title::open_menu(app, tx, &menu, [press.x, press.y]);
+            title::open_menu(app, tx, &menu, &key, [press.x, press.y]);
         })
 }
 
@@ -247,7 +251,7 @@ fn first(app: &App) -> El {
     let c = &app.colors;
     let label = t(app, "Make your first profile", &[]);
     let line = row()
-        .key("profile-first")
+        .key(FIRST)
         .w_full()
         .h(HEIGHT)
         .px(8.0)

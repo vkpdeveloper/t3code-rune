@@ -359,7 +359,8 @@ fn nothing_in_projects(app: &App, scope: &Scope, has_settled: bool) -> Option<El
 
 fn empty(app: &App, at: &At, scope: &Scope) -> El {
     let store = app.get::<Store>();
-    let action = |label: &str| Button::new(t(app, label, &[])).key("sidebar-empty-action");
+    const ACTION: &str = "sidebar-empty-action";
+    let action = |label: &str| Button::new(t(app, label, &[])).key(ACTION);
     if store.projects().next().is_none() {
         // Until a machine has sent its projects, there may well be some.
         if !store.shells().any(|(_, shell)| shell.is_loaded()) {
@@ -373,7 +374,7 @@ fn empty(app: &App, at: &At, scope: &Scope) -> El {
     }
     if let Some(id) = at.clone().filter(|_| scope.groups.is_empty()) {
         let choose = action("Choose projects");
-        let choose = choose.on_press(move |app, tx| t3_profiles::edit(app, tx, &id, false));
+        let choose = choose.on_press(move |app, tx| t3_profiles::edit(app, tx, &id, false, ACTION));
         let choose = (!t3_profiles::is_making(app)).then_some(choose);
         return note(app, t(app, "No projects yet", &[]), choose);
     }
