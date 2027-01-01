@@ -12,6 +12,7 @@ test = true
 [dependencies]
 rune = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 t3-composer = { path = "../composer" }
 t3-branch = { path = "../branch" }
 t3-core = { path = "../core" }
@@ -21,8 +22,10 @@ t3-images = { path = "../images" }
 t3-palette = { path = "../palette" }
 t3-popout = { path = "../popout" }
 t3-prefs = { path = "../prefs" }
+t3-profiles = { path = "../profiles" }
 t3-requests = { path = "../requests" }
 t3-right-panel = { path = "../right-panel" }
+t3-overview = { path = "../overview" }
 t3-sidebar = { path = "../sidebar" }
 t3-sidebar-chrome = { path = "../sidebar-chrome" }
 t3-sidebar-row = { path = "../sidebar-row" }
@@ -31,6 +34,7 @@ t3-timeline = { path = "../timeline" }
 t3-ui = { path = "../ui" }
 
 [dev-dependencies]
+t3-activity = { path = "../activity" }
 t3-attachments = { path = "../attachments" }
 t3-composer-menus = { path = "../composer-menus" }
 t3-machines = { path = "../machines" }
@@ -57,4 +61,3 @@ t3-preview = { path = "../preview" }
 t3-terminal = { path = "../terminal" }
 t3-thread-details = { path = "../thread-details" }
 t3-git-actions = { path = "../git-actions" }
-serde_json = { workspace = true }

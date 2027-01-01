@@ -1,6 +1,6 @@
 //! The helpers that wait for the person, each with its reason and what answers it.
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use t3_core::App;
 use t3_prefs::t;
 use t3_store::{DetailState, Store};
@@ -10,19 +10,18 @@ use super::{Helper, TINY, View, peek, short_status};
 use crate::{clock, problem};
 
 /// Empty when nobody waits.
-pub(super) fn list(view: &View, cx: &Cx<App>) -> Option<El> {
+pub(super) fn list(view: &View) -> Option<El> {
     let c = &view.app.colors;
     let mut helpers = view.helpers();
     helpers.retain(|helper| helper.agent.is_some_and(|agent| agent.is_stuck()));
     // Who waits longest comes first, and nobody moves when another one joins.
     helpers.sort_by_key(|helper| helper.thread.map(|thread| thread.waiting_since()));
-    let room = (cx.window_height() * 0.6).max(320.0);
     let mut parts = Vec::new();
     for helper in &helpers {
         if !parts.is_empty() {
             parts.push(separator(view.app));
         }
-        parts.push(one(view, helper, room));
+        parts.push(one(view, helper));
     }
     let card = || {
         col()
@@ -36,7 +35,7 @@ pub(super) fn list(view: &View, cx: &Cx<App>) -> Option<El> {
     (!helpers.is_empty()).then(|| row().w_full().px(10.0).pb(10.0).child(card()))
 }
 
-fn one(view: &View, helper: &Helper, room: f32) -> El {
+fn one(view: &View, helper: &Helper) -> El {
     let app = view.app;
     let c = &app.colors;
     let (parent, key) = (view.parent.clone(), helper.key.clone());
@@ -77,11 +76,11 @@ fn one(view: &View, helper: &Helper, room: f32) -> El {
         .pb(12.0)
         .gap(6.0)
         .child(head)
-        .child(answer(view, helper, room))
+        .child(answer(view, helper))
 }
 
 /// Why a helper waits, and what answers it.
-pub(super) fn answer(view: &View, helper: &Helper, room: f32) -> El {
+pub(super) fn answer(view: &View, helper: &Helper) -> El {
     let app = view.app;
     let Some(child) = &helper.child else { return el() };
     if helper.agent.is_some_and(|agent| agent.limited) {
@@ -89,7 +88,7 @@ pub(super) fn answer(view: &View, helper: &Helper, room: f32) -> El {
         let recovery = problem::helper_recovery(app, child);
         return col().w_full().px(16.0).child(why).child(recovery);
     }
-    if let Some(requests) = t3_requests::helper_requests(app, child, room) {
+    if let Some(requests) = t3_requests::helper_requests(app, child) {
         return requests;
     }
     // Its conversation is still on the way, or it waits for something only its own page shows.

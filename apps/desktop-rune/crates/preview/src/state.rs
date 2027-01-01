@@ -11,6 +11,7 @@ use t3_prefs::{server, t};
 use t3_store::Store;
 use t3_ui::{Toast, toast};
 
+use crate::adjust::{self, Adjust};
 use crate::annotate::Annotation;
 use crate::capture::Recording;
 use crate::float::{self, Float};
@@ -40,6 +41,10 @@ pub struct Browser {
     pub address: TextEdit,
     pub device: DeviceFields,
     pub annotation: Option<Annotation>,
+    /// What was changed by hand on the pages of each tab.
+    pub adjusts: HashMap<TabId, Adjust>,
+    /// Where those elements are, for the picture that goes with them.
+    pub adjusted: Vec<crate::note::Rect>,
     /// The note last seen open, whose recording ends with it.
     pub noted: Option<t3_store::Id>,
     pub recording: Option<Recording>,
@@ -309,9 +314,13 @@ fn leave_screen(app: &mut App, tx: &mut Tx) {
 /// The page's room on screen changed.
 pub fn measured(app: &mut App, room: [f32; 2], scale: f32) {
     let browser = browser_mut(app);
+    let resized = browser.room != room;
     (browser.room, browser.scale) = (room, scale);
     if browser.over.is_none() {
         browser.panel_room = Some(room);
+    }
+    if resized {
+        adjust::resized(app);
     }
 }
 
@@ -489,6 +498,9 @@ pub struct PageClosed {
 }
 
 pub fn close(app: &mut App, tx: &mut Tx, tab: &TabId) {
+    if adjust::holds(app, tx, tab, close) {
+        return;
+    }
     let Some(thread) = browser(app).shown.clone() else {
         return;
     };

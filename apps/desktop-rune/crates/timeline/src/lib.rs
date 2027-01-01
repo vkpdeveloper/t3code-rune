@@ -4,6 +4,7 @@
 //! Other features move it with `intent::RevealItem`.
 
 mod agent_notice;
+mod catch_up;
 mod derive;
 mod footer;
 mod minimap;
@@ -12,25 +13,35 @@ mod reader;
 mod rows;
 mod state;
 mod sync;
+mod trouble;
 mod view;
 
 use rune::{Cx, El, Tx};
 use t3_core::intent::{Navigate, RevealItem};
-use t3_core::{App, ChatPane, Panes, SideThread, Slot, ThreadRef};
+use t3_core::{App, ChatPane, MoreThreads, Panes, SideThread, Slot, ThreadRef};
 use t3_store::{DetailChanged, MessageSending, ShellChanged};
 use t3_timeline_cards::SetupChanged;
 use t3_timeline_user::select;
 
 pub use state::viewport_key;
+pub use trouble::rows;
 
 pub fn register(app: &mut App) {
     app.insert_per_window::<Panes<state::Timeline>>();
     app.insert_per_window::<SideThread>();
+    app.insert_per_window::<MoreThreads>();
     app.insert(agent_notice::Notices::default());
+    app.insert(catch_up::Stops::load(app));
+    app.on_per_window::<t3_desktop::Quitting>(|app, _, _| catch_up::leave_all(app));
     app.fill(Slot::Timeline, view::timeline);
+    t3_composer_layer::provide(app, |app, _, thread| {
+        let is_stopping = t3_composer::is_stopping(app, thread);
+        t3_timeline_cards::asks(app, thread, is_stopping, t3_composer::stop_background)
+    });
     app.on_per_window::<Navigate>(|app, tx, Navigate(route)| place::go_to(app, tx, route));
     app.on::<MessageSending>(|app, tx, MessageSending(thread)| {
         if let Some(pane) = showing(app, thread) {
+            catch_up::dismiss(app, pane, thread);
             place::jump_to_end(app, tx, pane);
         }
     });
@@ -143,29 +154,40 @@ fn showing(app: &App, thread: &ThreadRef) -> Option<ChatPane> {
 }
 
 pub fn open_side(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
-    let pane = ChatPane::Side;
-    if let Some(previous) = pane.thread(app).cloned() {
-        close_side(app, &previous);
-    }
-    app.get_mut::<SideThread>().0 = Some(thread.clone());
+    open_in(app, tx, ChatPane::Side, thread);
+}
+
+/// The same for any of the side panes.
+pub fn open_in(app: &mut App, tx: &mut Tx, pane: ChatPane, thread: &ThreadRef) {
+    hold_in(app, pane, thread);
     place::open(app, tx, pane, thread.clone());
 }
 
 /// Gives the side to a thread that waits for its first message, so there is nothing to follow yet.
-pub fn hold_side(app: &mut App, thread: &ThreadRef) {
-    if let Some(previous) = ChatPane::Side.thread(app).cloned() {
+pub fn hold_in(app: &mut App, pane: ChatPane, thread: &ThreadRef) {
+    if let Some(previous) = pane.thread(app).cloned() {
         close_side(app, &previous);
     }
-    app.get_mut::<SideThread>().0 = Some(thread.clone());
+    pane.set_thread(app, Some(thread.clone()));
 }
 
 pub fn close_side(app: &mut App, thread: &ThreadRef) {
-    if ChatPane::Side.thread(app) == Some(thread) {
+    let pane = ChatPane::of(app, thread);
+    if pane != ChatPane::Main {
         t3_store::close_thread(app, thread);
-        t3_thread_find::forget_side(app);
-        app.get_mut::<SideThread>().0 = None;
-        let side = std::mem::take(ChatPane::Side.get_mut::<state::Timeline>(app));
+        t3_thread_find::forget_side(app, pane);
+        pane.set_thread(app, None);
+        let side = std::mem::take(pane.get_mut::<state::Timeline>(app));
         ChatPane::Main.get_mut::<state::Timeline>(app).memories.extend(side.memories);
+    }
+}
+
+/// Keeps where the side conversations are, before they leave the screen for a while.
+pub fn remember_sides(app: &mut App, tx: &mut Tx) {
+    for pane in ChatPane::SIDES {
+        if let Some(thread) = pane.thread(app).cloned() {
+            place::remember(app, tx, pane, &thread);
+        }
     }
 }
 
@@ -173,13 +195,13 @@ pub fn embedded(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> El {
     let list =
         t3_settings_appearance::library::themed(app, cx, |cx| view::conversation(app, cx, thread));
     rune::col().w_full().grow(1.0).min_h(0.0).child(list).children(
-        t3_thread_find::bar(app, ChatPane::Side)
+        t3_thread_find::bar(app, ChatPane::of(app, thread))
             .map(|bar| rune::el().absolute(0.0, 12.0).w_full().px(12.0).child(bar)),
     )
 }
 
 fn refresh_panes(app: &mut App, tx: &mut rune::Tx, changed: impl Fn(&t3_core::ThreadRef) -> bool) {
-    for pane in [ChatPane::Main, ChatPane::Side] {
+    for pane in ChatPane::ALL {
         if pane.get::<state::Timeline>(app).open.as_ref().is_some_and(&changed) {
             place::refresh(app, tx, pane);
         }
