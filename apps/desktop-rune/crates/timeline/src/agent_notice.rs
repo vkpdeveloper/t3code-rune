@@ -1,17 +1,18 @@
-//! The notice over the conversation when its agent is not set up, signed out, broken or a version
-//! that is not supported.
+//! The row on the message box when its agent is not set up, signed out, broken or a version that is
+//! not supported.
 
 use std::collections::HashSet;
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Tx, text};
 use serde_json::json;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, EnvironmentId, ThreadRef};
 use t3_prefs::server::{self, AuthStatus, ProviderStatus, ServerProvider};
 use t3_prefs::t;
 use t3_settings_connections::permission;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, font, icon, motion, toast};
+use t3_ui::{Icon, Toast, Tone, font, toast};
 
-const WIDTH: f32 = 560.0;
+const KEY: &str = "agent";
 
 /// Both by environment and agent. What was closed stays closed until the app quits, or until the
 /// agent has another problem.
@@ -135,14 +136,8 @@ fn message(app: &App, agent: &ServerProvider) -> String {
     t(app, words, &[("provider", name(agent).into())])
 }
 
-/// Takes no room while the agent is fine.
-pub fn notice(app: &App, cx: &Cx<App>, thread: &ThreadRef) -> El {
-    let shown = shown(app, thread);
-    let key = format!("agent-notice-{}-{}", thread.environment, thread.thread);
-    motion::opening(app, cx, key, shown.is_some(), shown)
-}
-
-fn shown(app: &App, thread: &ThreadRef) -> Option<El> {
+/// None while the agent is fine.
+pub(crate) fn notice(app: &App, thread: &ThreadRef) -> Option<Item> {
     let environment = &thread.environment;
     // Nothing here works without the server, and the composer says that it is away.
     let machine = &app.environments.get(environment)?.label;
@@ -152,130 +147,83 @@ fn shown(app: &App, thread: &ThreadRef) -> Option<El> {
     if app.get::<Notices>().closed.contains(&closes) {
         return None;
     }
-    let c = &app.colors;
     let provider = name(agent);
     let about = |words: &str| t(app, words, &[("provider", provider.as_str().into())]);
     let can_manage = permission(app, environment, "providers:manage") == Some(true);
     let setup = if can_manage { setup(agent) } else { None };
-    let is_warning = bad_version(agent) == Some("unsupported")
-        || agent.status == ProviderStatus::Warning && bad_version(agent).is_none();
-    let (title, words, ink, dismiss) = match setup {
+    let at = (environment.clone(), instance.to_string());
+    let row = match setup {
         Some(setup) => {
             let named = server::settings(app, environment).environment_name.trim();
             let computer = if named.is_empty() { machine } else { named };
-            let (title, words) = match setup {
-                Setup::Install => (
-                    "{provider} is not set up on {computer}",
-                    "Install it and sign in. It takes about a minute.",
-                ),
-                Setup::SignIn => {
-                    ("{provider} is not signed in on {computer}", "Sign in to use it here.")
+            let (icon, title, fix) = match setup {
+                Setup::Install => (Icon::Download, "{provider} is not set up", "Set up"),
+                Setup::SignIn => (Icon::LogIn, "{provider} is signed out", "Sign in"),
+            };
+            let detail = t(app, "On {computer}", &[("computer", computer.into())]);
+            let fix = Action::new(t(app, fix, &[]), move |app, tx| {
+                let (environment, agent) = &at;
+                if t3_onboarding::guides(app, environment, agent) {
+                    t3_onboarding::open_setup(app, tx, environment, agent);
+                } else {
+                    t3_settings_providers::show(app, tx, environment, agent);
                 }
-            };
-            let args = [("provider", provider.as_str().into()), ("computer", computer.into())];
-            (t(app, title, &args), t(app, words, &[]), c.text_muted, "Dismiss {provider} setup")
-        }
-        None => {
-            let dismiss = match agent.status {
-                ProviderStatus::Error => "Dismiss {provider} provider error",
-                ProviderStatus::Warning => "Dismiss {provider} provider warning",
-                _ => "Dismiss {provider} provider ready",
-            };
-            let ink = if is_warning { c.attention } else { c.error };
-            (title(app, agent), message(app, agent), ink, dismiss)
-        }
-    };
-    let close = Button::icon(Icon::X, about(dismiss))
-        .key("agent-notice-close")
-        .kind(ButtonKind::GhostMuted)
-        .size(ButtonSize::Xs)
-        .on_press(move |app, tx| {
-            app.get_mut::<Notices>().closed.insert(closes.clone());
-            tx.animated();
-        });
-    let at = (environment.clone(), instance.to_string());
-    let actions = match setup {
-        Some(_) => vec![
-            Button::new(about("Set up {provider}"))
-                .key("agent-notice-setup")
-                .kind(ButtonKind::Primary)
-                .size(ButtonSize::Sm)
-                .on_press(move |app, tx| {
-                    let (environment, agent) = &at;
-                    if t3_onboarding::guides(app, environment, agent) {
-                        t3_onboarding::open_setup(app, tx, environment, agent);
-                    } else {
-                        t3_settings_providers::show(app, tx, environment, agent);
-                    }
-                })
-                .build(app),
-        ],
-        None => {
-            let open = has_setup(agent).then(|| {
-                let at = at.clone();
-                Button::new(t(app, "Open provider setup", &[]))
-                    .key("agent-notice-settings")
-                    .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Sm)
-                    .on_press(move |app, tx| t3_settings_providers::show(app, tx, &at.0, &at.1))
-                    .build(app)
             });
+            Item::new(KEY, Order::Stops, icon, about(title))
+                .tone(Tone::Warning)
+                .detail(detail)
+                .action(fix.main())
+        }
+        None => {
+            // A warning does not keep a message from working.
+            let (order, tone) = match is_warning(agent) {
+                true => (Order::Notes, Tone::Warning),
+                false => (Order::Stops, Tone::Error),
+            };
+            let words = message(app, agent);
+            let body = text(words).font(font::ROW).color(app.colors.text_muted).wrap();
+            let row = Item::new(KEY, order, Icon::Info, title(app, agent)).tone(tone).body(body);
+            let row = match has_setup(agent) {
+                true => {
+                    let at = at.clone();
+                    let open = move |app: &mut App, tx: &mut Tx| {
+                        t3_settings_providers::show(app, tx, &at.0, &at.1);
+                    };
+                    row.action(Action::new(t(app, "Open provider setup", &[]), open))
+                }
+                false => row,
+            };
             let refreshing = app.get::<Notices>().refreshing.contains(&at);
             let label = t(app, if refreshing { "Refreshing..." } else { "Refresh" }, &[]);
-            let refresh = Button::new(label)
-                .key("agent-notice-refresh")
-                .kind(ButtonKind::Outline)
-                .size(ButtonSize::Sm)
-                .lead(Icon::RefreshCw)
-                .disabled(refreshing)
-                .on_press(move |app, tx| refresh(app, tx, &at));
-            let refresh = match permission(app, environment, "orchestration:read") {
-                Some(true) => refresh,
-                Some(false) => refresh.disabled(true).tooltip(t(
-                    app,
-                    "You need read access to refresh provider status.",
-                    &[],
-                )),
-                None => refresh.disabled(true).tooltip(t(
-                    app,
-                    "Waiting for the connection and permissions.",
-                    &[],
-                )),
-            }
-            .build(app)
-            .label(about("Refresh {provider} provider status"));
-            open.into_iter().chain([refresh]).collect()
+            let why = match permission(app, environment, "orchestration:read") {
+                Some(true) => refreshing.then(|| label.clone()),
+                Some(false) => {
+                    Some(t(app, "You need read access to refresh provider status.", &[]))
+                }
+                None => Some(t(app, "Waiting for the connection and permissions.", &[])),
+            };
+            let again = Action::new(label, move |app, tx| refresh(app, tx, &at));
+            row.action(again.disabled_because(why).main())
         }
     };
-    let words = text(words.clone())
-        .font(font::ROW)
-        .color(c.text_muted)
-        .wrap()
-        .max_lines(3)
-        .help_when_truncated(words);
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .items_start()
-        .child(row().h(20.0).items_center().child(icon(Icon::Info, 16.0).color(ink)))
-        .child(text(title).font(font::ROW_MEDIUM).color(c.text).wrap().grow(1.0).w(0.0))
-        .child(close.build(app));
-    let card = col()
-        .key("agent-notice")
-        .role(if setup.is_some() || is_warning { "status" } else { "alert" })
-        .w_full()
-        .max_w(WIDTH)
-        .pl(12.0)
-        .pr(8.0)
-        .py(8.0)
-        .gap(2.0)
-        .radius(12.0)
-        .fill(c.surface)
-        .border(1.0, if setup.is_some() { c.border } else { ink.alpha(0.4) })
-        .child(head)
-        .child(col().w_full().pl(24.0).pr(8.0).child(words))
-        .child(row().w_full().pt(6.0).gap(8.0).flex_wrap().justify_end().children(actions));
-    Some(col().w_full().px(16.0).pt(12.0).pb(4.0).items_center().child(card))
+    Some(row.close(move |app, tx| {
+        app.get_mut::<Notices>().closed.insert(closes.clone());
+        tx.animated();
+    }))
+}
+
+fn is_warning(agent: &ServerProvider) -> bool {
+    match bad_version(agent) {
+        Some(status) => status == "unsupported",
+        None => agent.status == ProviderStatus::Warning,
+    }
+}
+
+/// Whether the agent cannot answer at all, so its fix is the only thing worth showing.
+pub(crate) fn blocks(app: &App, thread: &ThreadRef) -> bool {
+    let instance = t3_model_picker::choice(app, thread).model.instance_id;
+    let agent = server::provider(app, &thread.environment, &instance);
+    agent.is_some_and(|agent| problem(agent).is_some() && !is_warning(agent))
 }
 
 fn refresh(app: &mut App, tx: &mut Tx, at: &(EnvironmentId, String)) {

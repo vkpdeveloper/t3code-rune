@@ -1,9 +1,12 @@
 //! What a person can do to a thread from its row or menu.
 
+use std::time::Instant;
+
 use rune::{TextEdit, Tx};
 use t3_core::intent::{Navigate, OpenPanel, Panel};
 use t3_core::{App, Route, RpcError, ThreadRef};
 use t3_prefs::{client, t};
+use t3_requests::Quick;
 use t3_store::{Store, Timestamp};
 use t3_ui::{Confirm, Toast, confirm, copy, open_link, open_menu_at, toast};
 
@@ -43,6 +46,26 @@ pub fn press(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
     } else {
         app.emit(tx, Navigate(Route::Thread(thread.clone())));
     }
+}
+
+pub fn answer(app: &mut App, tx: &mut Tx, thread: &ThreadRef, answer: &Quick) {
+    // Only a pointer can rest where the next row comes. A screen reader names what it presses.
+    let takes = tx.press_point().is_none_or(|at| {
+        let guard = &mut app.get_mut::<Rows>().guard;
+        guard.takes_answer(thread, &answer.request, [at.window_x, at.window_y], Instant::now())
+    });
+    if takes {
+        t3_requests::press_quick(app, tx, thread, answer);
+    }
+}
+
+/// Whether a click on a row's button is meant for that row, and not left over from an answer given
+/// to the one that was there before.
+pub fn is_meant(app: &mut App, tx: &Tx) -> bool {
+    tx.press_point().is_none_or(|at| {
+        let guard = &mut app.get_mut::<Rows>().guard;
+        guard.takes_click([at.window_x, at.window_y], Instant::now())
+    })
 }
 
 pub fn turn_into_project(app: &mut App, _tx: &mut Tx, thread: &ThreadRef) {
@@ -169,6 +192,10 @@ pub fn wake(app: &mut App, tx: &mut Tx, threads: &[ThreadRef]) {
     for thread in threads {
         t3_store::unsnooze(app, tx, thread, or_toast("Could not wake thread"));
     }
+}
+
+pub fn unarchive(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
+    t3_store::unarchive(app, tx, thread, or_toast("Failed to unarchive thread"));
 }
 
 pub fn snooze(app: &mut App, tx: &mut Tx, threads: &[ThreadRef], until: Option<Timestamp>) {

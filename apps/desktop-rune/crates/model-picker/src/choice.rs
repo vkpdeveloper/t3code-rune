@@ -145,6 +145,25 @@ impl<'a> Situation<'a> {
         })
     }
 
+    /// The options a model starts with when it is picked: what it has here, else what it was last
+    /// given anywhere.
+    pub fn saved_options(
+        &self,
+        app: &App,
+        instance: &str,
+        model: &str,
+    ) -> Option<Vec<ModelOption>> {
+        if self.shown.instance.as_deref() == Some(instance) && self.shown.model == model {
+            return some(&self.shown.options);
+        }
+        let remembered = app.get::<State>().sticky.options(instance, model).cloned();
+        let driver = self.catalog.entry(instance)?.driver();
+        let is_own = |it: &&ModelSelection| {
+            it.instance_id == instance && is_same_model(driver, &it.model, model)
+        };
+        remembered.or_else(|| self.own.as_ref().filter(is_own)?.options.clone())
+    }
+
     pub fn several(&self) -> &'a [ModelSelection] {
         match self.draft {
             Some(draft) if self.thread.is_none() => &draft.several,
@@ -316,6 +335,12 @@ pub fn start_draft(app: &mut App, thread: &ThreadRef, project: &str, from: Optio
     if !draft.is_explicit {
         draft.seed(&state.sticky, first);
     }
+    save(app);
+}
+
+/// Picks a model for a thread's next message without making it the usual one.
+pub fn pick_for(app: &mut App, thread: &ThreadRef, picked: ModelSelection) {
+    app.get_mut::<State>().drafts.entry(thread.clone()).or_default().pick_by_hand(picked);
     save(app);
 }
 
@@ -507,6 +532,21 @@ pub fn pick_model(
     model: &str,
     more: bool,
 ) {
+    pick_with(app, tx, thread, instance, model, more, &[], false);
+}
+
+/// [`pick_model`] with some of its options changed in the same step.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_with(
+    app: &mut App,
+    tx: &mut Tx,
+    thread: &ThreadRef,
+    instance: &str,
+    model: &str,
+    more: bool,
+    set: &[ModelOption],
+    is_effort: bool,
+) {
     let now = Situation::of(app, thread);
     let Some(entry) = now.catalog.entry(instance) else { return };
     if now.lock.as_ref().is_some_and(|lock| !lock.allows(entry)) {
@@ -522,15 +562,13 @@ pub fn pick_model(
     let keep = Keep { unavailable: true, hidden: now.own.as_ref().is_some_and(|it| is_own(&it)) };
     let Some(model) = now.catalog.resolve(entry, Some(model), keep) else { return };
     let shown = now.selection();
-    let same = shown.as_ref().filter(|it| it.instance_id == instance && it.model == model);
-    let options = match same {
-        Some(shown) => shown.options.clone(),
-        None => {
-            let remembered = app.get::<State>().sticky.options(instance, &model).cloned();
-            let own = now.own.as_ref().filter(is_own);
-            remembered.or_else(|| own?.options.clone())
-        }
-    };
+    let mut options = now.saved_options(app, instance, &model);
+    if !set.is_empty() {
+        let known = now.catalog.model(entry, &model);
+        let offered = known.as_ref().and_then(|it| it.it.capabilities.as_ref());
+        options = some(&options::with(offered, &options.unwrap_or_default(), set));
+    }
+    let strips = is_effort && now.ultrathink == Ultrathink::Prefix;
     let picked = ModelSelection { instance_id: instance.to_owned(), model, options };
     let picked = now.catalog.sendable(&picked);
     let mut several = Vec::new();
@@ -548,10 +586,17 @@ pub fn pick_model(
 
     let state = app.get_mut::<State>();
     state.sticky.pick(&picked);
+    if !set.is_empty() {
+        let options = picked.options.as_deref().unwrap_or_default();
+        state.sticky.set_options(instance, &picked.model, options);
+    }
     let draft = state.drafts.entry(thread.clone()).or_default();
     draft.several = several;
     draft.pick_by_hand(picked.clone());
     save(app);
+    if strips {
+        app.emit(tx, StripUltrathink(thread.clone()));
+    }
     apply(app, tx, thread, picked);
 }
 

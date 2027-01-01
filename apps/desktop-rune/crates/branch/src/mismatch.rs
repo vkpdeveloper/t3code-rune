@@ -1,12 +1,14 @@
 //! A thread remembers its branch even when another checkout changes the project folder.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
-use rune::{El, Tx, row, text};
+use rune::Tx;
 use serde_json::json;
+use t3_composer_layer::{Action, Item, Order};
 use t3_core::{App, ThreadRef};
 use t3_prefs::t;
-use t3_ui::{Button, ButtonKind, ButtonSize, Icon, Toast, font, icon, toast};
+use t3_ui::{Icon, Toast, Tone, toast};
 
 use crate::{Branches, actions, checkout, place::Place};
 
@@ -20,7 +22,7 @@ struct Change {
 
 #[derive(Default)]
 pub(crate) struct Notices {
-    revealed: HashSet<Change>,
+    revealed: RefCell<HashMap<ThreadRef, Change>>,
     dismissed: HashSet<Change>,
     pub(super) restoring: HashSet<ThreadRef>,
 }
@@ -50,11 +52,22 @@ fn mismatch(app: &App, thread: &ThreadRef) -> Option<Change> {
 }
 
 /// Reveal on the first words or attachment, and keep it visible if the draft is cleared.
-pub fn branch_notice(app: &App, thread: &ThreadRef, has_content: bool) -> Option<El> {
-    let change = mismatch(app, thread)?;
+pub fn branch_notice(app: &App, thread: &ThreadRef, has_content: bool) -> Option<Item> {
     let notices = &app.get::<Branches>().notices;
-    if notices.dismissed.contains(&change) || !has_content && !notices.revealed.contains(&change) {
+    let mut revealed = notices.revealed.borrow_mut();
+    let Some(change) = mismatch(app, thread) else {
+        // A later change back to the same branch should wait for a draft again.
+        revealed.remove(thread);
         return None;
+    };
+    if notices.dismissed.contains(&change) {
+        return None;
+    }
+    if revealed.get(thread) != Some(&change) {
+        if !has_content {
+            return None;
+        }
+        revealed.insert(thread.clone(), change.clone());
     }
     let busy = notices.restoring.contains(thread);
     let args = [
@@ -64,50 +77,20 @@ pub fn branch_notice(app: &App, thread: &ThreadRef, has_content: bool) -> Option
     let title = t(app, "Branch changed from {previous}", &args);
     let help =
         t(app, "This thread last ran on {previous}. Sending will continue on {current}.", &args);
-    let label = if busy { "Restoring..." } else { "Restore branch" };
+    let label = t(app, if busy { "Restoring..." } else { "Restore branch" }, &[]);
+    let key = format!("branch-{}-{}", change.previous, change.current);
     let pick = change.clone();
-    let restore = Button::new(t(app, label, &[]))
-        .key("restore-branch")
-        .kind(ButtonKind::Ghost)
-        .size(ButtonSize::Sm)
-        .disabled(busy)
-        .on_press(move |app, tx| restore(app, tx, &pick))
-        .build(app);
-    let hide = change.clone();
-    let dismiss = Button::icon(Icon::X, t(app, "Dismiss branch change notice", &[]))
-        .key("dismiss-branch")
-        .kind(ButtonKind::Ghost)
-        .size(ButtonSize::Sm)
-        .on_press(move |app, tx| {
-            app.get_mut::<Branches>().notices.dismissed.insert(hide.clone());
-            tx.animated();
-        })
-        .build(app);
-    let c = &app.colors;
-    let line = row()
-        .key(format!("branch-change-{}-{}", change.previous, change.current))
-        .w_full()
-        .pl(16.0)
-        .pr(8.0)
-        .py(8.0)
-        .gap(6.0)
-        .items_center()
-        .role("alert")
-        .child(icon(Icon::GitBranch, 16.0).color(c.text_muted))
-        .child(row().w(0.0).grow(1.0).child(
-            text(title).w_full().font(font::ROW).color(c.text).wrap().max_lines(3).help(help),
-        ))
-        .child(restore)
-        .child(dismiss);
-    let shown = change.clone();
+    let restore = Action::new(label.clone(), move |app, tx| restore(app, tx, &pick));
     Some(
-        line.on_mount(move |app: &mut App, _: &mut Tx| {
-            app.get_mut::<Branches>().notices.revealed.insert(shown.clone());
-        })
-        .on_unmount(move |app: &mut App, _: &mut Tx| {
-            // A later change back to the same branch should wait for a draft again.
-            app.get_mut::<Branches>().notices.revealed.remove(&change);
-        }),
+        Item::new(key, Order::Stops, Icon::GitBranch, title)
+            .tone(Tone::Warning)
+            .short(t(app, "another branch", &[]))
+            .detail(help)
+            .action(restore.main().disabled_because(busy.then_some(label)))
+            .close(move |app, tx| {
+                app.get_mut::<Branches>().notices.dismissed.insert(change.clone());
+                tx.animated();
+            }),
     )
 }
 

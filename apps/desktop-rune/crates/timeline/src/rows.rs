@@ -71,13 +71,7 @@ fn is_line(app: &App, thread: &ThreadRef, row: &Row) -> bool {
         | RowKind::Subagents { .. }
         | RowKind::AttemptFold { .. } => true,
         RowKind::Card { item: id } => item(app, thread, id).is_some_and(|item| {
-            !matches!(
-                item.body,
-                ItemBody::ProposedPlan(_)
-                    | ItemBody::FeedbackRequest(_)
-                    | ItemBody::HandoffRequest(_)
-                    | ItemBody::DynamicTool(_)
-            )
+            !matches!(item.body, ItemBody::ProposedPlan(_) | ItemBody::DynamicTool(_))
         }),
         _ => false,
     }
@@ -108,6 +102,16 @@ fn gap(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
     }
 }
 
+/// What the map of a turn's time needs. The line of a steer shows part of a turn, and gets none.
+fn finished(row: &Row) -> Option<t3_time_map::Finished<'_>> {
+    match &row.kind {
+        RowKind::TurnFold { runs, label, elapsed, .. } if *label != FoldLabel::Continued => {
+            Some(t3_time_map::Finished { runs, start: row.at, worked: *elapsed })
+        }
+        _ => None,
+    }
+}
+
 /// About how tall a row is, for the scroll bar and jumps to rows never drawn.
 pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) -> f32 {
     let lines = |text: &str, width: usize| {
@@ -126,8 +130,12 @@ pub fn estimate(app: &App, thread: &ThreadRef, row: &Row, next: Option<&Row>) ->
         RowKind::Footer { .. } => 24.0,
         RowKind::Subagents { items, .. } => items.len() as f32 * WORK,
         RowKind::Card { item } => t3_timeline_cards::estimate(app, thread, item),
-        RowKind::Setup { embedded: false } => 6.0 * WORK,
+        RowKind::Setup => 2.0 * WORK,
         RowKind::BotNote(note) => lines(&note.text, 80) * LINE + 46.0,
+        RowKind::TurnFold { open: true, .. } => {
+            let map = finished(row).map(|it| t3_time_map::estimate(app, thread, &it));
+            WORK + map.unwrap_or_default()
+        }
         RowKind::CatchUp(news) => news.height(),
         _ => WORK,
     };
@@ -168,15 +176,19 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
         RowKind::BotNote(note) => t3_bots::note_row(app, cx, thread, note),
         RowKind::CatchUp(news) => crate::catch_up::draw(app, thread, news),
         RowKind::Thinking { waiting_on } => thinking(app, *waiting_on),
-        RowKind::TurnFold { toggle, label, elapsed, agents, open } => turn_fold(
-            app,
-            ChatPane::of(app, thread),
-            row,
-            toggle,
-            (*label, *elapsed),
-            *agents,
-            *open,
-        ),
+        RowKind::TurnFold { toggle, label, elapsed, agents, open, .. } => {
+            let pane = ChatPane::of(app, thread);
+            let finished = finished(row);
+            let waited = finished.as_ref().and_then(|it| t3_time_map::waited(app, thread, it));
+            let agents = (!*open && *agents > 0).then(|| agents_text(app, *agents));
+            let notes = waited.into_iter().chain(agents);
+            let line = turn_fold(app, pane, row, toggle, (*label, *elapsed), notes, *open);
+            let map = finished.filter(|_| *open);
+            match map.and_then(|it| t3_time_map::below(app, cx, thread, &it)) {
+                Some(map) => col().w_full().gap(10.0).child(line).child(map),
+                None => line,
+            }
+        }
         RowKind::AttemptFold { toggle, open } => {
             attempt_fold(app, ChatPane::of(app, thread), row, toggle, *open)
         }
@@ -186,8 +198,8 @@ fn draw(app: &App, cx: &mut Cx<App>, thread: &ThreadRef, row: &Row) -> El {
             let label = working_label(app, *since, *waiting, *compacting, *preparing);
             working(app, ChatPane::of(app, thread), row, label, agents.as_ref(), chip)
         }
-        RowKind::Setup { embedded } => match t3_timeline_cards::setup(app, thread) {
-            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup, *embedded),
+        RowKind::Setup => match t3_timeline_cards::setup(app, thread) {
+            Some(setup) => t3_timeline_cards::setup_card(app, thread, setup),
             None => el(),
         },
         RowKind::Compaction { item: id, active, .. } => match item(app, thread, id) {
@@ -324,7 +336,7 @@ fn turn_fold(
     row: &Row,
     toggle: &Key,
     (label, elapsed): (FoldLabel, Option<i64>),
-    agents: usize,
+    notes: impl IntoIterator<Item = El>,
     open: bool,
 ) -> El {
     let label = match elapsed {
@@ -349,7 +361,7 @@ fn turn_fold(
     };
     let time = tr(app).day_time(row.at.0, now_ms());
     let line = fold_line(app, pane, row, toggle, open, label)
-        .children((!open && agents > 0).then(|| agents_text(app, agents)))
+        .children(notes)
         .child(t3_ui::disclosure_chevron(app, open, 12.0))
         .child(el().grow(1.0))
         .child(motion::reveal_on_hover(
@@ -381,7 +393,7 @@ fn working_label(
 ) -> String {
     match since {
         _ if waiting => t(app, "Waiting for you", &[]),
-        _ if preparing => t(app, "Setting up worktree…", &[]),
+        _ if preparing => t(app, "Waiting for the worktree", &[]),
         Some(since) => {
             let words = if compacting { "Compacting for {timer}" } else { "Working for {timer}" };
             t(app, words, &[("timer", tr(app).working(now_since(since)).into())])

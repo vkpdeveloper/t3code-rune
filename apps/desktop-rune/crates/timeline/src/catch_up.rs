@@ -160,7 +160,7 @@ pub fn is_news(row: &Row) -> bool {
             | RowKind::Thinking { .. }
             | RowKind::TurnFold { .. }
             | RowKind::AttemptFold { .. }
-            | RowKind::Setup { .. }
+            | RowKind::Setup
             | RowKind::Sending { .. }
     )
 }
@@ -645,7 +645,8 @@ mod tests {
     fn fold(at: i64) -> Row {
         let toggle: Key = "turn-fold:1".into();
         let label = crate::derive::FoldLabel::Worked;
-        row("fold", at, RowKind::TurnFold { toggle, label, elapsed: None, agents: 0, open: false })
+        let (runs, elapsed) = ([].into(), None);
+        row("fold", at, RowKind::TurnFold { runs, toggle, label, elapsed, agents: 0, open: false })
     }
 
     fn mark(item: &str, at: i64) -> Mark {
