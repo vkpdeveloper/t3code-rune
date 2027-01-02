@@ -91,11 +91,15 @@ fn stalled(app: &App, cx: &Cx<App>, thread: &ThreadRef, row: &Row, below: f32) -
         Some((_, _, at)) => *at,
         None => growth.insert((reply.id.clone(), length, now_ms())).2,
     };
-    if now_ms() < at + STALLS {
+    let silent = now_ms() - at;
+    if silent < STALLS {
         cx.wake_at_unix(at + STALLS);
         return None;
     }
-    let mark = working_mark(MARK, app.colors.link).sequence(Sequence::new(motion::APPEAR));
+    let mark = working_mark(MARK, app.colors.link);
+    // It is there already in a thread that opens later.
+    let is_new = silent < STALLS + 1_000;
+    let mark = if is_new { mark.sequence(Sequence::new(motion::APPEAR)) } else { mark };
     let mark = el().key("stalled").size(MARK, MARK).child(mark);
     Some(mark.pin(Some(0.0), None, None, Some(below - MARK - 10.0)))
 }
@@ -383,6 +387,10 @@ fn fold_line(
         .expanded(open)
 }
 
+fn begins_to_wait(app: &App, pane: ChatPane) -> bool {
+    !pane.get::<Timeline>(app).opened_waiting.get()
+}
+
 fn turn_fold(
     app: &App,
     pane: ChatPane,
@@ -421,7 +429,7 @@ fn turn_fold(
         FoldLabel::Stopped => {
             (icon(Icon::CircleStop, 14.0).color(c.text_faint).transition(motion::pop()), "stopped")
         }
-        FoldLabel::Waiting => (waiting_mark(app), "waits"),
+        FoldLabel::Waiting => (waiting_mark(app, begins_to_wait(app, pane)), "waits"),
     };
     let mark = Some(head_mark(mark, name));
     let line = fold_line(app, pane, row, toggle, open, mark, (label, name))
@@ -481,7 +489,7 @@ fn working(
 ) -> El {
     let c = &app.colors;
     let mark = match label.1 {
-        "waits" => waiting_mark(app),
+        "waits" => waiting_mark(app, begins_to_wait(app, pane)),
         "prepares" => icon(Icon::Circle, 14.0).color(c.text_faint),
         _ => working_mark(MARK, c.link).transition(motion::swap()),
     };

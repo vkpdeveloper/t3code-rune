@@ -142,6 +142,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
     use t3_core::{ChatPane, Split};
@@ -852,6 +854,85 @@ mod tests {
         rt.settle_all();
         assert_eq!(open(&rt), new);
         assert_eq!(Split::thread(&rt.state), Some(&thread));
+    }
+
+    /// The rows of a thread and all they hold, with how far down each is and how much of it shows.
+    /// Not how wide, as the time of a running command changes its width.
+    fn drawn(rt: &Runtime<App>, thread: &ThreadRef) -> HashMap<String, (f32, f32)> {
+        let pane = format!("/pane-{}-{}/", thread.environment, thread.thread);
+        let all = rt.elements();
+        let own: HashMap<&str, f32> = all.iter().map(|it| (&*it.path, it.opacity)).collect();
+        // Each tells only its own, and what holds it can hide it.
+        let shows = |path: &str| {
+            let parents = path.match_indices('/').filter_map(|(end, _)| own.get(&path[..end]));
+            parents.product::<f32>() * own[path]
+        };
+        // The mark of a reply that stopped growing can come up while the test looks.
+        let inside = all.iter().filter(|it| {
+            it.path.contains(&pane)
+                && it.path.contains("timeline-rows/")
+                && !it.path.contains("/stalled")
+        });
+        inside.map(|it| (it.path.clone(), (it.rect[1], shows(&it.path)))).collect()
+    }
+
+    fn go_to_asking(rt: &mut Runtime<App>) -> ThreadRef {
+        let asking = ThreadRef { thread: "asking".into(), ..open(rt) };
+        let route = Route::Thread(asking.clone());
+        rt.update(|app, tx| app.emit(tx, intent::Navigate(route)));
+        (0..10).for_each(|_| _ = rt.frame(0.016));
+        rt.settle_all();
+        asking
+    }
+
+    #[test]
+    fn an_opened_thread_is_there_whole_and_moves_only_after_that() {
+        let mut rt = start_at((1440.0, 1300.0));
+        let long = open(&rt);
+        let before = go_to_asking(&mut rt);
+        assert!(!drawn(&rt, &before).is_empty());
+
+        rt.click(&tab(&long));
+        rt.frame(0.016);
+        let first = drawn(&rt, &long);
+        assert!(first.keys().any(|path| path.ends_with("/row:long-item-262")));
+        assert!(drawn(&rt, &before).is_empty(), "the thread before it is gone");
+        for _ in 0..30 {
+            rt.frame(0.016);
+            let now = drawn(&rt, &long);
+            let moved = first.iter().find(|(path, place)| now.get(*path) != Some(place));
+            assert_eq!(moved.map(|(path, place)| (path, place, now.get(path))), None);
+        }
+
+        rt.click("fold:turn-fold:run-43");
+        rt.frame(0.016);
+        let rises = |(path, (_, shown)): (&String, &(f32, f32))| {
+            !first.contains_key(path) && (0.01..0.9).contains(shown)
+        };
+        assert!(drawn(&rt, &long).iter().any(rises), "what the person opens in it still moves");
+    }
+
+    #[test]
+    fn an_opened_thread_waits_a_moment_for_a_picture_only_its_rows_know_of() {
+        let mut rt = start_at((1440.0, 1300.0));
+        let long = open(&rt);
+        go_to_asking(&mut rt);
+        // It takes the request and never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let picture = format!("\n\n![Memory](http://{}/a.png)\n\n", server.local_addr().unwrap());
+        rt.update(|app, tx| fixtures::stream_text(app, tx, &long, &picture));
+        rt.frame(0.016);
+
+        let opened = std::time::SystemTime::now();
+        rt.set_wall_time(opened);
+        let shown = |rt: &Runtime<App>| drawn(rt, &long).values().any(|(_, shown)| *shown > 0.0);
+        rt.click(&tab(&long));
+        rt.frame(0.016);
+        assert!(!drawn(&rt, &long).is_empty());
+        assert!(!shown(&rt), "its first frame waits");
+        rt.set_wall_time(opened + std::time::Duration::from_millis(200));
+        rt.frame(0.016);
+        assert!(shown(&rt), "but not for long");
     }
 
     #[test]

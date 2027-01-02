@@ -30,7 +30,7 @@ pub use workspace::with_linked_file;
 pub use attached::{Video, VideoPlayer};
 pub use html::{Tag, tag};
 pub use links::{bare_issue, code_host, push_address, web_host};
-pub use media::{ImagePreview, OpenUpload, written_out};
+pub use media::{ImagePreview, OpenUpload, is_loading, written_out};
 pub use open::{link_menu, open_media};
 pub use page::Page;
 pub use plain::{WebLink, comment_preview, plain_text, web_links};

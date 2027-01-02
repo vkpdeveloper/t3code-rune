@@ -17,7 +17,7 @@ mod trouble;
 mod view;
 
 use rune::{Cx, El, Tx};
-use t3_core::intent::{Navigate, RevealItem};
+use t3_core::intent::{Navigate, PictureArrived, RevealItem};
 use t3_core::{App, ChatPane, MoreThreads, Panes, SideThread, Slot, ThreadRef};
 use t3_store::{DetailChanged, MessageSending, ShellChanged};
 use t3_timeline_cards::SetupChanged;
@@ -56,6 +56,7 @@ pub fn register(app: &mut App) {
     app.on_per_window::<t3_store::ShellProgress>(|app, tx, progress| {
         refresh_panes(app, tx, |thread| progress.0.contains(&thread.environment));
     });
+    app.on_per_window::<PictureArrived>(|app, _, _| place::picture_arrived(app));
     app.on_per_window::<SetupChanged>(|app, tx, SetupChanged(thread)| {
         if let Some(pane) = showing(app, thread) {
             place::refresh(app, tx, pane);

@@ -3,7 +3,7 @@
 //! composer can hold.
 
 use rune::{Cx, El, Transition, Tx, col, el, row, text};
-use t3_core::{App, ChatPane, Split, ThreadRef};
+use t3_core::{App, ChatPane, Route, Split, ThreadRef};
 use t3_prefs::{t, ui_state};
 use t3_ui::{SplitAxis, SplitHandle, font};
 
@@ -83,12 +83,15 @@ pub fn set_share(app: &mut App, share: f32, save: bool) {
 pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
     let page = row().key(PAGE).w_full().grow(1.0).min_h(0.0);
     if !view::visible(app) {
+        // The tabs come with the first project, and the page moves into a frame of its own.
+        let page = at_once(app, page);
         return page.child(col().key("page-main").min_w(0.0).h_full().grow(1.0).child(main));
     }
     let c = &app.colors;
     let left = if t3_sidebar_chrome::is_open(app) { 0.0 } else { GAP };
     let around = |page: El| {
-        row().key("page-frame").w_full().grow(1.0).min_h(0.0).pl(left).pr(GAP).pb(GAP).child(page)
+        let frame = at_once(app, row().key("page-frame"));
+        frame.w_full().grow(1.0).min_h(0.0).pl(left).pr(GAP).pb(GAP).child(page)
     };
     let page = page.h_full().fill(c.canvas).clip_rounded(RADIUS).radius(RADIUS);
     let page =
@@ -101,7 +104,7 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
     let here = t3_composer::current(app);
     let halves = app.get::<ThreadTabs>();
     let over = halves.strip.over();
-    let own = col().key(pane_key(here.as_ref())).min_w(0.0).h_full();
+    let own = pane(app, here.as_ref()).min_w(0.0).h_full();
     let Some([_, _, width, height]) = place else {
         return around(page.child(own.grow(1.0).child(body(main))));
     };
@@ -144,7 +147,7 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
         .build(app);
     let panel_focused = t3_right_panel::has_focus(app);
     let own = card(app, own, !panel_focused).child(body(main)).children(offers(app, here));
-    let side = col().key(pane_key(Some(other))).min_w(0.0).h_full();
+    let side = pane(app, Some(other)).min_w(0.0).h_full();
     let side = card(app, side, false).child(body(half(app, cx, other)));
     let side = if drawer.as_ref().is_some_and(|it| it.maximized) { side.inert() } else { side };
     let (first, second) = if is_right { (own, side) } else { (side, own) };
@@ -166,8 +169,21 @@ pub fn page(app: &App, cx: &mut Cx<App>, main: El) -> El {
     around(page.child(drawer.edge).child(panel))
 }
 
+/// What leaves does so at once, or its words would fade out over the thread that opens in its
+/// place. An opened thread is there whole from its first frame, and only what happens in it after
+/// that moves.
+fn at_once(app: &App, page: El) -> El {
+    let page = page.transition(Transition::none());
+    if matches!(app.route, Route::Thread(_)) { page.mount_whole() } else { page }
+}
+
+/// What holds the page of a thread.
+pub(crate) fn pane(app: &App, thread: Option<&ThreadRef>) -> El {
+    at_once(app, col().key(pane_key(thread)))
+}
+
 /// By thread, so that each stays where it is while two trade places in the app.
-pub(crate) fn pane_key(thread: Option<&ThreadRef>) -> String {
+fn pane_key(thread: Option<&ThreadRef>) -> String {
     match thread {
         Some(thread) => format!("pane-{}-{}", thread.environment, thread.thread),
         None => "pane".into(),

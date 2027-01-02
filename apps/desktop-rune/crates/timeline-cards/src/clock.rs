@@ -101,11 +101,11 @@ pub(crate) fn redraw_at(app: &App, at: i64) {
     }
     due.set(at);
     let delay = Duration::from_millis((at - now).max(16) as u64);
-    t3_ui::after(app, delay, move |app, tx| {
+    // Without asking for no motion, as a click in the same frame would lose its own.
+    t3_ui::after(app, delay, move |app, _| {
         let due = &app.get::<Cards>().redraw_at;
         if due.get() == at {
             due.set(0);
         }
-        tx.instant();
     });
 }

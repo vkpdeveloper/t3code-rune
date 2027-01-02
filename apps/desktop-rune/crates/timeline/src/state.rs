@@ -13,7 +13,10 @@ use t3_store::{Id, ItemBody, Relationship, Store, Thread, Timestamp, Visibility}
 use t3_timeline_cards::SetupPhase;
 
 use crate::catch_up::{self, CatchUp, Mark};
-use crate::derive::{self, Input, Key, Row, RowKind};
+use crate::derive::{self, FoldLabel, Input, Key, Row, RowKind};
+
+/// Pictures from a server close by are here sooner.
+const PICTURES_MS: i64 = 150;
 
 /// The element that holds the rows and nothing else.
 pub fn rows_key(pane: ChatPane) -> &'static str {
@@ -76,6 +79,12 @@ pub struct Timeline {
     /// The thread opened from its saved copy, so what happened since is not known yet.
     pub opened_saved: bool,
     pub sync: Cell<crate::sync::Status>,
+    /// When its rows were first drawn since it opened.
+    pub drawn_at: Cell<Option<i64>>,
+    /// Until when its rows change place at once, in milliseconds.
+    pub lands_until: Cell<i64>,
+    /// It waited for the person when it opened, and still does.
+    pub opened_waiting: Cell<bool>,
     /// The end is out of sight.
     pub far: bool,
     pub near_top: bool,
@@ -119,6 +128,11 @@ impl Timeline {
         self.toggles += 1;
     }
 
+    /// Until when a thread that opens waits for its pictures, in milliseconds.
+    pub fn opens_until(&self) -> i64 {
+        self.drawn_at.get().map_or(i64::MAX, |at| at + PICTURES_MS)
+    }
+
     /// The rows as last drawn.
     pub fn last(&self) -> Option<Rc<Laid>> {
         self.laid.borrow().as_ref().map(|(_, laid)| Rc::clone(laid))
@@ -135,6 +149,7 @@ impl Timeline {
         self.catching_up = false;
         self.opened_saved = false;
         self.sync.set(crate::sync::Status::Idle);
+        self.drawn_at.set(None);
         self.marked = None;
         self.citation = None;
         self.passage = None;
@@ -181,6 +196,15 @@ impl Laid {
 
     pub fn row(&self, index: usize) -> Option<&Row> {
         self.rows.get(index.checked_sub(self.offset())?)
+    }
+
+    /// Whether the work in it waits for the person.
+    pub fn waits(&self) -> bool {
+        self.rows.iter().any(|row| match &row.kind {
+            RowKind::Working { waiting, .. } => *waiting,
+            RowKind::TurnFold { label, .. } => *label == FoldLabel::Waiting,
+            _ => false,
+        })
     }
 
     pub fn find(&self, key: &str) -> Option<&Row> {

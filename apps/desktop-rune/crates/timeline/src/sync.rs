@@ -8,6 +8,7 @@ use t3_ui::{Icon, font, icon};
 
 use crate::state::Timeline;
 
+pub const HEIGHT: f32 = 24.0;
 const DELAY_MS: i64 = 400;
 const MIN_VISIBLE_MS: i64 = 400;
 const LOADING: &str = "Loading messages...";
@@ -78,7 +79,7 @@ pub fn line(app: &App, cx: &Cx<App>, thread: &ThreadRef) -> Option<El> {
         row()
             .role(role)
             .items_center()
-            .min_h(24.0)
+            .h(HEIGHT)
             .gap(6.0)
             .child(icon(mark, 14.0).color(color))
             .child(text(t(app, label, &[])).font(font::SMALL).color(color).truncate().shrink()),
