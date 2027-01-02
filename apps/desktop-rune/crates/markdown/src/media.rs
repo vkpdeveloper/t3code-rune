@@ -9,7 +9,7 @@ use base64::Engine;
 use rune::image::Image;
 use rune::{AppHandle, ImageCache, ImageLimits, Tx};
 use serde_json::{Value, json};
-use t3_core::intent::PictureSource;
+use t3_core::intent::{PictureArrived, PictureSource};
 use t3_core::{App, EnvironmentId, ThreadRef};
 
 use crate::attached;
@@ -70,7 +70,10 @@ impl Media {
         let waker = handle.clone();
         let cache = ImageCache::new(Arc::new(move || {
             if let Some(handle) = &waker {
-                handle.update(|app: &mut App, _: &mut Tx| arrived(app));
+                handle.update(|app: &mut App, tx: &mut Tx| {
+                    arrived(app);
+                    app.emit(tx, PictureArrived);
+                });
             }
         }));
         // Keep full resolution and playback, but decode large animations a few frames ahead.
@@ -98,6 +101,14 @@ impl Media {
             }
             _ => ImagePreview::Unavailable,
         }
+    }
+
+    fn is_loading(&self) -> bool {
+        self.pictures.borrow().iter().any(|(key, picture)| match picture {
+            Picture::Loading => !key.starts_with("icon "),
+            Picture::Ready(image, ..) => !image.is_ready() && image.error().is_none(),
+            _ => false,
+        })
     }
 
     pub fn upload(&self, key: &str) -> Option<Upload> {
@@ -182,8 +193,10 @@ impl Media {
         let Some(handle) = self.handle.clone() else { return };
         std::thread::spawn(move || {
             let file = download(&url, limit);
-            handle.update(move |app: &mut App, _: &mut Tx| {
+            handle.update(move |app: &mut App, tx: &mut Tx| {
                 app.get::<State>().media.finish(key, file, upload);
+                // One that another text shows too is decoded already.
+                app.emit(tx, PictureArrived);
             });
         });
     }
@@ -194,6 +207,11 @@ impl Media {
             self.fetch(key, format!("https://{host}/favicon.ico"), ICON_LIMIT, None);
         }
     }
+}
+
+/// Whether a picture in some text is still on its way.
+pub fn is_loading(app: &App) -> bool {
+    app.get::<State>().media.is_loading()
 }
 
 /// Forgets what did not load, so it is asked for again.

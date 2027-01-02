@@ -142,6 +142,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
     use t3_core::{ChatPane, Split};
@@ -852,6 +854,47 @@ mod tests {
         rt.settle_all();
         assert_eq!(open(&rt), new);
         assert_eq!(Split::thread(&rt.state), Some(&thread));
+    }
+
+    /// The rows of a thread and all they hold, with how far down each is and how much of it shows.
+    /// Not how wide, as the time of a running command changes its width.
+    fn drawn(rt: &Runtime<App>, thread: &ThreadRef) -> HashMap<String, (f32, f32)> {
+        let pane = format!("/pane-{}-{}/", thread.environment, thread.thread);
+        // The mark of a reply that stopped growing can come up while the test looks.
+        let inside = rt.elements().into_iter().filter(|it| {
+            it.path.contains(&pane)
+                && it.path.contains("timeline-rows/")
+                && !it.path.contains("/stalled")
+        });
+        inside.map(|it| (it.path, (it.rect[1], it.opacity))).collect()
+    }
+
+    #[test]
+    fn an_opened_thread_is_there_whole_and_moves_only_after_that() {
+        let mut rt = start_at((1440.0, 1300.0));
+        let long = open(&rt);
+        command(&mut rt, "chat.new");
+        let before = open(&rt);
+        assert_ne!(before, long);
+
+        rt.click(&tab(&long));
+        rt.frame(0.016);
+        let first = drawn(&rt, &long);
+        assert!(first.keys().any(|path| path.ends_with("/row:long-item-262")));
+        assert!(drawn(&rt, &before).is_empty(), "the thread before it is gone");
+        for _ in 0..30 {
+            rt.frame(0.016);
+            let now = drawn(&rt, &long);
+            let moved = first.iter().find(|(path, place)| now.get(*path) != Some(place));
+            assert_eq!(moved.map(|(path, place)| (path, place, now.get(path))), None);
+        }
+
+        rt.click("fold:turn-fold:run-43");
+        rt.frame(0.016);
+        let rises = |(path, (_, shown)): (&String, &(f32, f32))| {
+            !first.contains_key(path) && (0.01..0.9).contains(shown)
+        };
+        assert!(drawn(&rt, &long).iter().any(rises), "what the person opens in it still moves");
     }
 
     #[test]

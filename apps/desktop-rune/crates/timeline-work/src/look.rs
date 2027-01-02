@@ -54,13 +54,14 @@ pub fn waits(app: &App, thread: &ThreadRef) -> bool {
     })
 }
 
-/// How long a command has run, once that is long enough to wonder. Drawn again every second.
+/// How long a command has run, once that is long enough to wonder, and whether it only just is.
+/// Drawn again every second.
 pub fn running_for(
     app: &App,
     cx: &Cx<App>,
     thread: &ThreadRef,
     started: Timestamp,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     const SECOND: i64 = 1000;
     const LONG: i64 = 3 * SECOND;
     // It is there from when it asks to run, and runs once the person allows it.
@@ -72,7 +73,8 @@ pub fn running_for(
     let since = allowed.map_or(started, |allowed| allowed.max(started));
     let past = (now_ms() - since.0).max(0);
     cx.wake_at_unix(since.0 + LONG.max((past / SECOND + 1) * SECOND));
-    (past >= LONG).then(|| tr(app).duration(past / SECOND * SECOND))
+    let words = || tr(app).duration(past / SECOND * SECOND);
+    (past >= LONG).then(|| (words(), past < LONG + SECOND))
 }
 
 /// `content` in a box that scrolls once it is taller than `most`.

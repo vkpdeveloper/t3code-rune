@@ -21,6 +21,8 @@ const JUMP_GAP: f32 = 24.0;
 const ARRIVAL: Duration = Duration::from_millis(600);
 /// One live update can include a prompt, work and a reply. Land larger batches together.
 const MAX_ARRIVALS: usize = 6;
+/// Long enough for the frames that make room for a picture.
+const LANDS_MS: i64 = 100;
 const MARKED: Duration = Duration::from_millis(1600);
 
 pub fn go_to(app: &mut App, tx: &mut Tx, route: &Route) {
@@ -199,6 +201,19 @@ fn rise(app: &mut App, tx: &mut Tx, pane: ChatPane, rows: impl IntoIterator<Item
             timeline.arrived.clear();
         }
     });
+}
+
+/// Lets a picture that loads late take its place at once, unless an agent is at work and the rows
+/// move anyway.
+pub fn picture_arrived(app: &App) {
+    let (store, now) = (app.get::<Store>(), t3_prefs::now_ms());
+    for pane in ChatPane::ALL {
+        let timeline = pane.get::<Timeline>(app);
+        let thread = timeline.open.as_ref().and_then(|open| store.thread(open));
+        if !thread.is_some_and(|thread| thread.is_working()) || now < timeline.opens_until() {
+            timeline.lands_until.set(now + LANDS_MS);
+        }
+    }
 }
 
 /// Opens or closes a fold, holding `row` where it is.

@@ -155,17 +155,17 @@ pub fn done_mark(size: f32, color: Color) -> El {
 }
 
 /// The dot of work that stands still until the person answers, 16 wide and high. A ring leaves it
-/// once, when it appears.
-pub fn waiting_mark(app: &App) -> El {
+/// once if it `begins` to wait now.
+pub fn waiting_mark(app: &App, begins: bool) -> El {
     const RING: &[Beat] = &[
         Beat::new(0.0).opacity(0.7),
         Beat::new(0.6).opacity(0.0).scale(2.5).easing(Easing::EASE_OUT),
     ];
     let ink = app.colors.attention;
     let dot = || el().size(8.0, 8.0).radius(4.0);
-    let ring = dot().absolute(4.0, 4.0).border(1.5, ink).sequence(Sequence::new(RING));
+    let ring = || dot().absolute(4.0, 4.0).border(1.5, ink).sequence(Sequence::new(RING));
     let dot = dot().absolute(4.0, 4.0).fill(ink).transition(motion::pop());
-    el().size(16.0, 16.0).child(ring).child(dot)
+    el().size(16.0, 16.0).children(begins.then(ring)).child(dot)
 }
 
 /// The mark of something loading. It holds still.

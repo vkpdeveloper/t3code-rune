@@ -130,7 +130,8 @@ pub struct Now {
     pub open: bool,
     /// The mark of work stands in for the icon.
     pub works: bool,
-    pub spent: Option<String>,
+    /// How long it has run, and whether that only just shows.
+    pub spent: Option<(String, bool)>,
 }
 
 pub struct Line {
@@ -215,10 +216,11 @@ impl Line {
                     .children(
                         self.changed.map(|(added, removed)| t3_diff::stat(app, added, removed)),
                     )
-                    .children(self.now.spent.map(|spent| {
+                    .children(self.now.spent.map(|(spent, is_new)| {
                         let spent = text(spent).font(font::SMALL.features("'tnum' 1"));
                         let spent = spent.color(c.text_faint).key("spent");
-                        spent.sequence(Sequence::new(motion::APPEAR))
+                        // A command that ran before the thread opened has its time there already.
+                        if is_new { spent.sequence(Sequence::new(motion::APPEAR)) } else { spent }
                     }))
                     .children(chevron),
             )

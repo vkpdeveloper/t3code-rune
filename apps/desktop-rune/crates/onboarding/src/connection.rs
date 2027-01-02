@@ -77,6 +77,9 @@ pub(super) fn inline(app: &App) -> bool {
 pub fn overlay(app: &App, _: &mut Cx<App>) -> El {
     // It keeps its place while empty, or what fades out of it slides away.
     let root = el().key("connection").absolute(0.0, 0.0).w_full().h_full();
+    // A thread below it is there whole, rather than coming through.
+    let over_thread = matches!(app.route, Route::Thread(_));
+    let root = if over_thread { root.child_exit(Transition::none()) } else { root };
     if inline(app) {
         return root;
     }

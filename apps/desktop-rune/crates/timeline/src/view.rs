@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row};
+use rune::{Anim, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row};
 use rune_kit::ScrollBar;
 use t3_core::{App, ChatPane, Route, ThreadRef};
 use t3_prefs::client::{self, ChatWidth, HtmlPreviewWidth};
@@ -32,6 +32,8 @@ fn frame(app: &App, thread: &ThreadRef) -> &'static str {
 }
 /// Space beside the conversation in a narrow window.
 const SIDE: f32 = 20.0;
+/// Free space below the last row.
+const BELOW: f32 = 28.0;
 /// The find bar with the space above it.
 const FIND_BAR: f32 = 52.0;
 
@@ -63,6 +65,9 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
         let empty = col().w_full().grow(1.0).center().child(empty);
         return col().w_full().h_full().child(empty);
     }
+    let timeline = ChatPane::of(app, thread).get::<Timeline>(app);
+    let opens = timeline.drawn_at.get().is_none();
+    timeline.opened_waiting.set(laid.waits() && (opens || timeline.opened_waiting.get()));
     let lane = lane(app);
     let size = cx.layout_size(frame(app, thread));
     let minimap =
@@ -78,14 +83,35 @@ pub(crate) fn conversation(app: &App, cx: &mut Cx<App>, thread: &ThreadRef) -> E
         .w_full()
         .h_full()
         .child(col().w_full().h_full().child(find_room).child(list))
-        .children(minimap)
+        .children(minimap.map(|minimap| with_pictures(app, cx, thread, minimap)))
         .children(back_button(app, thread))
         .children(jump_button(app, thread));
+    // What a thread holds when it opens is there whole, also when it comes in after the click. A
+    // message that starts a conversation rises into it.
+    let starts = !timeline.arrived.is_empty();
+    let conversation = if starts { conversation } else { conversation.mount_whole() };
     if app.get::<Store>().has_preview(thread) {
         conversation.inert().instant_changes()
+    } else if cx.unix_ms() < timeline.lands_until.get() {
+        conversation.instant_changes()
     } else {
         conversation
     }
+}
+
+/// Keeps `part` of a thread that just opened unseen for a moment while pictures load. Nobody knows
+/// how tall one is before that, and the words above would jump to make room for it.
+fn with_pictures(app: &App, cx: &Cx<App>, thread: &ThreadRef, part: El) -> El {
+    let timeline = ChatPane::of(app, thread).get::<Timeline>(app);
+    let now = cx.unix_ms();
+    timeline.drawn_at.set(timeline.drawn_at.get().or(Some(now)));
+    let waits = now < timeline.opens_until()
+        && timeline.arrived.is_empty()
+        && (t3_markdown::is_loading(app) || t3_timeline_user::is_loading(app));
+    if waits {
+        cx.wake_at_unix(timeline.opens_until());
+    }
+    part.opacity(if waits { 0.0 } else { 1.0 }).opacity_motion(Anim::INSTANT)
 }
 
 /// The most the chat takes of the window's width.
@@ -220,12 +246,14 @@ fn list(
     let stopping = t3_composer::is_stopping(app, thread);
     let now = t3_timeline_cards::now(app, thread, stopping, t3_composer::stop_background);
     let lane = content(lane);
+    // The line about a slow load stands in the room below the last row, so it moves nothing.
+    let room = if sync.is_some() { BELOW - crate::sync::HEIGHT } else { BELOW };
     let page = col()
         .w_full()
         .items_center()
         .px(SIDE)
         .pt(16.0)
-        .pb(28.0)
+        .pb(room)
         .child(lane.child(rows).children(now).children(sync));
     // A split's other half already has a focusable background. A second one
     // here would intercept clicks on messages before the half can activate.
@@ -256,7 +284,8 @@ fn list(
             place::load_older_if_near(app, pane);
             near
         })
-        .child(page)
+        // The viewport itself takes the wheel all the time.
+        .child(with_pictures(app, cx, thread, page))
         .on_unmount({
             let thread = thread.clone();
             move |app: &mut App, _: &mut Tx| read_aloud::leave_thread(app, &thread)

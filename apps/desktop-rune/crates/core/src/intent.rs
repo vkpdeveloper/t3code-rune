@@ -196,6 +196,9 @@ pub struct PictureSent {
     pub bytes: Arc<[u8]>,
 }
 
+/// A picture came in, or its size. What shows it makes room for it.
+pub struct PictureArrived;
+
 /// Asks which machine to clone the project of a thread nobody has sent yet onto, then moves the
 /// thread there.
 pub struct AddToMachine(pub ThreadRef);

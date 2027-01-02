@@ -7,7 +7,7 @@ mod resume;
 mod web_links;
 
 use rune::{AppSpec, Cx, El, KeyEvent, Spring, SpringPair, Transition, Tx, col, el, row};
-use t3_core::{App, Route, Slot, Split};
+use t3_core::{App, Route, Slot};
 use t3_prefs::t;
 use t3_ui::motion;
 
@@ -161,16 +161,15 @@ fn window(app: &App, cx: &mut Cx<App>) -> El {
     }
     let slot = |slot: Slot, cx: &mut Cx<App>| app.slot(&slot, cx).unwrap_or_else(el);
     // Retire the whole previous page together. Otherwise its text and composer linger over
-    // the next one. Start the incoming page already readable, even on rapid switches.
+    // the next one. Start the incoming page already readable, even on rapid switches. A thread is
+    // there whole.
     let mut change = Transition::opacity().springs(SpringPair::new(motion::CONTROL, Spring::NONE));
-    // The halves of a split view trade places in the app, not on screen.
-    if Split::thread(app).is_none() {
-        change.insertion.opacity = 0.7;
-    }
+    change.insertion.opacity = 0.7;
     let main = match &app.route {
         Route::Home => thread(app, cx).key("home"),
         Route::Thread(id) => {
-            thread(app, cx).key(format!("thread:{}:{}", id.environment, id.thread))
+            let key = format!("thread:{}:{}", id.environment, id.thread);
+            thread(app, cx).key(key).mount_whole()
         }
         Route::Page("bots") => bots(app, cx),
         Route::Page(page) => slot(Slot::Page(page), cx),

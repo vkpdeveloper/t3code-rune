@@ -6,7 +6,7 @@ use t3_core::{App, Split, ThreadRef};
 use t3_prefs::{keys, t};
 use t3_ui::{Button, ButtonKind, ButtonSize, Icon, SplitAxis, SplitHandle, Toast, font};
 
-use crate::split::{GAP, PAGE, PANE_RADIUS, body, half, offers, pane_key};
+use crate::split::{GAP, PAGE, PANE_RADIUS, body, half, offers, pane};
 use crate::tree::{Bar, MOST, Rect, Side, Tree, next};
 use crate::{ThreadTabs, close_by_hand, focus_pane, save, show, shown, tabs, update, view};
 
@@ -228,7 +228,7 @@ pub fn fill(app: &mut App, tx: &mut Tx, thread: &ThreadRef) {
 pub fn page(app: &App, cx: &mut Cx<App>, page: El, main: El) -> El {
     let strip = &app.get::<ThreadTabs>().strip;
     let here = t3_composer::current(app);
-    let own = col().key(pane_key(here.as_ref())).min_w(0.0);
+    let own = pane(app, here.as_ref()).min_w(0.0);
     let alone = |own: El, main: El| own.h_full().grow(1.0).child(body(main));
     let (Some(here), Some([x, y, width, height])) = (here, cx.layout(PAGE)) else {
         strip.stage.set(None);
@@ -279,8 +279,7 @@ pub fn page(app: &App, cx: &mut Cx<App>, page: El, main: El) -> El {
         let Some(content) = content else { continue };
         let lifted = landing.is_some_and(|landing| landing.held.contains(thread));
         let title = panes.map(|panes| title(app, thread, *thread == here, panes.filled, fits));
-        let pane = col()
-            .key(pane_key(Some(thread)))
+        let pane = pane(app, Some(thread))
             .clip_rounded(PANE_RADIUS)
             .radius(PANE_RADIUS)
             .border(1.0, app.colors.hairline)

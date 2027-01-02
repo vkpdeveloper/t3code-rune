@@ -15,7 +15,7 @@ use rune::image::{
 };
 use rune::{ImageCache, ImageId, ImageLimits, MediaSource, Player, Tx, Waker};
 use serde_json::{Value, json};
-use t3_core::intent::PictureSent;
+use t3_core::intent::{PictureArrived, PictureSent};
 use t3_core::{App, EnvironmentId, RpcError, ThreadRef};
 use t3_store::Attachment;
 
@@ -211,7 +211,12 @@ pub(crate) fn changed(app: &App) {
 /// Runs the view again once something loads on another thread.
 pub(crate) fn waker(app: &App) -> Option<Waker> {
     let handle = app.handle.clone()?;
-    Some(Arc::new(move || handle.update(|app: &mut App, _| changed(app))))
+    Some(Arc::new(move || {
+        handle.update(|app: &mut App, tx: &mut Tx| {
+            changed(app);
+            app.emit(tx, PictureArrived);
+        });
+    }))
 }
 
 /// Forgets addresses a connection left unanswered or refused, so they are asked for again.
@@ -397,6 +402,14 @@ fn trim(images: &mut HashMap<(Source, u32), Held>) {
     }
 }
 
+/// Whether a picture is still on its way, or the address to get it from.
+pub fn is_loading(app: &App) -> bool {
+    let loaded = app.get::<Loads>().loaded.borrow();
+    let loads = |held: &Held| !held.image.is_ready() && held.image.error().is_none();
+    loaded.images.values().any(loads)
+        || loaded.addresses.values().any(|address| matches!(address, Address::Asking))
+}
+
 /// Whether the server has said it cannot give an address for it.
 pub(crate) fn is_refused(app: &App, source: &Source) -> bool {
     let loaded = app.get::<Loads>().loaded.borrow();
@@ -478,10 +491,11 @@ fn place(app: &App, source: &Source) -> Result<Option<Place>, String> {
     }
     app.get::<Loads>().loaded.borrow_mut().addresses.insert(source.clone(), Address::Asking);
     let asked = source.clone();
-    ask(app, environment, resource, move |app, _, answer| {
+    ask(app, environment, resource, move |app, tx, answer| {
         let address = answer.unwrap_or_else(Address::Failed);
         app.get::<Loads>().loaded.borrow_mut().addresses.insert(asked, address);
         changed(app);
+        app.emit(tx, PictureArrived);
     });
     Ok(None)
 }
