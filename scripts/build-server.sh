@@ -18,7 +18,7 @@ git checkout --quiet --detach FETCH_HEAD
 git apply --unidiff-zero <<'PATCH'
 --- a/packages/contracts/src/settings.ts
 +++ b/packages/contracts/src/settings.ts
-@@ -1729 +1729 @@
+@@ -1734 +1734 @@
 -  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 +  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 PATCH
